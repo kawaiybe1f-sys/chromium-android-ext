@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 21:09:17 +0000
+Subject: [PATCH 11/11] Lay out extension pages at the width of the phone
+
+Options pages open in a tab and rarely have a viewport meta tag, so they were
+laid out 980 pixels wide. Kiwi Browser added a viewport meta tag to these pages
+with a script.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../core/css/resolver/viewport_style_resolver.cc    | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/third_party/blink/renderer/core/css/resolver/viewport_style_resolver.cc b/third_party/blink/renderer/core/css/resolver/viewport_style_resolver.cc
+index 386519f0b1..7cde0221c7 100644
+--- a/third_party/blink/renderer/core/css/resolver/viewport_style_resolver.cc
++++ b/third_party/blink/renderer/core/css/resolver/viewport_style_resolver.cc
+@@ -29,7 +29,9 @@
+ 
+ #include "third_party/blink/renderer/core/css/resolver/viewport_style_resolver.h"
+ 
++#include "build/build_config.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/scheme_registry.h"
+ #include "third_party/blink/public/mojom/webpreferences/web_preferences.mojom-blink.h"
+ #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -95,6 +97,17 @@ void ViewportStyleResolver::Resolve() {
+   mojom::blink::ViewportStyle viewport_style =
+       document_->GetSettings() ? document_->GetSettings()->GetViewportStyle()
+                                : mojom::blink::ViewportStyle::kDefault;
++#if BUILDFLAG(IS_ANDROID)
++  // Extension pages, such as the options page, are made for a window whose width
++  // is the layout width and rarely have a viewport meta tag. Lay them out at the
++  // width of the screen, unless the desktop version was requested.
++  if (viewport_style == mojom::blink::ViewportStyle::kMobile &&
++      document_->GetSettings()->GetViewportMetaEnabled() &&
++      CommonSchemeRegistry::IsExtensionScheme(
++          document_->Url().Protocol().Ascii())) {
++    viewport_style = mojom::blink::ViewportStyle::kDefault;
++  }
++#endif
+   document_->GetViewportData().SetViewportDescription(
+       ResolveViewportDescription(viewport_style));
+ }

@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 21:09:15 +0000
+Subject: [PATCH 09/11] fixup! Fit chrome://extensions to phone screens
+
+---
+ .../activity_log/activity_log_history.css     | 11 ++++++++++
+ .../activity_log/activity_log_stream.css      | 11 ++++++++++
+ .../resources/extensions/detail_view.css      | 21 ++++++++++++++++++
+ .../resources/extensions/error_page.css       | 10 +++++++++
+ .../extensions/keyboard_shortcuts.css         | 22 +++++++++++++++++++
+ .../resources/extensions/load_error.css       |  8 +++++++
+ .../browser/resources/extensions/manager.css  |  6 +++++
+ .../resources/extensions/shared_vars.css      |  8 +++++++
+ 8 files changed, 97 insertions(+)
+
+diff --git a/chrome/browser/resources/extensions/activity_log/activity_log_history.css b/chrome/browser/resources/extensions/activity_log/activity_log_history.css
+index 3c5a48489b..c04f71f01c 100644
+--- a/chrome/browser/resources/extensions/activity_log/activity_log_history.css
++++ b/chrome/browser/resources/extensions/activity_log/activity_log_history.css
+@@ -47,3 +47,14 @@ cr-icon-button {
+   flex: 0 var(--activity-count-width);
+   text-align: end;
+ }
++
++/* Phones: the table is as wide as the screen. */
++@media (max-width: 712px) {
++  :host {
++    --activity-log-call-and-count-width: 100%;
++  }
++
++  .activity-table-headings {
++    box-sizing: border-box;
++  }
++}
+diff --git a/chrome/browser/resources/extensions/activity_log/activity_log_stream.css b/chrome/browser/resources/extensions/activity_log/activity_log_stream.css
+index 03aaa38340..0aac035604 100644
+--- a/chrome/browser/resources/extensions/activity_log/activity_log_stream.css
++++ b/chrome/browser/resources/extensions/activity_log/activity_log_stream.css
+@@ -43,3 +43,14 @@ cr-search-field {
+ cr-infinite-list {
+   flex: 1;
+ }
++
++/* Phones: the table is as wide as the screen. */
++@media (max-width: 712px) {
++  :host {
++    --activity-log-call-and-time-width: 100%;
++  }
++
++  .activity-table-headings {
++    box-sizing: border-box;
++  }
++}
+diff --git a/chrome/browser/resources/extensions/detail_view.css b/chrome/browser/resources/extensions/detail_view.css
+index 78bfa9d7db..a9d5469a87 100644
+--- a/chrome/browser/resources/extensions/detail_view.css
++++ b/chrome/browser/resources/extensions/detail_view.css
+@@ -222,3 +222,24 @@ extensions-toggle-row {
+   display: flex;
+   flex-direction: row;
+ }
++
++/* Phones: put the buttons of a message below its text and break long words. */
++@media (max-width: 520px) {
++  .message-container {
++    flex-wrap: wrap;
++    justify-content: flex-end;
++    row-gap: 8px;
++  }
++
++  .message-text {
++    flex: 1 1 60%;
++  }
++
++  .keep-button {
++    margin-inline-start: 0;
++  }
++
++  .section-content {
++    overflow-wrap: anywhere;
++  }
++}
+diff --git a/chrome/browser/resources/extensions/error_page.css b/chrome/browser/resources/extensions/error_page.css
+index 744dd6b5ab..9f703385c4 100644
+--- a/chrome/browser/resources/extensions/error_page.css
++++ b/chrome/browser/resources/extensions/error_page.css
+@@ -130,3 +130,13 @@ extensions-code-section {
+ .view-devtools-button {
+   margin-bottom: 10px;
+ }
++
++/* Phones: break long addresses. */
++@media (max-width: 520px) {
++  .context-url,
++  .error-message,
++  .stack-trace-container li {
++    min-width: 0;
++    overflow-wrap: anywhere;
++  }
++}
+diff --git a/chrome/browser/resources/extensions/keyboard_shortcuts.css b/chrome/browser/resources/extensions/keyboard_shortcuts.css
+index 075b92d90a..c6bb0ce00b 100644
+--- a/chrome/browser/resources/extensions/keyboard_shortcuts.css
++++ b/chrome/browser/resources/extensions/keyboard_shortcuts.css
+@@ -103,3 +103,25 @@
+   margin-inline-end: 20px;
+   margin-inline-start: 60px;
+ }
++
++/* Phones: put the controls of a command below its name. */
++@media (max-width: 520px) {
++  .shortcut-card {
++    border-radius: 0;
++  }
++
++  .command-entry {
++    align-items: flex-end;
++    flex-wrap: wrap;
++    row-gap: 8px;
++  }
++
++  .command-name {
++    flex-basis: 100%;
++    margin-inline-end: 0;
++  }
++
++  .card-controls {
++    margin-inline-start: 20px;
++  }
++}
+diff --git a/chrome/browser/resources/extensions/load_error.css b/chrome/browser/resources/extensions/load_error.css
+index 15f719aef9..13c5f678c1 100644
+--- a/chrome/browser/resources/extensions/load_error.css
++++ b/chrome/browser/resources/extensions/load_error.css
+@@ -17,3 +17,11 @@
+   display: block;
+   width: 104px;  /* Magic number from the specs. */
+ }
++
++/* Phones: break the long path of the extension. */
++@media (max-width: 520px) {
++  .description-row > :last-child {
++    min-width: 0;
++    overflow-wrap: anywhere;
++  }
++}
+diff --git a/chrome/browser/resources/extensions/manager.css b/chrome/browser/resources/extensions/manager.css
+index e13459ca14..76845c9c4e 100644
+--- a/chrome/browser/resources/extensions/manager.css
++++ b/chrome/browser/resources/extensions/manager.css
+@@ -87,3 +87,9 @@ picture[slot='header-icon'] img {
+   width: 100%;
+ }
+ 
++/* Phones: never let the content of a page make the page wider. */
++@media (max-width: 712px) {
++  #viewManager {
++    min-width: 0;
++  }
++}
+diff --git a/chrome/browser/resources/extensions/shared_vars.css b/chrome/browser/resources/extensions/shared_vars.css
+index 2c4ab4018c..9dd445c945 100644
+--- a/chrome/browser/resources/extensions/shared_vars.css
++++ b/chrome/browser/resources/extensions/shared_vars.css
+@@ -30,3 +30,11 @@ html {
+     --warning-color: var(--google-yellow-300);
+   }
+ }
++
++/* Phones: pages and dialogs are as wide as the screen. */
++@media (max-width: 712px) {
++  html {
++    --cr-dialog-width: min(512px, calc(100vw - 32px));
++    --cr-toolbar-field-width: 100%;
++  }
++}
