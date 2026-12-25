@@ -45,7 +45,8 @@ jobs:
         if: inputs.emulator
         timeout-minutes: 35
         run: |
-          sudo chmod 666 /dev/kvm; ls "$ANDROID_HOME/licenses"
+          sudo apt-get install -y -q libpulse0 > /dev/null || { sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libpulse0 > /dev/null; }
+          export ANDROID_AVD_HOME="$HOME/avd"; mkdir -p "$ANDROID_AVD_HOME"; sudo chmod 666 /dev/kvm; ls "$ANDROID_HOME/licenses"
           export PATH="$PATH:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin"
           img="system-images;android-34;google_apis;x86_64"
           sdkmanager --install emulator platform-tools "$img" < /dev/null | tr '\r' '\n' | grep -v '%' | tail -12 || true
