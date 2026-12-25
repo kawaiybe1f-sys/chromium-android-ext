@@ -17,10 +17,11 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../extensions/keyboard_shortcuts.css         | 22 +++++++++++++++++++
  .../resources/extensions/load_error.css       |  8 +++++++
  .../browser/resources/extensions/manager.css  |  6 +++++
+ .../resources/extensions/shared_style.css     |  8 +++++++
  .../resources/extensions/shared_vars.css      |  8 +++++++
  .../site_permissions/site_permissions.css     |  8 +++++++
  .../browser/resources/extensions/toolbar.css  | 20 +++++++++++++++++
- 12 files changed, 143 insertions(+)
+ 13 files changed, 151 insertions(+)
 
 diff --git a/chrome/browser/resources/extensions/activity_log/activity_log_history.css b/chrome/browser/resources/extensions/activity_log/activity_log_history.css
 index 3c5a48489b..c04f71f01c 100644
@@ -202,6 +203,22 @@ index e13459ca14..76845c9c4e 100644
 +@media (max-width: 712px) {
 +  #viewManager {
 +    min-width: 0;
++  }
++}
+diff --git a/chrome/browser/resources/extensions/shared_style.css b/chrome/browser/resources/extensions/shared_style.css
+index d1ec505830..3014a063cd 100644
+--- a/chrome/browser/resources/extensions/shared_style.css
++++ b/chrome/browser/resources/extensions/shared_style.css
+@@ -173,3 +173,11 @@ a[href] {
+     padding-inline-start: 0;
+   }
+ }
++
++/* Phones: let the search field and the buttons take two lines. */
++@media (max-width: 520px) {
++  .activity-subpage-header {
++    flex-wrap: wrap;
++    row-gap: 8px;
 +  }
 +}
 diff --git a/chrome/browser/resources/extensions/shared_vars.css b/chrome/browser/resources/extensions/shared_vars.css
