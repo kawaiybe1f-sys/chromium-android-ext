@@ -56,13 +56,14 @@ def check():
     say("全員に通信を許す規則:", "あり" if open_all else "なし")
     say("経路やネットワークの設定:", "あり" if routed else "なし")
     say("新しい機器の承認が必要:", "はい" if approval else "いいえ")
-    mod = (api("GET", "/users/current").get("permissions") or {}).get("modules") or {}
-    need = {"groups": "グループ", "policies": "通信規則", "setup_keys": "参加用の鍵", "peers": "機器"}
-    lack = [ja + "の" + w for k, ja in need.items() for op, w in (("create", "作成"), ("delete", "削除"))
-            if (k, op) != ("peers", "create") and not mod.get(k, {}).get(op)]
-    say("鍵に足りない権限:", "、".join(lack) or "なし")
-    if lack:
-        sys.exit("中止: 登録された鍵では、テストに必要な物を作れない")
+    # サービスユーザーの鍵では /users/current が使えないので、一覧から自分の役割だけを見る
+    me = [u for svc in ("false", "true") for u in api("GET", f"/users?service_user={svc}") if u.get("is_current")]
+    role = me[0]["role"] if me else ""
+    known = {"owner", "admin", "network_admin", "auditor", "user", "billing_admin"}
+    say("鍵の持ち主:", "サービスユーザー" if me and me[0].get("is_service_user") else "本人" if me else "不明",
+        "、役割:", role if role in known else "不明")
+    if role not in ("owner", "admin", "network_admin"):
+        sys.exit("中止: 登録された鍵の役割では、テストに必要な物を作れない")
     if approval:
         sys.exit("中止: 新しい機器の承認が必要な設定になっている")
     if peers and (open_all or routed):
