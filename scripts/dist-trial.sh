@@ -86,7 +86,7 @@ cmd_build() {
   "$SISO" ninja -C "$O" "${f[@]}" "${TARGETS[@]}" > "$DIST_DIR/build.log" 2>&1 || rc=$?
   local secs=$(( $(date +%s) - t0 ))
   [[ "$(cat "$DIST_DIR/state")" == abort ]] && { echo "中継に変わったので止めた"; exit 1; }
-  finish done; wait %2 2>/dev/null || wait || true
+  finish done; trap - EXIT; wait %2 2>/dev/null || wait || true
   tr '\r' '\n' < "$DIST_DIR/build.log" | tail -14 | cut -c1-300 | sed "s/$ip/SERVER/g"
   say "コンパイルの合計（確認の8個を含む）: ${secs}秒。1台では1070秒"
   cp "$O/siso_metrics.json" "$DIST_DIR/build.json"
