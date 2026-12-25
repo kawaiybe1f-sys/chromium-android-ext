@@ -18,11 +18,11 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
-    env: { CR_ROOT: /cr, CR_EXTRA_ARGS: "${{ inputs.extra_args }}", CR_PATCHES: "${{ inputs.patches && format('{0}/patches', github.workspace) || '' }}" }
+    env: { CR_ROOT: /cr, CR_EXTRA_ARGS: "${{ inputs.extra_args }}", CR_PATCHES: "${{ inputs.patches && '/tmp/all-patches' || '' }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: ls -l patches; scripts/stage.sh clean
+      - run: mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/; ls -l /tmp/all-patches; scripts/stage.sh clean
       - uses: actions/cache/restore@v5
         with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
       - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack

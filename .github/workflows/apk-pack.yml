@@ -1,0 +1,54 @@
+# 完成した途中経過から、APKに詰める工程だけをやり直して設定を比べる。C/C++が作り直しになる設定なら始めずに止める。
+name: apk pack
+on:
+  workflow_dispatch:
+    inputs:
+      state_key: { description: 完成したビルドの途中経過のキャッシュの名前, required: true }
+      variants: { description: "比べる設定。| で区切り、それぞれの中は ; で区切る", required: true }
+      keep: { description: "残すAPKの番号（1から。0なら残さない）", default: "0" }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-pack
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env: { CR_ROOT: /cr, CR_PATCHES: "${{ github.workspace }}/build-patches", VARIANTS: "${{ inputs.variants }}", KEEP: "${{ inputs.keep }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: scripts/stage.sh clean
+      - uses: actions/cache/restore@v5
+        with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
+      - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
+      - run: timeout 2400 scripts/stage.sh fetch
+      - run: |
+          cd /cr/src; s=third_party/siso/cipd/siso; IFS='|' read -ra v <<<"$VARIANTS"; n=0; mkdir -p /tmp/keep; export PATH="$PATH:/cr/depot_tools"
+          b=$(ls -d third_party/android_sdk/public/build-tools/* | sort -V | tail -1)
+          for a in "${v[@]}"; do
+            n=$((n+1)); echo "== $n: $a"; ( cd "$GITHUB_WORKSPACE"; CR_EXTRA_ARGS="$a" bash scripts/apk-dist.sh configure ) > /tmp/c.log 2>&1 || { tail -30 /tmp/c.log; continue; }
+            $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true
+            c=$(python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | tee /dev/stderr | sed -n 's/^C\/C++ //p')
+            if (( c > 200 )); then echo "C/C++が${c}個も作り直しになるので、作らない"; continue; fi
+            t=$(date +%s); $s ninja -C out/Stock -offline chrome_public_apk > /tmp/b.log 2>&1 || { tr '\r' '\n' < /tmp/b.log | grep -vE '^\[' | tail -40 | cut -c1-300; continue; }
+            f=out/Stock/apks/ChromePublic.apk; echo "$(( $(date +%s) - t ))秒、APK $(stat -c %s $f)"
+            "$b/aapt2" dump xmltree --file AndroidManifest.xml $f | grep -i extractNative || echo "extractNativeLibsの指定なし（展開して使う）"
+            python3 -I - "$f" <<'P'
+          import collections, sys, zipfile
+          c = collections.defaultdict(lambda: [0, 0, 0]); l = []
+          for i in zipfile.ZipFile(sys.argv[1]).infolist():
+              n = i.filename; k = "lib" if n.startswith("lib/") else "dex" if n.endswith(".dex") else "arsc" if n.endswith(".arsc") else "言語のpak" if "locale" in n and n.endswith(".pak") else "ほか"
+              c[k][0] += 1; c[k][1] += i.file_size; c[k][2] += i.compress_size
+              if k == "言語のpak": l.append(n.split("/")[-1])
+          print({k: (v[0], round(v[1] / 1e6, 2), round(v[2] / 1e6, 2)) for k, v in c.items()}); print(l[:12], len(l))
+          P
+            [ "$n" != "$KEEP" ] || cp $f /tmp/keep/
+          done
+      - if: inputs.keep != '0'
+        uses: actions/upload-artifact@v7
+        with: { name: apk-pack, path: /tmp/keep, retention-days: 2, compression-level: 0, if-no-files-found: ignore }

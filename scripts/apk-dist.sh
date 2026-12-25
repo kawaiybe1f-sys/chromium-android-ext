@@ -33,7 +33,8 @@ backend = module("backend", platform_properties = __platform_properties)
 S
   touch -d '2020-01-01 00:00:00 UTC' build/config/siso/backend_config/backend.star
   # use_remoteexec はSisoの記録にだけ書かれ、コンパイルの引数は変えない（build/toolchain/rbe.gni）
-  { grep -v '^use_remoteexec' "$O/args.gn"; echo 'use_remoteexec = true'; if [[ -n "${CR_EXTRA_ARGS:-}" ]]; then tr ';' '\n' <<<"$CR_EXTRA_ARGS"; fi; } > "$ROOT/args.new"
+  # 足す設定は目印より後ろに書き、毎回入れ替える。前のビルドの設定（言語など）は残らない
+  { sed '/^# 足す設定/,$d' "$O/args.gn" | grep -v '^use_remoteexec'; echo '# 足す設定'; echo 'use_remoteexec = true'; if [[ -n "${CR_EXTRA_ARGS:-}" ]]; then tr ';' '\n' <<<"$CR_EXTRA_ARGS" | sed 's/^ *//'; fi; } > "$ROOT/args.new"
   cat "$ROOT/args.new"
   if ! cmp -s "$ROOT/args.new" "$O/args.gn"; then cp "$ROOT/args.new" "$O/args.gn"; gn gen "$O"; fi
 }
