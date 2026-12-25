@@ -5,20 +5,21 @@ on:
     inputs:
       state_key: { description: 途中経過のキャッシュの名前, required: true }
       patches: { description: "patchesフォルダーのパッチを当てる", type: boolean, default: true }
-      extra_args: { description: "GNに足す設定（; 区切り）", default: "enable_desktop_android_extensions = true" }
+      extra_args: { description: "GNに足す設定（; 区切り）", default: "" }
+      profile: { description: "設定の組（build-args）", type: choice, options: ["", debug, release], default: debug }
 
 permissions:
   contents: read
 
 concurrency:
-  group: apk-dist-plan
+  group: apk-dist-plan-${{ inputs.profile }}
   cancel-in-progress: false
 
 jobs:
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
-    env: { CR_ROOT: /cr, CR_EXTRA_ARGS: "${{ inputs.extra_args }}", CR_PATCHES: "${{ inputs.patches && '/tmp/all-patches' || '' }}" }
+    env: { CR_ROOT: /cr, CR_EXTRA_ARGS: "${{ inputs.extra_args }}", CR_PROFILE: "${{ inputs.profile }}", CR_PATCHES: "${{ inputs.patches && '/tmp/all-patches' || '' }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -29,7 +30,8 @@ jobs:
       - run: timeout 2400 scripts/stage.sh fetch
       - run: |
           bash scripts/apk-dist.sh configure
-          cd /cr/src; cp out/Stock/siso_metrics.json /tmp/old.json 2>/dev/null || true
+          cd /cr/src; for a in is_official_build use_thin_lto exclude_unwind_tables enable_resource_allowlist_generation enable_pseudolocales chrome_apk_locales enable_desktop_android_extensions; do gn args out/Stock --list=$a --short || true; done
+          cp out/Stock/siso_metrics.json /tmp/old.json 2>/dev/null || true
           third_party/siso/cipd/siso ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true
           tr '\r' '\n' < /tmp/n.log | grep -vE '^\[' | tail -8 | cut -c1-300
           python3 -I - <<'P'

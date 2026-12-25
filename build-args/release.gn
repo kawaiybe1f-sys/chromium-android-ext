@@ -1,0 +1,11 @@
+# リリース用: 全言語、APKファイル200MB以下。できたAPKは apk-squeeze.sh で圧縮する
+enable_desktop_android_extensions = true
+is_official_build = true
+# LTOはリンク1つに20GBほど要り、16GBのランナーでは動かない見込み。PGOは使わない
+use_thin_lto = false
+chrome_pgo_phase = 0
+clang_use_default_sample_profile = false
+# スタックをたどる表を外す（落ちた場所の記録が読みにくくなる）
+exclude_unwind_tables = true
+# 使わない文字列を.pakから外す
+enable_resource_allowlist_generation = true

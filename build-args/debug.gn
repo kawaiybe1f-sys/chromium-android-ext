@@ -1,0 +1,3 @@
+# デバッグ用: 日本語と英語だけ
+enable_desktop_android_extensions = true
+chrome_apk_locales = [ "en-US", "ja" ]

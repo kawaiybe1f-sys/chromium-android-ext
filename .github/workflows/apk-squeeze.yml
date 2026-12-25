@@ -31,17 +31,8 @@ jobs:
         run: python3 -I scripts/apk_squeeze.py measure "$(find apk -name '*.apk')" so
       - name: 詰め直して署名する
         run: |
-          b=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1); f=$(find apk -name '*.apk'); mkdir out
-          # Chromiumのデバッグ用の鍵（ソースに公開されている物）
-          curl -sSf "https://chromium.googlesource.com/chromium/src/+/refs/tags/162.0.8222.0/build/android/chromium-debug.keystore?format=TEXT" | base64 -d > debug.keystore
-          cp "$f" out/base.apk
-          for w in lib lib+dex; do
-            python3 -I scripts/apk_squeeze.py repack "$f" tmp.apk $w
-            "$b/zipalign" -f -P 16 4 tmp.apk "out/$w.apk"
-            "$b/apksigner" sign --ks debug.keystore --ks-pass pass:chromium --ks-key-alias chromiumdebugkey --v1-signing-enabled false "out/$w.apk"; rm -f out/*.idsig
-            "$b/zipalign" -c -P 16 4 "out/$w.apk" && echo "$w 位置合わせOK"
-          done
-          for a in out/*.apk; do echo "$a $(stat -c %s "$a")"; "$b/apksigner" verify --print-certs "$a" | grep -m1 'SHA-256'; done
+          f=$(find apk -name '*.apk'); mkdir out; cp "$f" out/base.apk
+          for w in lib lib+dex; do scripts/apk-squeeze.sh "$f" "out/$w.apk" $w; done
       - if: inputs.keep
         run: mkdir keep; cp out/lib+dex.apk keep/ChromePublic-small.apk
       - if: inputs.keep
