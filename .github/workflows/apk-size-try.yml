@@ -1,0 +1,51 @@
+# 設定を変えるとどれだけ小さくなるかを、無作為に選んだ400個のファイルだけで調べる。APKは作らない。
+name: apk size try
+on:
+  workflow_dispatch:
+    inputs:
+      state_key: { description: 完成したoutのキャッシュの名前, required: true }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-size-try
+  cancel-in-progress: false
+
+jobs:
+  try:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 大きさ優先, args: "is_high_end_android = false" }
+          - { name: 公式（LTOとPGOなし）, args: "is_official_build = true;use_thin_lto = false;chrome_pgo_phase = 0;enable_resource_allowlist_generation = false" }
+          - { name: 公式と大きさ優先, args: "is_official_build = true;use_thin_lto = false;chrome_pgo_phase = 0;enable_resource_allowlist_generation = false;clang_use_default_sample_profile = false;is_high_end_android = false;exclude_unwind_tables = true" }
+    env: { CR_ROOT: /cr, CR_EXTRA_ARGS: "${{ matrix.args }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: scripts/stage.sh clean
+      - uses: actions/cache/restore@v5
+        with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
+      - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
+      - run: timeout 2400 scripts/stage.sh fetch
+      - name: 設定を変えて400個を作り、前と比べる
+        run: |
+          s=$PWD/scripts; cd /cr/src/out/Stock; export PATH="$PATH:/cr/depot_tools" DEPOT_TOOLS_UPDATE=0
+          python3 -I $s/obj_size.py save $s/apk-size-sample.txt /tmp/a.json
+          bash $s/apk-dist.sh configure
+          mapfile -t o < $s/apk-size-sample.txt; cd /cr/src
+          siso=third_party/siso/cipd/siso
+          $siso ninja -C out/Stock -n -offline chrome_public_apk 2>&1 | tr '\r' '\n' | grep -E 'Build Succeeded|rror' | tail -3 || true
+          t=$(date +%s); rc=0; timeout --signal=INT 2700 $siso ninja -C out/Stock -offline -k 0 "${o[@]}" > /tmp/b.log 2>&1 || rc=$?
+          echo "終了コード $rc、$(( $(date +%s) - t ))秒"; tr '\r' '\n' < /tmp/b.log | tail -5 | cut -c1-300
+          python3 - "${o[@]}" <<'P'
+          import json, os, sys
+          new = {r for l in open("/cr/src/out/Stock/siso_metrics.json") if l.startswith("{") for r in (json.loads(l.strip().rstrip(",")).get("outputs") or [])}
+          open("/tmp/new.txt", "w").write("\n".join(x for x in sys.argv[1:] if x in new)); print("作り直された標本", sum(x in new for x in sys.argv[1:]))
+          P
+          cd out/Stock; python3 -I $s/obj_size.py save /tmp/new.txt /tmp/b.json; python3 -I $s/obj_size.py cmp /tmp/a.json /tmp/b.json
