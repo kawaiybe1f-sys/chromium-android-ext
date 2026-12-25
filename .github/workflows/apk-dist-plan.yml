@@ -30,7 +30,7 @@ jobs:
       - run: timeout 2400 scripts/stage.sh fetch
       - run: |
           bash scripts/apk-dist.sh configure
-          cd /cr/src; for a in is_official_build use_thin_lto exclude_unwind_tables enable_resource_allowlist_generation enable_pseudolocales chrome_apk_locales enable_desktop_android_extensions; do gn args out/Stock --list=$a --short || true; done
+          cd /cr/src; export PATH="$PATH:/cr/depot_tools"; for a in is_official_build use_thin_lto exclude_unwind_tables enable_resource_allowlist_generation enable_pseudolocales chrome_apk_locales enable_desktop_android_extensions; do gn args out/Stock --list=$a --short || true; done
           cp out/Stock/siso_metrics.json /tmp/old.json 2>/dev/null || true
           third_party/siso/cipd/siso ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true
           tr '\r' '\n' < /tmp/n.log | grep -vE '^\[' | tail -8 | cut -c1-300

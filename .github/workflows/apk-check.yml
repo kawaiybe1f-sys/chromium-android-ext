@@ -5,6 +5,8 @@ on:
     inputs:
       run_id: { description: APKを作った実行の番号, required: true }
       artifact: { description: 成果物の名前, default: ChromePublic-dist-arm64, required: true }
+      other_run: { description: 中身を比べる相手の実行の番号（空なら比べない）, default: "" }
+      other_artifact: { description: 相手の成果物の名前, default: ChromePublic-162.0.8222.0-arm64 }
 
 permissions:
   contents: read
@@ -19,6 +21,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: actions/download-artifact@v8
         with: { name: "${{ inputs.artifact }}", path: apk, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
       - run: |
@@ -29,3 +33,9 @@ jobs:
           "$t/apksigner" verify --min-sdk-version 29 --print-certs "$f" | head -5; echo "署名の検査: ${PIPESTATUS[0]}"
           "$t/zipalign" -c 4 "$f" && echo "整列: 問題なし"
           unzip -l "$f" | sort -k1 -n -r | head -12
+          python3 -I scripts/apk_look.py "$f"
+      - if: inputs.other_run != ''
+        uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.other_artifact }}", path: other, run-id: "${{ inputs.other_run }}", github-token: "${{ github.token }}" }
+      - if: inputs.other_run != ''
+        run: python3 -I scripts/apk_compare.py "$(find apk -name '*.apk')" "$(find other -name '*.apk')"

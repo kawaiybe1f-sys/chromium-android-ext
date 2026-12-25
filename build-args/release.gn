@@ -9,3 +9,6 @@ clang_use_default_sample_profile = false
 exclude_unwind_tables = true
 # 使わない文字列を.pakから外す
 enable_resource_allowlist_generation = true
+# 公式の設定では、起動を速くするファイルを作るためにBlinkをもう1回コンパイルする（C/C++が約2.6万個増える）。今のビルドと同じく使わない
+include_both_v8_snapshots = false
+use_v8_context_snapshot = false
