@@ -29,8 +29,13 @@ def api(method, path, body=None):
             d = r.read()
             return json.loads(d) if d.strip() else None
     except urllib.error.HTTPError as e:
-        # 応答の本文はログに出さない
-        sys.exit(f"NetBird API: {method} {path.split('/')[1]} が HTTP {e.code} を返した")
+        # 応答の本文は、英単語だけの短い文のときに限ってログに出す（番号やアドレスを出さないため）
+        try:
+            m = json.loads(e.read())["message"]
+        except Exception:
+            m = ""
+        m = m if re.fullmatch(r"[A-Za-z ,.'-]{1,90}", m) else "本文は非表示"
+        sys.exit(f"NetBird API: {method} {path.split('/')[1]} が HTTP {e.code} を返した（{m}）")
 
 def check():
     if not os.environ.get("NETBIRD_API_KEY", "").strip():
@@ -51,6 +56,13 @@ def check():
     say("全員に通信を許す規則:", "あり" if open_all else "なし")
     say("経路やネットワークの設定:", "あり" if routed else "なし")
     say("新しい機器の承認が必要:", "はい" if approval else "いいえ")
+    mod = (api("GET", "/users/current").get("permissions") or {}).get("modules") or {}
+    need = {"groups": "グループ", "policies": "通信規則", "setup_keys": "参加用の鍵", "peers": "機器"}
+    lack = [ja + "の" + w for k, ja in need.items() for op, w in (("create", "作成"), ("delete", "削除"))
+            if (k, op) != ("peers", "create") and not mod.get(k, {}).get(op)]
+    say("鍵に足りない権限:", "、".join(lack) or "なし")
+    if lack:
+        sys.exit("中止: 登録された鍵では、テストに必要な物を作れない")
     if approval:
         sys.exit("中止: 新しい機器の承認が必要な設定になっている")
     if peers and (open_all or routed):
