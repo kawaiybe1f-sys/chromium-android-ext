@@ -13,6 +13,9 @@ on:
       files:
         description: "コンパイルするソースか //から始まる対象（空なら gn gen だけ）。最後の設定で作る"
         default: ""
+      label:
+        description: "同時に動かすときの区別（同じ名前は順番に動く）"
+        default: "main"
       limit:
         description: "コンパイルの上限（秒）"
         default: "9000"
@@ -21,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: patch-check-${{ inputs.files }}
+  group: patch-check-${{ inputs.label }}
   cancel-in-progress: false
 
 env:
