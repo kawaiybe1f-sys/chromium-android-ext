@@ -20,8 +20,8 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../resources/extensions/shared_style.css     |  8 +++++++
  .../resources/extensions/shared_vars.css      |  8 +++++++
  .../site_permissions/site_permissions.css     |  8 +++++++
- .../browser/resources/extensions/toolbar.css  | 20 +++++++++++++++++
- 13 files changed, 151 insertions(+)
+ .../browser/resources/extensions/toolbar.css  | 21 ++++++++++++++++++
+ 13 files changed, 152 insertions(+)
 
 diff --git a/chrome/browser/resources/extensions/activity_log/activity_log_history.css b/chrome/browser/resources/extensions/activity_log/activity_log_history.css
 index 3c5a48489b..c04f71f01c 100644
@@ -254,10 +254,10 @@ index 32570ae3f7..4fa639b99e 100644
 +  }
 +}
 diff --git a/chrome/browser/resources/extensions/toolbar.css b/chrome/browser/resources/extensions/toolbar.css
-index 881317e1cf..7941262ab8 100644
+index 881317e1cf..bd031ec540 100644
 --- a/chrome/browser/resources/extensions/toolbar.css
 +++ b/chrome/browser/resources/extensions/toolbar.css
-@@ -97,3 +97,23 @@ picture[slot='product-logo'] img {
+@@ -97,3 +97,24 @@ picture[slot='product-logo'] img {
    width: 100%;
  }
  
@@ -272,6 +272,7 @@ index 881317e1cf..7941262ab8 100644
 +  .more-actions span {
 +    margin-inline-end: 8px;
 +    text-align: end;
++    word-break: keep-all;
 +  }
 +
 +  #buttonStrip {
