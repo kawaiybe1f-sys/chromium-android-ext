@@ -85,7 +85,11 @@ jobs:
           # 取得が止まることがあるので、25分で見切って1回だけやり直す（戻した途中経過は /cr/state にあり、消えない）
           timeout --kill-after=60 1500 scripts/stage.sh fetch || {
             echo "取得が終わらなかったので、やり直す"; [[ ! -d /cr/src/out/Stock ]] || exit 1
-            rm -rf /cr/src /cr/depot_tools /cr/.gclient*; timeout --kill-after=60 2100 scripts/stage.sh fetch
+            # 遅いのはaptの配布元のこともある。取り終えたソースは残し、途中で切れた物だけ取り直す
+            sudo pkill -x apt-get || true; sleep 5; sudo dpkg --configure -a || true
+            git -C /cr/src rev-parse HEAD >/dev/null 2>&1 || rm -rf /cr/src
+            git -C /cr/depot_tools rev-parse HEAD >/dev/null 2>&1 || rm -rf /cr/depot_tools
+            timeout --kill-after=60 2100 scripts/stage.sh fetch
           }
           bash scripts/dist-trial.sh nativelink
           bash scripts/apk-dist.sh configure
