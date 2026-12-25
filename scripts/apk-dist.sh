@@ -92,7 +92,7 @@ cmd_compile() {
   siso "$1" "$name" "${want[@]}" || rc=$?
   if [[ -n "$(get few)" ]]; then out few 1; fi      # 作業役が減りすぎたので、この回はここまで
   python3 -I "$HERE/dist.py" stats "$LOGS/$name.json" || true
-  du -sh "$ROOT/nl" "$SRC/$O" || true
+  du -sh "$ROOT/nl" "$SRC/$O" 2>/dev/null || true
   case "$rc" in
     0) ls -lh "$SRC/$O/apks/ChromePublic.apk" || [[ "$TARGET" != chrome_public_apk ]]; out state done ;;
     124|137) out state more ;;
