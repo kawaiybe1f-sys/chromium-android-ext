@@ -12,6 +12,13 @@ on:
       restore_artifact: { type: string, default: "" }
       patches: { type: boolean, default: false }
       extra_args: { type: string, default: "" }
+      target: { type: string, default: chrome_public_apk }
+      servers: { type: string, default: '["s0","s1","s2"]' }
+      workers: { type: string, default: '["w0","w1","w2","w3","w4","w5","w6","w7","w8"]' }
+      part_seconds: { type: string, default: "6000" }   # 途中経過を保存する間隔
+      stop_after: { type: string, default: "18600" }    # 開始からこの秒数で作るのを止める
+      lose: { type: string, default: "" }               # 練習用。空でなければ、作業役の1台が仕事を始めて2分で急にいなくなる
+      min_workers: { type: string, default: "3" }
     secrets:
       NETBIRD_SETUP_KEY: { required: true }
     outputs:
@@ -36,8 +43,8 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
-      matrix: { who: [s0, s1, s2] }
-    env: { SERVER_SLOTS: "2", REMOTE_JOBS: "80" }
+      matrix: { who: "${{ fromJSON(inputs.servers) }}" }
+    env: { SERVER_SLOTS: "2", REMOTE_JOBS: "80", CR_TARGET: "${{ inputs.target }}", MIN_WORKERS: "${{ inputs.min_workers }}", PART: "${{ inputs.part_seconds }}", STOP_AFTER: "${{ inputs.stop_after }}", LOSE: "${{ inputs.lose }}" }
     steps:
       - name: 開始時刻を記録
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -86,7 +93,7 @@ jobs:
       - name: 作る（1/3）
         id: c1
         if: steps.role.outputs.go == 'true'
-        run: bash scripts/apk-dist.sh compile 6000
+        run: bash scripts/apk-dist.sh compile "$PART"
       - name: 途中経過を固める（1/3）
         if: steps.c1.outputs.state == 'more'
         run: scripts/stage.sh pack /cr/pack
@@ -98,7 +105,7 @@ jobs:
       - name: 作る（2/3）
         id: c2
         if: steps.c1.outputs.state == 'more' && steps.c1.outputs.few == ''
-        run: rm -rf /cr/pack; bash scripts/apk-dist.sh compile 6000
+        run: rm -rf /cr/pack; bash scripts/apk-dist.sh compile "$PART"
       - name: 途中経過を固める（2/3）
         if: steps.c2.outputs.state == 'more'
         run: scripts/stage.sh pack /cr/pack
@@ -110,7 +117,7 @@ jobs:
         id: c3
         if: steps.c2.outputs.state == 'more' && steps.c2.outputs.few == ''
         run: |
-          rm -rf /cr/pack; left=$(( 18600 - ($(date +%s) - JOB_START) ))
+          rm -rf /cr/pack; left=$(( STOP_AFTER - ($(date +%s) - JOB_START) ))
           if (( left < 900 )); then echo "state=more" >> "$GITHUB_OUTPUT"; else bash scripts/apk-dist.sh compile "$left"; fi
 
       - name: 作業役に終わりを伝える
@@ -121,7 +128,7 @@ jobs:
           printf done > /tmp/dist/state; echo "state=${st:-fail}" >> "$GITHUB_OUTPUT"
           sleep 15; cat /tmp/dist/load.log 2>/dev/null || true
       - name: APKを保存する
-        if: always() && steps.end.outputs.state == 'done'
+        if: always() && steps.end.outputs.state == 'done' && inputs.target == 'chrome_public_apk'
         uses: actions/upload-artifact@v7
         with: { name: ChromePublic-dist-arm64, path: /cr/src/out/Stock/apks/ChromePublic.apk, retention-days: 3, if-no-files-found: error }
       - name: コンパイル結果だけを取り出す
@@ -130,7 +137,7 @@ jobs:
       - name: コンパイル結果を保存する
         if: always() && steps.c1.outputs.state != ''
         uses: actions/cache/save@v5
-        with: { path: /cr/results, key: "apk-dist-results-162.0.8222.0-${{ env.RID }}" }
+        with: { path: /cr/results, key: "apk-dist-${{ inputs.target == 'chrome_public_apk' && 'results' || 'practice' }}-162.0.8222.0-${{ env.RID }}" }
       - name: 最後の途中経過を固める
         if: always() && steps.c1.outputs.state != ''
         run: rm -rf /cr/pack; scripts/stage.sh pack /cr/pack
@@ -158,7 +165,7 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
-      matrix: { who: [w0, w1, w2, w3, w4, w5, w6, w7, w8] }
+      matrix: { who: "${{ fromJSON(inputs.workers) }}" }
     env: { SLOTS: "6" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

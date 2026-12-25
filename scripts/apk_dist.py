@@ -52,12 +52,14 @@ def control(me):
                      stderr=subprocess.STDOUT, start_new_session=True)
 
 def control_daemon():
-    ip, roles, up, fixed, t0 = get("ip"), {}, set(), False, time.time()
+    ip, roles, up, fixed, t0 = get("ip"), {}, {}, False, time.time()
+    lose = []                                              # 練習で急にいなくなる役の台
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             _, what, who = (self.path.split("/") + ["", ""])[:3]
             if what == "role": body = roles.get(who, "leave" if fixed else "wait")
-            elif what == "up": up.add(who); put("up", str(len(up))); body = "ok"
+            elif what == "up": up.setdefault(who, time.time()); put("up", str(len(up))); body = "ok"
+            elif who in lose and time.time() - up.get(who, 1e12) > 120: body = "lose"
             else: body = "drop" if roles.get(who) == "drop" else get("state")
             self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body.encode())
         def log_message(self, *a): pass
@@ -68,6 +70,7 @@ def control_daemon():
         ok = sorted((lat[k], k) for k in lat if k in ps and ps[k]["status"] == "Connected" and ps[k]["connectionType"] == "P2P" and lat[k] is not None and lat[k] <= MAX_MS)
         if time.time() - t0 > (120 if len(ok) >= MIN else 1e9):
             roles.update({k: "go" for _, k in ok[:MAX]}); fixed = True
+            if os.environ.get("LOSE") and len(ok) > MIN: lose.append(ok[:MAX][-1][1]); d.result("practice", will_leave=lose)
             put("chosen", str(len(ok[:MAX])))
             d.result("chosen", workers={k: ms for ms, k in ok[:MAX]}, unused=[k for k in lat if k not in roles]); break
         time.sleep(3)
@@ -103,6 +106,7 @@ def worker(me):
     while miss < 8:
         s = d.ask(ip, f"/state/{me}"); miss = miss + 1 if s is None else 0
         low = min(low, int(next(l for l in open("/proc/meminfo") if l.startswith("MemAvail")).split()[1]) / 1e6)
+        if s == "lose": p.kill(); break                    # 練習: 予告なしにいなくなる
         if s in ("done", "abort", "drop") or p.poll() is not None: break
         time.sleep(5)
     r = m.done(); c = r.pop("cpu_every_5s"); r["cpu_every_5min"] = [round(sum(c[i:i + 60]) / len(c[i:i + 60])) for i in range(0, len(c), 60)]

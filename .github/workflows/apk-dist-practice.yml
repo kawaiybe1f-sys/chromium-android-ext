@@ -1,0 +1,42 @@
+# 分散の手順の練習。対象は base と net だけで、APKは作らない。
+# 途中保存、次の回への引き継ぎ、作業役1台が急にいなくなったときの動きを確かめる。同時に最大7台。
+name: apk dist practice
+on:
+  workflow_dispatch:
+    inputs:
+      lose: { description: "yesなら、作業役の1台が途中で急にいなくなる（3台以上そろったとき）", default: "yes" }
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: apk-dist
+  cancel-in-progress: false
+
+jobs:
+  r1:
+    uses: ./.github/workflows/apk-dist-round.yml
+    with:
+      round: "1"
+      target: "base:base net:net"
+      servers: '["s0","s1"]'
+      workers: '["w0","w1","w2","w3","w4"]'
+      min_workers: "2"
+      part_seconds: "240"
+      stop_after: "1800"
+      lose: ${{ inputs.lose }}
+    secrets: { NETBIRD_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
+  r2:
+    needs: r1
+    if: needs.r1.outputs.next != ''
+    uses: ./.github/workflows/apk-dist-round.yml
+    with:
+      round: "2"
+      target: "base:base net:net"
+      servers: '["s0","s1"]'
+      workers: '["w0","w1","w2","w3","w4"]'
+      min_workers: "2"
+      part_seconds: "1500"
+      restore_key: ${{ needs.r1.outputs.next }}
+    secrets: { NETBIRD_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }

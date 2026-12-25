@@ -86,14 +86,15 @@ siso() {                           # $1=秒 $2=記録名 残り=対象。終了�
 }
 
 cmd_compile() {
-  local rc=0 name; name="part$(date +%s)"
+  local rc=0 name want; name="part$(date +%s)"
   say "ビルド開始（最長 $1 秒、空き $(free_gb)GB）"
-  siso "$1" "$name" "$TARGET" || rc=$?
+  read -ra want <<<"$TARGET"
+  siso "$1" "$name" "${want[@]}" || rc=$?
   if [[ -n "$(get few)" ]]; then out few 1; fi      # 作業役が減りすぎたので、この回はここまで
   python3 -I "$HERE/dist.py" stats "$LOGS/$name.json" || true
   du -sh "$ROOT/nl" "$SRC/$O" || true
   case "$rc" in
-    0) ls -lh "$SRC/$O/apks/ChromePublic.apk"; out state done ;;
+    0) ls -lh "$SRC/$O/apks/ChromePublic.apk" || [[ "$TARGET" != chrome_public_apk ]]; out state done ;;
     124|137) out state more ;;
     *) grep -aE -A12 'FAILED|error:' "$LOGS/$name.log" | head -60 | cut -c1-400 | hide || true; out state fail ;;
   esac
