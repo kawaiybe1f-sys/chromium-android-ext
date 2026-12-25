@@ -1,0 +1,27 @@
+# ビルドを2、4、8台に分けたとき、同じ物を何度も作ることになる割合を計算する。コンパイルはしない。
+name: overlap
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: overlap
+  cancel-in-progress: false
+
+jobs:
+  count:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CR_ROOT: /cr
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)|MHz'
+      - run: scripts/stage.sh clean
+      - run: scripts/stage.sh fetch
+      - run: |
+          python3 -I scripts/overlap.py /cr/src/out/Stock chrome_public_apk | tee result.md
+          cat result.md >> "$GITHUB_STEP_SUMMARY"
