@@ -1,0 +1,1098 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 16:38:30 +0000
+Subject: [PATCH 6/6] Add night mode with a choice of styles
+
+An app menu item turns the dark theme and darkened websites on and off
+together. The theme settings let the user choose one of the six looks of
+Kiwi Browser for darkened websites; the renderer gets the choice in a
+switch, so a restart is needed. The first look is Chromium's own.
+
+Auto darkening of websites is available without a flag and off until the
+user turns it on.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ chrome/android/java/res/values/ids.xml        |  2 +
+ .../chrome/browser/app/ChromeActivity.java    | 14 ++++
+ .../AppMenuPropertiesDelegateImpl.java        | 17 ++++
+ .../settings/FragmentDependencyProvider.java  |  9 ++
+ .../TabbedAppMenuPropertiesDelegate.java      |  6 ++
+ .../preferences/browser_prefs_android.cc      |  2 +
+ .../browser/android/preferences/pref_names.h  |  8 ++
+ .../browser/chrome_content_browser_client.cc  |  9 ++
+ chrome/browser/ui/android/night_mode/BUILD.gn |  7 ++
+ .../layout/night_mode_style_preference.xml    | 83 +++++++++++++++++++
+ .../java/res/values-ja/night_mode_strings.xml | 20 +++++
+ .../java/res/values/night_mode_strings.xml    | 20 +++++
+ .../java/res/xml/theme_preferences.xml        |  2 +
+ .../browser/night_mode/NightModeSwitcher.java | 48 +++++++++++
+ .../WebContentsDarkModeMessageController.java |  4 +-
+ .../settings/NightModeStylePreference.java    | 67 +++++++++++++++
+ .../settings/ThemeSettingsFragment.java       | 35 ++++++++
+ .../content_settings/core/common/features.cc  |  4 +-
+ third_party/blink/public/common/BUILD.gn      |  1 +
+ .../blink/public/common/dark_mode_style.h     | 37 +++++++++
+ .../blink/renderer/core/css/style_engine.cc   |  7 +-
+ .../graphics/dark_mode_color_filter.cc        | 20 +++--
+ .../graphics/dark_mode_color_filter.h         |  5 +-
+ .../platform/graphics/dark_mode_filter.cc     | 24 +++++-
+ .../platform/graphics/dark_mode_filter.h      |  5 ++
+ .../platform/graphics/dark_mode_settings.h    | 17 ++++
+ .../graphics/dark_mode_settings_builder.cc    | 46 ++++++++++
+ .../platform/graphics/graphics_context.cc     | 15 ++++
+ .../platform/graphics/graphics_context.h      |  2 +
+ 29 files changed, 523 insertions(+), 13 deletions(-)
+ create mode 100644 chrome/browser/ui/android/night_mode/java/res/layout/night_mode_style_preference.xml
+ create mode 100644 chrome/browser/ui/android/night_mode/java/res/values-ja/night_mode_strings.xml
+ create mode 100644 chrome/browser/ui/android/night_mode/java/res/values/night_mode_strings.xml
+ create mode 100644 chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/NightModeSwitcher.java
+ create mode 100644 chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/NightModeStylePreference.java
+ create mode 100644 third_party/blink/public/common/dark_mode_style.h
+
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index d323dfac7d..bfcf36ee95 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -273,6 +273,8 @@ found in the LICENSE file.
+     <item type="id" name="new_tab_menu_id" />
+     <item type="id" name="new_tab_to_the_right_menu_id" />
+     <item type="id" name="new_window_menu_id" />
++    <item type="id" name="night_mode_check_id" />
++    <item type="id" name="night_mode_menu_id" />
+     <item type="id" name="ntp_customization_id" />
+     <item type="id" name="offline_page_id" />
+     <item type="id" name="open_file_id" />
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+index b9dd2c6f15..e17156485d 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+@@ -171,6 +171,7 @@ import org.chromium.chrome.browser.modaldialog.TabModalLifetimeHandler;
+ import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
+ import org.chromium.chrome.browser.multiwindow.MultiInstanceManagerFactory;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.night_mode.NightModeSwitcher;
+ import org.chromium.chrome.browser.night_mode.SystemNightModeMonitor;
+ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeController;
+ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeMessageController;
+@@ -3389,6 +3390,19 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+             return true;
+         }
+ 
++        if (id == R.id.night_mode_menu_id || id == R.id.night_mode_check_id) {
++            NightModeSwitcher.toggle(this, currentProfile.getOriginalProfile());
++            // The theme change recreates the activity, but not the pages.
++            for (TabModel model : getTabModelSelector().getModels()) {
++                for (int i = 0; i < model.getCount(); i++) {
++                    Tab tab = model.getTabAt(i);
++                    WebContents contents = tab == null ? null : tab.getWebContents();
++                    if (contents != null) contents.notifyRendererPreferenceUpdate();
++                }
++            }
++            return true;
++        }
++
+         if (id == R.id.quit_chrome && !fromMenu) {
+             return ConfirmQuitHelper.getInstance().handleQuitRequest(this);
+         }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
+index 42845019ca..6dbbf4ae50 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
+@@ -50,6 +50,7 @@ import org.chromium.chrome.browser.layouts.LayoutStateProvider;
+ import org.chromium.chrome.browser.layouts.LayoutType;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcher;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
++import org.chromium.chrome.browser.night_mode.NightModeSwitcher;
+ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeController;
+ import org.chromium.chrome.browser.offlinepages.OfflinePageUtils;
+ import org.chromium.chrome.browser.open_in_app.OpenInAppMenuItemProvider;
+@@ -1159,6 +1160,22 @@ public abstract class AppMenuPropertiesDelegateImpl implements AppMenuProperties
+         return currentTab != null && !isNativePage && isFlagEnabled && isFeatureEnabled;
+     }
+ 
++    /** Construct the ListItem that turns night mode on and off. */
++    protected ListItem buildNightModeItem(boolean showIcon) {
++        Profile profile = assumeNonNull(mTabModelSelector.getCurrentModel().getProfile());
++        return new ListItem(
++                AppMenuItemType.TITLE_BUTTON,
++                AppMenuItemUtils.buildModelForMenuItemWithCheckbox(
++                        mContext,
++                        mAppMenuItemTheme,
++                        R.id.night_mode_menu_id,
++                        R.string.menu_night_mode,
++                        showIcon ? R.drawable.ic_brightness_medium_24dp : 0,
++                        R.id.night_mode_check_id,
++                        NightModeSwitcher.isOn(mContext, profile.getOriginalProfile()),
++                        isMenuIconAtStart()));
++    }
++
+     /** Construct the ListItem for the auto darkening menu item. */
+     protected ListItem buildAutoDarkItem(Tab currentTab, boolean isNativePage, boolean showIcon) {
+         assert shouldShowAutoDarkItem(currentTab, isNativePage);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/FragmentDependencyProvider.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/FragmentDependencyProvider.java
+index 0d44acf3ec..6fb75044ee 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/settings/FragmentDependencyProvider.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/FragmentDependencyProvider.java
+@@ -32,10 +32,12 @@ import org.chromium.chrome.browser.image_descriptions.ImageDescriptionsSettings;
+ import org.chromium.chrome.browser.language.settings.LanguageSettings;
+ import org.chromium.chrome.browser.lifetime.ApplicationLifetime;
+ import org.chromium.chrome.browser.locale.LocaleManager;
++import org.chromium.chrome.browser.night_mode.settings.ThemeSettingsFragment;
+ import org.chromium.chrome.browser.password_manager.PasswordManagerHelper;
+ import org.chromium.chrome.browser.password_manager.PasswordStoreBridge;
+ import org.chromium.chrome.browser.privacy_guide.PrivacyGuideFragment;
+ import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.chrome.browser.profiles.ProfileManagerUtils;
+ import org.chromium.chrome.browser.safety_check.SafetyCheckBridge;
+ import org.chromium.chrome.browser.safety_check.SafetyCheckCoordinator;
+ import org.chromium.chrome.browser.safety_check.SafetyCheckSettingsFragment;
+@@ -284,6 +286,13 @@ public class FragmentDependencyProvider extends FragmentManager.FragmentLifecycl
+             accessibilitySettings.setDelegate(
+                     new ChromeAccessibilitySettingsDelegate(mActivity, mProfile));
+         }
++        if (fragment instanceof ThemeSettingsFragment themeSettingsFragment) {
++            themeSettingsFragment.setRestartAction(
++                    () -> {
++                        ProfileManagerUtils.flushPersistentDataForAllProfiles();
++                        ApplicationLifetime.terminate(true);
++                    });
++        }
+         if (fragment instanceof AutofillOptionsFragment autofillOptionsFragment) {
+             AutofillOptionsCoordinator.createFor(
+                     autofillOptionsFragment,
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+index 1cf42b837c..cf5b95012e 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+@@ -536,6 +536,9 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+                         currentTab, isNativePage, shouldShowIconBeforeItem);
+         if (rdsListItem != null) modelList.add(rdsListItem);
+ 
++        // Night mode
++        modelList.add(buildNightModeItem(shouldShowIconBeforeItem));
++
+         // Auto Dark
+         if (shouldShowAutoDarkItem(currentTab, isNativePage)) {
+             modelList.add(buildAutoDarkItem(currentTab, isNativePage, shouldShowIconBeforeItem));
+@@ -740,6 +743,9 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+                         currentTab, isNativePage, shouldShowIconBeforeItem);
+         if (rdsListItem != null) modelList.add(rdsListItem);
+ 
++        // Night mode
++        modelList.add(buildNightModeItem(shouldShowIconBeforeItem));
++
+         // Auto Dark
+         if (shouldShowAutoDarkItem(currentTab, isNativePage)) {
+             modelList.add(buildAutoDarkItem(currentTab, isNativePage, shouldShowIconBeforeItem));
+diff --git a/chrome/browser/android/preferences/browser_prefs_android.cc b/chrome/browser/android/preferences/browser_prefs_android.cc
+index 9f02eab422..a6ce46d55b 100644
+--- a/chrome/browser/android/preferences/browser_prefs_android.cc
++++ b/chrome/browser/android/preferences/browser_prefs_android.cc
+@@ -135,6 +135,8 @@ void RegisterUserProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+                               -1);
+   registry->RegisterInt64Pref(safety_check::prefs::kSafetyCheckLastRunTimestamp,
+                               0);
++  registry->RegisterIntegerPref(prefs::kNightModeStyle, 0);
++  registry->RegisterIntegerPref(prefs::kNightModeThemeToRestore, -1);
+   registry->RegisterStringPref(prefs::kSettingsSearchRecentEntries,
+                                std::string());
+   registry->RegisterStringPref(prefs::kSharingLastSharedComponentName,
+diff --git a/chrome/browser/android/preferences/pref_names.h b/chrome/browser/android/preferences/pref_names.h
+index 64cb8d68ce..09703109b6 100644
+--- a/chrome/browser/android/preferences/pref_names.h
++++ b/chrome/browser/android/preferences/pref_names.h
+@@ -135,6 +135,14 @@ inline constexpr char kReaderModeActionSuppressionCount[] =
+ inline constexpr char kReaderModeActionSuppressionEndTimestamp[] =
+     "reader_mode.action_suppression_end_timestamp";
+ 
++// Integer holding the blink::DarkModeStyle used for darkened websites.
++inline constexpr char kNightModeStyle[] = "night_mode.style";
++
++// Integer ThemeType to go back to when night mode is turned off from the app
++// menu, or -1 if there is nothing to restore.
++inline constexpr char kNightModeThemeToRestore[] =
++    "night_mode.theme_to_restore";
++
+ // String containing a JSON array of the most recent settings search results
+ // the user opened. Empty if there are none. Migrated from the Android
+ // SharedPreferences key "Chrome.Settings.RecentSearchEntries".
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 1556cf4e8a..8a0f19ce47 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -456,6 +456,7 @@
+ #include "services/network/public/mojom/websocket.mojom.h"
+ #include "services/screen_ai/buildflags/buildflags.h"
+ #include "storage/browser/file_system/in_memory_file_system_backend.h"
++#include "third_party/blink/public/common/dark_mode_style.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/loader/url_loader_throttle.h"
+ #include "third_party/blink/public/common/manifest/manifest.h"
+@@ -560,6 +561,7 @@
+ #include "chrome/browser/android/customtabs/client_data_header_web_contents_observer.h"  // nogncheck crbug.com/40147906
+ #include "chrome/browser/android/devtools_manager_delegate_android.h"  // nogncheck crbug.com/40147906
+ #include "chrome/browser/android/ntp/new_tab_page_url_handler.h"  // nogncheck crbug.com/40147906
++#include "chrome/browser/android/preferences/pref_names.h"  // nogncheck crbug.com/40147906
+ #include "chrome/browser/android/service_tab_launcher.h"  // nogncheck crbug.com/40147906
+ #include "chrome/browser/android/tab_android.h"  // nogncheck crbug.com/40147906
+ #include "chrome/browser/android/tab_web_contents_delegate_android.h"  // nogncheck crbug.com/40147906
+@@ -3106,6 +3108,13 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
+     command_line->AppendSwitch(blink::switches::kDataUrlInSvgUseEnabled);
+   }
+ 
++#if BUILDFLAG(IS_ANDROID)
++  if (const int style = prefs->GetInteger(prefs::kNightModeStyle)) {
++    command_line->AppendSwitchASCII(blink::switches::kDarkModeStyle,
++                                    base::NumberToString(style));
++  }
++#endif
++
+   for (const auto& entry :
+        blink::features::GetEnterprisePolicyFeatureEntries()) {
+     if (const PrefService::Preference* pref =
+diff --git a/chrome/browser/ui/android/night_mode/BUILD.gn b/chrome/browser/ui/android/night_mode/BUILD.gn
+index b4a8c873be..2894929afa 100644
+--- a/chrome/browser/ui/android/night_mode/BUILD.gn
++++ b/chrome/browser/ui/android/night_mode/BUILD.gn
+@@ -14,6 +14,7 @@ android_library("java") {
+     "java/src/org/chromium/chrome/browser/night_mode/GlobalNightModeStateProviderHolder.java",
+     "java/src/org/chromium/chrome/browser/night_mode/NightModeMetrics.java",
+     "java/src/org/chromium/chrome/browser/night_mode/NightModeStateProvider.java",
++    "java/src/org/chromium/chrome/browser/night_mode/NightModeSwitcher.java",
+     "java/src/org/chromium/chrome/browser/night_mode/NightModeUtils.java",
+     "java/src/org/chromium/chrome/browser/night_mode/RemoteViewsWithNightModeInflater.java",
+     "java/src/org/chromium/chrome/browser/night_mode/SystemNightModeMonitor.java",
+@@ -21,6 +22,7 @@ android_library("java") {
+     "java/src/org/chromium/chrome/browser/night_mode/WebContentsDarkModeController.java",
+     "java/src/org/chromium/chrome/browser/night_mode/WebContentsDarkModeMessageController.java",
+     "java/src/org/chromium/chrome/browser/night_mode/WebContentsThemeClient.java",
++    "java/src/org/chromium/chrome/browser/night_mode/settings/NightModeStylePreference.java",
+     "java/src/org/chromium/chrome/browser/night_mode/settings/RadioButtonGroupThemePreference.java",
+     "java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java",
+   ]
+@@ -43,7 +45,9 @@ android_library("java") {
+     "//components/content_settings/android:content_settings_enums_java",
+     "//components/feature_engagement/public:public_java",
+     "//components/messages/android:java",
++    "//components/prefs/android:java",
+     "//components/ukm/android:java",
++    "//components/user_prefs/android:java",
+     "//content/public/android:content_full_java",
+     "//third_party/androidx:androidx_annotation_annotation_java",
+     "//third_party/androidx:androidx_appcompat_appcompat_java",
+@@ -67,7 +71,10 @@ generate_jni("jni_headers") {
+ 
+ android_resources("java_resources") {
+   sources = [
++    "java/res/layout/night_mode_style_preference.xml",
+     "java/res/layout/radio_button_group_theme_preference.xml",
++    "java/res/values-ja/night_mode_strings.xml",
++    "java/res/values/night_mode_strings.xml",
+     "java/res/xml/theme_preferences.xml",
+   ]
+ 
+diff --git a/chrome/browser/ui/android/night_mode/java/res/layout/night_mode_style_preference.xml b/chrome/browser/ui/android/night_mode/java/res/layout/night_mode_style_preference.xml
+new file mode 100644
+index 0000000000..2f17b4af29
+--- /dev/null
++++ b/chrome/browser/ui/android/night_mode/java/res/layout/night_mode_style_preference.xml
+@@ -0,0 +1,83 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<LinearLayout
++    xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:orientation="vertical"
++    android:focusable="false">
++
++    <TextView
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:padding="16dp"
++        android:text="@string/night_mode_style_title"
++        android:textAppearance="@style/TextAppearance.TextAccentMediumThick.Primary" />
++
++    <org.chromium.components.browser_ui.widget.RadioButtonWithDescriptionLayout
++        android:id="@+id/night_mode_styles"
++        android:layout_width="match_parent"
++        android:layout_height="match_parent">
++
++      <org.chromium.components.browser_ui.widget.RadioButtonWithDescription
++          android:id="@+id/night_mode_style_default"
++          android:layout_width="match_parent"
++          android:layout_height="wrap_content"
++          android:minHeight="@dimen/min_touch_target_size"
++          android:paddingTop="@dimen/settings_item_default_padding"
++          android:paddingBottom="@dimen/settings_item_default_padding"
++          app:primaryText="@string/night_mode_style_default" />
++
++      <org.chromium.components.browser_ui.widget.RadioButtonWithDescription
++          android:id="@+id/night_mode_style_black"
++          android:layout_width="match_parent"
++          android:layout_height="wrap_content"
++          android:minHeight="@dimen/min_touch_target_size"
++          android:paddingTop="@dimen/settings_item_default_padding"
++          android:paddingBottom="@dimen/settings_item_default_padding"
++          app:primaryText="@string/night_mode_style_black" />
++
++      <org.chromium.components.browser_ui.widget.RadioButtonWithDescription
++          android:id="@+id/night_mode_style_black_grayscale"
++          android:layout_width="match_parent"
++          android:layout_height="wrap_content"
++          android:minHeight="@dimen/min_touch_target_size"
++          android:paddingTop="@dimen/settings_item_default_padding"
++          android:paddingBottom="@dimen/settings_item_default_padding"
++          app:primaryText="@string/night_mode_style_black_grayscale" />
++
++      <org.chromium.components.browser_ui.widget.RadioButtonWithDescription
++          android:id="@+id/night_mode_style_gray"
++          android:layout_width="match_parent"
++          android:layout_height="wrap_content"
++          android:minHeight="@dimen/min_touch_target_size"
++          android:paddingTop="@dimen/settings_item_default_padding"
++          android:paddingBottom="@dimen/settings_item_default_padding"
++          app:primaryText="@string/night_mode_style_gray" />
++
++      <org.chromium.components.browser_ui.widget.RadioButtonWithDescription
++          android:id="@+id/night_mode_style_gray_grayscale"
++          android:layout_width="match_parent"
++          android:layout_height="wrap_content"
++          android:minHeight="@dimen/min_touch_target_size"
++          android:paddingTop="@dimen/settings_item_default_padding"
++          android:paddingBottom="@dimen/settings_item_default_padding"
++          app:primaryText="@string/night_mode_style_gray_grayscale" />
++
++      <org.chromium.components.browser_ui.widget.RadioButtonWithDescription
++          android:id="@+id/night_mode_style_high_contrast"
++          android:layout_width="match_parent"
++          android:layout_height="wrap_content"
++          android:minHeight="@dimen/min_touch_target_size"
++          android:paddingTop="@dimen/settings_item_default_padding"
++          android:paddingBottom="@dimen/settings_item_default_padding"
++          app:primaryText="@string/night_mode_style_high_contrast" />
++
++    </org.chromium.components.browser_ui.widget.RadioButtonWithDescriptionLayout>
++</LinearLayout>
+diff --git a/chrome/browser/ui/android/night_mode/java/res/values-ja/night_mode_strings.xml b/chrome/browser/ui/android/night_mode/java/res/values-ja/night_mode_strings.xml
+new file mode 100644
+index 0000000000..20535687ef
+--- /dev/null
++++ b/chrome/browser/ui/android/night_mode/java/res/values-ja/night_mode_strings.xml
+@@ -0,0 +1,20 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<resources>
++    <string name="menu_night_mode">夜間モード</string>
++    <string name="night_mode_style_title">暗くしたサイトの見た目</string>
++    <string name="night_mode_style_default">標準</string>
++    <string name="night_mode_style_black">黒い背景、画像はカラー</string>
++    <string name="night_mode_style_black_grayscale">黒い背景、画像は白黒</string>
++    <string name="night_mode_style_gray">灰色の背景、画像はカラー</string>
++    <string name="night_mode_style_gray_grayscale">灰色の背景、画像は白黒</string>
++    <string name="night_mode_style_high_contrast">ハイコントラスト</string>
++    <string name="night_mode_restart_message">変更は再起動後に反映されます。</string>
++    <string name="night_mode_restart_now">今すぐ再起動</string>
++    <string name="night_mode_restart_later">あとで</string>
++</resources>
+diff --git a/chrome/browser/ui/android/night_mode/java/res/values/night_mode_strings.xml b/chrome/browser/ui/android/night_mode/java/res/values/night_mode_strings.xml
+new file mode 100644
+index 0000000000..68d19371fe
+--- /dev/null
++++ b/chrome/browser/ui/android/night_mode/java/res/values/night_mode_strings.xml
+@@ -0,0 +1,20 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<resources>
++    <string name="menu_night_mode">Night mode</string>
++    <string name="night_mode_style_title">Look of darkened sites</string>
++    <string name="night_mode_style_default">Default</string>
++    <string name="night_mode_style_black">Black background, color images</string>
++    <string name="night_mode_style_black_grayscale">Black background, grayscale images</string>
++    <string name="night_mode_style_gray">Gray background, color images</string>
++    <string name="night_mode_style_gray_grayscale">Gray background, grayscale images</string>
++    <string name="night_mode_style_high_contrast">High contrast</string>
++    <string name="night_mode_restart_message">Your change will take effect after a restart.</string>
++    <string name="night_mode_restart_now">Restart now</string>
++    <string name="night_mode_restart_later">Later</string>
++</resources>
+diff --git a/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml b/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml
+index 8f0ff05bb2..5af4fa14fb 100644
+--- a/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml
++++ b/chrome/browser/ui/android/night_mode/java/res/xml/theme_preferences.xml
+@@ -8,4 +8,6 @@ found in the LICENSE file.
+ <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+     <org.chromium.chrome.browser.night_mode.settings.RadioButtonGroupThemePreference
+         android:key="ui_theme_pref" />
++    <org.chromium.chrome.browser.night_mode.settings.NightModeStylePreference
++        android:key="night_mode_style" />
+ </PreferenceScreen>
+\ No newline at end of file
+diff --git a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/NightModeSwitcher.java b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/NightModeSwitcher.java
+new file mode 100644
+index 0000000000..0bacb42076
+--- /dev/null
++++ b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/NightModeSwitcher.java
+@@ -0,0 +1,48 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.night_mode;
++
++import android.content.Context;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.chrome.browser.preferences.Pref;
++import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.components.prefs.PrefService;
++import org.chromium.components.user_prefs.UserPrefs;
++
++/**
++ * Turns night mode on and off in one step: the dark theme for the browser itself together with
++ * darkened websites. Based on the app menu item of Kiwi Browser.
++ */
++@NullMarked
++public class NightModeSwitcher {
++    private static final int NO_THEME = -1;
++
++    private NightModeSwitcher() {}
++
++    /** Returns whether both the browser and websites are dark. */
++    public static boolean isOn(Context context, Profile profile) {
++        return WebContentsDarkModeController.isFeatureEnabled(context, profile);
++    }
++
++    /** Switches night mode. Pages have to be told about the change by the caller. */
++    public static void toggle(Context context, Profile profile) {
++        PrefService prefs = UserPrefs.get(profile);
++        if (isOn(context, profile)) {
++            WebContentsDarkModeController.setGlobalUserSettings(profile, false);
++            int theme = prefs.getInteger(Pref.NIGHT_MODE_THEME_TO_RESTORE);
++            prefs.setInteger(Pref.NIGHT_MODE_THEME_TO_RESTORE, NO_THEME);
++            if (theme != NO_THEME) NightModeUtils.setThemeSetting(theme);
++            return;
++        }
++
++        WebContentsDarkModeController.setGlobalUserSettings(profile, true);
++        int theme = NightModeUtils.getThemeSetting();
++        if (theme != ThemeType.DARK) {
++            prefs.setInteger(Pref.NIGHT_MODE_THEME_TO_RESTORE, theme);
++            NightModeUtils.setThemeSetting(ThemeType.DARK);
++        }
++    }
++}
+diff --git a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/WebContentsDarkModeMessageController.java b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/WebContentsDarkModeMessageController.java
+index ff5160fa37..e3d19e73df 100644
+--- a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/WebContentsDarkModeMessageController.java
++++ b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/WebContentsDarkModeMessageController.java
+@@ -67,7 +67,7 @@ public class WebContentsDarkModeMessageController {
+                 ChromeFeatureList.getFieldTrialParamByFeatureAsBoolean(
+                         ChromeFeatureList.DARKEN_WEBSITES_CHECKBOX_IN_THEMES_SETTING,
+                         OPT_OUT_PARAM,
+-                        true);
++                        false);
+         if (optOut) {
+             return featureEnabled
+                     && tracker.shouldTriggerHelpUi(
+@@ -113,7 +113,7 @@ public class WebContentsDarkModeMessageController {
+         if (ChromeFeatureList.getFieldTrialParamByFeatureAsBoolean(
+                 ChromeFeatureList.DARKEN_WEBSITES_CHECKBOX_IN_THEMES_SETTING,
+                 OPT_OUT_PARAM,
+-                true)) {
++                false)) {
+             sendOptOutMessage(activity, profile, messageDispatcher, null);
+         } else {
+             sendOptInMessage(activity, profile, webContents, messageDispatcher);
+diff --git a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/NightModeStylePreference.java b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/NightModeStylePreference.java
+new file mode 100644
+index 0000000000..05042e830f
+--- /dev/null
++++ b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/NightModeStylePreference.java
+@@ -0,0 +1,67 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.night_mode.settings;
++
++import android.content.Context;
++import android.util.AttributeSet;
++import android.widget.RadioGroup;
++
++import androidx.preference.PreferenceViewHolder;
++
++import org.chromium.build.annotations.MonotonicNonNull;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.chrome.browser.night_mode.R;
++import org.chromium.components.browser_ui.settings.ContainedRadioButtonGroupPreference;
++import org.chromium.components.browser_ui.widget.RadioButtonWithDescription;
++import org.chromium.components.browser_ui.widget.RadioButtonWithDescriptionLayout;
++
++/** Lets the user choose how darkened websites look. Based on Kiwi Browser's night mode page. */
++@NullMarked
++public class NightModeStylePreference extends ContainedRadioButtonGroupPreference
++        implements RadioGroup.OnCheckedChangeListener {
++    // The index is the value of blink::DarkModeStyle.
++    private static final int[] BUTTON_IDS = {
++        R.id.night_mode_style_default,
++        R.id.night_mode_style_black,
++        R.id.night_mode_style_black_grayscale,
++        R.id.night_mode_style_gray,
++        R.id.night_mode_style_gray_grayscale,
++        R.id.night_mode_style_high_contrast,
++    };
++
++    private int mStyle;
++    private @MonotonicNonNull RadioButtonWithDescriptionLayout mGroup;
++
++    public NightModeStylePreference(Context context, AttributeSet attrs) {
++        super(context, attrs);
++        setLayoutResource(R.layout.night_mode_style_preference);
++    }
++
++    /** Sets the style that is checked at first. */
++    public void initialize(int style) {
++        mStyle = style >= 0 && style < BUTTON_IDS.length ? style : 0;
++    }
++
++    @Override
++    public void onBindViewHolder(PreferenceViewHolder holder) {
++        super.onBindViewHolder(holder);
++        mGroup = (RadioButtonWithDescriptionLayout) holder.findViewById(R.id.night_mode_styles);
++        mGroup.setOnCheckedChangeListener(null);
++        ((RadioButtonWithDescription) holder.findViewById(BUTTON_IDS[mStyle])).setChecked(true);
++        mGroup.setOnCheckedChangeListener(this);
++    }
++
++    @Override
++    public void onCheckedChanged(RadioGroup group, int checkedId) {
++        assert mGroup != null;
++        for (int style = 0; style < BUTTON_IDS.length; style++) {
++            RadioButtonWithDescription button = mGroup.findViewById(BUTTON_IDS[style]);
++            if (!button.isChecked() || style == mStyle) continue;
++            mStyle = style;
++            callChangeListener(style);
++            return;
++        }
++    }
++}
+diff --git a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
+index bce64b4d19..0a5d482708 100644
+--- a/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
++++ b/chrome/browser/ui/android/night_mode/java/src/org/chromium/chrome/browser/night_mode/settings/ThemeSettingsFragment.java
+@@ -7,6 +7,8 @@ package org.chromium.chrome.browser.night_mode.settings;
+ import android.content.Context;
+ import android.os.Bundle;
+ 
++import androidx.appcompat.app.AlertDialog;
++
+ import org.chromium.base.supplier.MonotonicObservableSupplier;
+ import org.chromium.base.supplier.ObservableSuppliers;
+ import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
+@@ -18,11 +20,13 @@ import org.chromium.chrome.browser.night_mode.R;
+ import org.chromium.chrome.browser.night_mode.ThemeType;
+ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeController;
+ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeMessageController;
++import org.chromium.chrome.browser.preferences.Pref;
+ import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
+ import org.chromium.chrome.browser.settings.search.ChromeBaseSearchIndexProvider;
+ import org.chromium.components.browser_ui.settings.CustomDividerFragment;
+ import org.chromium.components.browser_ui.settings.SettingsUtils;
+ import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
++import org.chromium.components.user_prefs.UserPrefs;
+ 
+ /** Fragment to manage the theme user settings. */
+ @NullMarked
+@@ -32,7 +36,10 @@ public class ThemeSettingsFragment extends ChromeBaseSettingsFragment
+     private static final String PREF_UI_THEME_PREF_LIGHT = "ui_theme_pref_light";
+     private static final String PREF_UI_THEME_PREF_DARK = "ui_theme_pref_dark";
+ 
++    private static final String PREF_NIGHT_MODE_STYLE = "night_mode_style";
++
+     private boolean mWebContentsDarkModeEnabled;
++    private @Nullable Runnable mRestartAction;
+ 
+     private final SettableMonotonicObservableSupplier<String> mPageTitle =
+             ObservableSuppliers.createMonotonic();
+@@ -69,6 +76,34 @@ public class ThemeSettingsFragment extends ChromeBaseSettingsFragment
+                 ChromeFeatureList.DARKEN_WEBSITES_CHECKBOX_IN_THEMES_SETTING)) {
+             WebContentsDarkModeMessageController.notifyEventSettingsOpened(getProfile());
+         }
++
++        NightModeStylePreference stylePreference =
++                (NightModeStylePreference) findPreference(PREF_NIGHT_MODE_STYLE);
++        stylePreference.initialize(
++                UserPrefs.get(getProfile()).getInteger(Pref.NIGHT_MODE_STYLE));
++        stylePreference.setOnPreferenceChangeListener(
++                (preference, newValue) -> {
++                    UserPrefs.get(getProfile()).setInteger(Pref.NIGHT_MODE_STYLE, (int) newValue);
++                    askForRestart();
++                    return true;
++                });
++    }
++
++    /** Sets what restarts the browser. A renderer reads the style only when it starts. */
++    public void setRestartAction(Runnable restartAction) {
++        mRestartAction = restartAction;
++    }
++
++    private void askForRestart() {
++        new AlertDialog.Builder(requireContext(), R.style.ThemeOverlay_BrowserUI_AlertDialog)
++                .setMessage(R.string.night_mode_restart_message)
++                .setPositiveButton(
++                        R.string.night_mode_restart_now,
++                        (dialog, which) -> {
++                            if (mRestartAction != null) mRestartAction.run();
++                        })
++                .setNegativeButton(R.string.night_mode_restart_later, null)
++                .show();
+     }
+ 
+     @Override
+diff --git a/components/content_settings/core/common/features.cc b/components/content_settings/core/common/features.cc
+index c40b2e7435..47a12853e3 100644
+--- a/components/content_settings/core/common/features.cc
++++ b/components/content_settings/core/common/features.cc
+@@ -12,9 +12,9 @@ namespace content_settings {
+ // Enables auto dark feature in theme settings.
+ #if BUILDFLAG(IS_ANDROID)
+ BASE_FEATURE(kDarkenWebsitesCheckboxInThemesSetting,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ constexpr base::FeatureParam<bool> kDarkenWebsitesCheckboxOptOut{
+-    &kDarkenWebsitesCheckboxInThemesSetting, "opt_out", true};
++    &kDarkenWebsitesCheckboxInThemesSetting, "opt_out", false};
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+ namespace features {
+diff --git a/third_party/blink/public/common/BUILD.gn b/third_party/blink/public/common/BUILD.gn
+index 07cd585ce1..da8220172f 100644
+--- a/third_party/blink/public/common/BUILD.gn
++++ b/third_party/blink/public/common/BUILD.gn
+@@ -142,6 +142,7 @@ source_set("headers") {
+     "css/page_size_type.h",
+     "css/scripting.h",
+     "custom_handlers/protocol_handler_utils.h",
++    "dark_mode_style.h",
+     "device_memory/approximated_device_memory.h",
+     "dom/dom_node_id.h",
+     "dom_storage/session_storage_namespace_id.h",
+diff --git a/third_party/blink/public/common/dark_mode_style.h b/third_party/blink/public/common/dark_mode_style.h
+new file mode 100644
+index 0000000000..72155bf4cc
+--- /dev/null
++++ b/third_party/blink/public/common/dark_mode_style.h
+@@ -0,0 +1,37 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_PUBLIC_COMMON_DARK_MODE_STYLE_H_
++#define THIRD_PARTY_BLINK_PUBLIC_COMMON_DARK_MODE_STYLE_H_
++
++namespace blink {
++
++// How auto dark mode colors a page. Based on the night mode styles of Kiwi
++// Browser. The values are persisted in a profile pref and passed to renderers
++// in the switch below, and also used by NightModeStyle.java. Don't renumber.
++enum class DarkModeStyle {
++  // Chromium's own look: #121212 background, photos untouched.
++  kDefault = 0,
++  // Black background, slightly desaturated photos.
++  kBlack = 1,
++  // Black background, grayscale photos.
++  kBlackGrayscale = 2,
++  // Gray background, slightly desaturated photos.
++  kGray = 3,
++  // Gray background, grayscale photos.
++  kGrayGrayscale = 4,
++  // Black background and white text, also for low contrast originals.
++  kHighContrast = 5,
++  kMaxValue = kHighContrast,
++};
++
++namespace switches {
++
++// Holds the integer value of a DarkModeStyle. Absent for kDefault.
++inline constexpr char kDarkModeStyle[] = "dark-mode-style";
++
++}  // namespace switches
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_PUBLIC_COMMON_DARK_MODE_STYLE_H_
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index b60c56abd5..9fa3daf660 100644
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -140,6 +140,8 @@
+ #include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
+ #include "third_party/blink/renderer/platform/fonts/font_selector.h"
+ #include "third_party/blink/renderer/platform/geometry/physical_size.h"
++#include "third_party/blink/renderer/platform/graphics/dark_mode_settings.h"
++#include "third_party/blink/renderer/platform/graphics/dark_mode_settings_builder.h"
+ #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/instrumentation/histogram.h"
+@@ -5001,7 +5003,10 @@ void StyleEngine::UpdateColorSchemeBackground(bool color_scheme_changed) {
+     color_scheme_background_ =
+         root_color_scheme == mojom::blink::ColorScheme::kLight
+             ? Color::kWhite
+-            : Color(0x12, 0x12, 0x12);
++            : Color::FromRGBA32(
++                  force_dark_mode_enabled_
++                      ? GetCurrentDarkModeSettings().base_background_argb
++                      : 0xFF121212);
+     if (GetDocument().IsInMainFrame()) {
+       if (root_color_scheme == mojom::blink::ColorScheme::kDark) {
+         use_color_adjust_background =
+diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc b/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc
+index 5567a4cbac..e2e52d12fc 100644
+--- a/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc
++++ b/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc
+@@ -4,12 +4,14 @@
+ 
+ #include "third_party/blink/renderer/platform/graphics/dark_mode_color_filter.h"
+ 
++#include <algorithm>
+ #include <array>
+ 
+ #include "base/check.h"
+ #include "base/notreached.h"
+ #include "cc/paint/color_filter.h"
+ #include "third_party/blink/renderer/platform/graphics/dark_mode_lab_color_space.h"
++#include "third_party/blink/renderer/platform/graphics/dark_mode_settings.h"
+ #include "third_party/skia/include/effects/SkHighContrastFilter.h"
+ #include "ui/gfx/color_utils.h"
+ 
+@@ -23,10 +25,11 @@ bool IsWithinEpsilon(float a, float b) {
+ 
+ class LABColorFilter : public DarkModeColorFilter {
+  public:
+-  LABColorFilter() : transformer_(lab::DarkModeSRGBLABTransformer()) {
++  explicit LABColorFilter(const DarkModeSettings& settings)
++      : transformer_(lab::DarkModeSRGBLABTransformer()), settings_(settings) {
+     SkHighContrastConfig config;
+     config.fInvertStyle = SkHighContrastConfig::InvertStyle::kInvertLightness;
+-    config.fGrayscale = false;
++    config.fGrayscale = settings.photo_grayscale == 1.0f;
+     config.fContrast = 0.0;
+     filter_ = cc::ColorFilter::MakeHighContrast(config);
+   }
+@@ -34,11 +37,14 @@ class LABColorFilter : public DarkModeColorFilter {
+   SkColor4f InvertColor(const SkColor4f& color) const override {
+     SkV3 rgb = {color.fR, color.fG, color.fB};
+     SkV3 lab = transformer_.SRGBToLAB(rgb);
+-    lab.x = std::min(110.0f - lab.x, 100.0f);
++    lab.x = std::clamp(
++        (settings_.lightness_ceiling - lab.x) * settings_.lightness_scale, 0.0f,
++        100.0f);
+     rgb = transformer_.LABToSRGB(lab);
+ 
+     SkColor4f inverted_color{rgb.x, rgb.y, rgb.z, color.fA};
+-    return AdjustGray(inverted_color);
++    return settings_.snap_dark_gray ? AdjustGray(inverted_color)
++                                    : inverted_color;
+   }
+ 
+   SkColor4f AdjustColorForHigherConstrast(
+@@ -121,13 +127,15 @@ class LABColorFilter : public DarkModeColorFilter {
+   }
+ 
+   const lab::DarkModeSRGBLABTransformer transformer_;
++  const DarkModeSettings settings_;
+   sk_sp<cc::ColorFilter> filter_;
+ };
+ 
+ }  // namespace
+ 
+-std::unique_ptr<DarkModeColorFilter> DarkModeColorFilter::Create() {
+-  return std::make_unique<LABColorFilter>();
++std::unique_ptr<DarkModeColorFilter> DarkModeColorFilter::Create(
++    const DarkModeSettings& settings) {
++  return std::make_unique<LABColorFilter>(settings);
+ }
+ 
+ DarkModeColorFilter::~DarkModeColorFilter() = default;
+diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.h b/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.h
+index 193d43304b..3c404167a8 100644
+--- a/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.h
++++ b/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.h
+@@ -17,10 +17,13 @@ class ColorFilter;
+ 
+ namespace blink {
+ 
++struct DarkModeSettings;
++
+ // Contains logic specific to modifying colors drawn when dark mode is active.
+ class PLATFORM_EXPORT DarkModeColorFilter {
+  public:
+-  static std::unique_ptr<DarkModeColorFilter> Create();
++  static std::unique_ptr<DarkModeColorFilter> Create(
++      const DarkModeSettings& settings);
+ 
+   virtual ~DarkModeColorFilter();
+   virtual SkColor4f InvertColor(const SkColor4f& color) const = 0;
+diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc b/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc
+index 8a219011dc..6db168985b 100644
+--- a/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc
++++ b/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc
+@@ -11,6 +11,7 @@
+ #include "base/command_line.h"
+ #include "base/containers/hashing_lru_cache.h"
+ #include "base/notreached.h"
++#include "cc/paint/color_filter.h"
+ #include "third_party/blink/public/common/switches.h"
+ #include "third_party/blink/renderer/platform/graphics/color.h"
+ #include "third_party/blink/renderer/platform/graphics/dark_mode_color_classifier.h"
+@@ -85,6 +86,20 @@ sk_sp<cc::ColorFilter> GetDarkModeFilterForImageOnMainThread(
+   return color_filter;
+ }
+ 
++sk_sp<cc::ColorFilter> MakeSaturationFilter(float saturation) {
++  // Same luma weights as SkColorMatrix::setSaturation().
++  const float r = 0.213f * (1.0f - saturation);
++  const float g = 0.715f * (1.0f - saturation);
++  const float b = 0.072f * (1.0f - saturation);
++  const float matrix[20] = {
++      r + saturation, g, b, 0, 0,  //
++      r, g + saturation, b, 0, 0,  //
++      r, g, b + saturation, 0, 0,  //
++      0, 0, 0, 1, 0,
++  };
++  return cc::ColorFilter::MakeMatrix(matrix);
++}
++
+ }  // namespace
+ 
+ // DarkModeInvertedColorCache - Implements cache for inverted colors.
+@@ -124,9 +139,12 @@ DarkModeFilter::ImmutableData::ImmutableData(const DarkModeSettings& settings)
+       image_classifier(nullptr),
+       color_filter(nullptr),
+       image_filter(nullptr) {
+-  color_filter = DarkModeColorFilter::Create();
++  color_filter = DarkModeColorFilter::Create(settings);
+   CHECK(color_filter);
+   image_filter = color_filter->ToColorFilter();
++  if (settings.photo_grayscale > 0.0f) {
++    photo_filter = MakeSaturationFilter(1.0f - settings.photo_grayscale);
++  }
+ 
+   foreground_classifier =
+       DarkModeColorClassifier::MakeForegroundColorClassifier(settings);
+@@ -244,6 +262,10 @@ sk_sp<cc::ColorFilter> DarkModeFilter::GenerateImageFilter(
+              : nullptr;
+ }
+ 
++sk_sp<cc::ColorFilter> DarkModeFilter::GetPhotoFilter() const {
++  return immutable_.photo_filter;
++}
++
+ sk_sp<cc::ColorFilter> DarkModeFilter::GetImageFilter() const {
+   DCHECK(immutable_.image_filter);
+   return immutable_.image_filter;
+diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_filter.h b/third_party/blink/renderer/platform/graphics/dark_mode_filter.h
+index 2fe651d2f6..323185befe 100644
+--- a/third_party/blink/renderer/platform/graphics/dark_mode_filter.h
++++ b/third_party/blink/renderer/platform/graphics/dark_mode_filter.h
+@@ -72,6 +72,10 @@ class PLATFORM_EXPORT DarkModeFilter {
+                           cc::PaintFlags* flags,
+                           const SkRect& src);
+ 
++  // Returns the filter that takes colors out of photos, or null if photos are
++  // drawn as they are.
++  sk_sp<cc::ColorFilter> GetPhotoFilter() const;
++
+  private:
+   struct ImmutableData {
+     explicit ImmutableData(const DarkModeSettings& settings);
+@@ -81,6 +85,7 @@ class PLATFORM_EXPORT DarkModeFilter {
+     std::unique_ptr<DarkModeImageClassifier> image_classifier;
+     std::unique_ptr<DarkModeColorFilter> color_filter;
+     sk_sp<cc::ColorFilter> image_filter;
++    sk_sp<cc::ColorFilter> photo_filter;
+   };
+ 
+   SkColor4f AdjustDarkenColor(const SkColor4f& color,
+diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_settings.h b/third_party/blink/renderer/platform/graphics/dark_mode_settings.h
+index 433b7c00c5..3e2b013a64 100644
+--- a/third_party/blink/renderer/platform/graphics/dark_mode_settings.h
++++ b/third_party/blink/renderer/platform/graphics/dark_mode_settings.h
+@@ -5,6 +5,8 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_DARK_MODE_SETTINGS_H_
+ #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_DARK_MODE_SETTINGS_H_
+ 
++#include <stdint.h>
++
+ namespace blink {
+ 
+ // New variables added to this struct should be considered in
+@@ -21,6 +23,21 @@ struct DarkModeSettings {
+   //
+   // Warning: This behavior is the opposite of foreground_brightness_threshold!
+   int background_brightness_threshold = 0;
++
++  // An original CIELAB lightness L (0 to 100) is turned into
++  // (lightness_ceiling - L) * lightness_scale, clamped to 0..100. So white
++  // becomes lightness_ceiling - 100, times the scale.
++  float lightness_ceiling = 110.0f;
++  float lightness_scale = 1.0f;
++
++  // True to turn very dark grays into #121212 (Material's dark surface color).
++  bool snap_dark_gray = true;
++
++  // Shown behind pages without a background of their own.
++  uint32_t base_background_argb = 0xFF121212;
++
++  // How much color photos lose, from 0 (none) to 1 (grayscale).
++  float photo_grayscale = 0.0f;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_settings_builder.cc b/third_party/blink/renderer/platform/graphics/dark_mode_settings_builder.cc
+index c634ccc8a2..9a604b00c8 100644
+--- a/third_party/blink/renderer/platform/graphics/dark_mode_settings_builder.cc
++++ b/third_party/blink/renderer/platform/graphics/dark_mode_settings_builder.cc
+@@ -11,6 +11,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_split.h"
+ #include "base/strings/string_util.h"
++#include "third_party/blink/public/common/dark_mode_style.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/renderer/platform/graphics/dark_mode_settings.h"
+ 
+@@ -27,12 +28,57 @@ T Clamp(T value, T min_value, T max_value) {
+   return std::max(min_value, std::min(value, max_value));
+ }
+ 
++DarkModeStyle GetDarkModeStyle() {
++  int style;
++  if (!base::StringToInt(
++          base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++              switches::kDarkModeStyle),
++          &style) ||
++      style < 0 || style > static_cast<int>(DarkModeStyle::kMaxValue)) {
++    return DarkModeStyle::kDefault;
++  }
++  return static_cast<DarkModeStyle>(style);
++}
++
++// The lightness and photo values are those of Kiwi Browser. Icons are still
++// inverted where Chromium does it, and kHighContrast spreads the lightness over
++// the full range so that text gets white rather than light gray.
++void ApplyStyle(DarkModeStyle style, DarkModeSettings& settings) {
++  if (style == DarkModeStyle::kDefault) {
++    return;
++  }
++  settings.snap_dark_gray = false;
++  settings.lightness_ceiling = 100.0f;
++  settings.base_background_argb = 0xFF000000;
++  settings.photo_grayscale = 0.15f;
++  switch (style) {
++    case DarkModeStyle::kDefault:
++    case DarkModeStyle::kBlack:
++      break;
++    case DarkModeStyle::kBlackGrayscale:
++      settings.photo_grayscale = 1.0f;
++      break;
++    case DarkModeStyle::kGrayGrayscale:
++      settings.photo_grayscale = 1.0f;
++      [[fallthrough]];
++    case DarkModeStyle::kGray:
++      settings.lightness_ceiling = 115.0f;
++      settings.base_background_argb = 0xFF262626;
++      break;
++    case DarkModeStyle::kHighContrast:
++      settings.lightness_ceiling = 85.0f;
++      settings.lightness_scale = 100.0f / 85.0f;
++      break;
++  }
++}
++
+ DarkModeSettings BuildDarkModeSettings() {
+   DarkModeSettings settings;
+   settings.foreground_brightness_threshold =
+       Clamp<int>(kDefaultForegroundBrightnessThreshold, 0, 255);
+   settings.background_brightness_threshold =
+       Clamp<int>(kDefaultBackgroundBrightnessThreshold, 0, 255);
++  ApplyStyle(GetDarkModeStyle(), settings);
+   return settings;
+ }
+ 
+diff --git a/third_party/blink/renderer/platform/graphics/graphics_context.cc b/third_party/blink/renderer/platform/graphics/graphics_context.cc
+index bb3a7976ca..3b53732ca7 100644
+--- a/third_party/blink/renderer/platform/graphics/graphics_context.cc
++++ b/third_party/blink/renderer/platform/graphics/graphics_context.cc
+@@ -258,6 +258,18 @@ DarkModeFilter* GraphicsContext::GetDarkModeFilterForImage(
+   return dark_mode_filter;
+ }
+ 
++void GraphicsContext::ApplyDarkModePhotoFilter(
++    const ImageAutoDarkMode& auto_dark_mode,
++    cc::PaintFlags& flags) {
++  if (!auto_dark_mode.enabled ||
++      auto_dark_mode.image_type != DarkModeFilter::ImageType::kPhoto) {
++    return;
++  }
++  if (sk_sp<cc::ColorFilter> filter = GetDarkModeFilter()->GetPhotoFilter()) {
++    flags.setColorFilter(std::move(filter));
++  }
++}
++
+ bool GraphicsContext::IsAutoDarkModePaused() const {
+   if (!RuntimeEnabledFeatures::AutoDarkModeSVGSizeThresholdEnabled()) {
+     return false;
+@@ -534,6 +546,7 @@ void GraphicsContext::DrawImage(
+ 
+   SkSamplingOptions sampling = ComputeSamplingOptions(image, dest, src);
+   DarkModeFilter* dark_mode_filter = GetDarkModeFilterForImage(auto_dark_mode);
++  ApplyDarkModePhotoFilter(auto_dark_mode, image_flags);
+   ImageDrawOptions draw_options(dark_mode_filter, sampling,
+                                 should_respect_image_orientation, clamping_mode,
+                                 decode_mode, auto_dark_mode.enabled,
+@@ -573,6 +586,7 @@ void GraphicsContext::DrawImageRRect(
+   image_flags.setColor(SkColors::kBlack);
+ 
+   DarkModeFilter* dark_mode_filter = GetDarkModeFilterForImage(auto_dark_mode);
++  ApplyDarkModePhotoFilter(auto_dark_mode, image_flags);
+   ImageDrawOptions draw_options(
+       dark_mode_filter, sampling, respect_orientation, clamping_mode,
+       decode_mode, auto_dark_mode.enabled, image_node_animation_info);
+@@ -650,6 +664,7 @@ void GraphicsContext::DrawImageTiled(
+   image_flags.setBlendMode(op);
+   SkSamplingOptions sampling = ImageSamplingOptions();
+   DarkModeFilter* dark_mode_filter = GetDarkModeFilterForImage(auto_dark_mode);
++  ApplyDarkModePhotoFilter(auto_dark_mode, image_flags);
+   ImageDrawOptions draw_options(dark_mode_filter, sampling, respect_orientation,
+                                 Image::kClampImageToSourceRect,
+                                 Image::kSyncDecode, auto_dark_mode.enabled,
+diff --git a/third_party/blink/renderer/platform/graphics/graphics_context.h b/third_party/blink/renderer/platform/graphics/graphics_context.h
+index fa4774438f..d5a4c1b479 100644
+--- a/third_party/blink/renderer/platform/graphics/graphics_context.h
++++ b/third_party/blink/renderer/platform/graphics/graphics_context.h
+@@ -200,6 +200,8 @@ class PLATFORM_EXPORT GraphicsContext {
+   DarkModeFilter* GetDarkModeFilter();
+   DarkModeFilter* GetDarkModeFilterForImage(
+       const ImageAutoDarkMode& auto_dark_mode);
++  void ApplyDarkModePhotoFilter(const ImageAutoDarkMode& auto_dark_mode,
++                                cc::PaintFlags& flags);
+ 
+   // Pushes a dark mode inversion pause state on construction and pops it on
+   // destruction, guaranteeing pushes and pops are always balanced. See the

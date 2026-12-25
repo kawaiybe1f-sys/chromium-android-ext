@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 16:26:43 +0000
-Subject: [PATCH 5/5] Show the extensions menu in the phone toolbar
+Subject: [PATCH 5/6] Show the extensions menu in the phone toolbar
 
 Reuse the menu, popup and pinning code of the large-screen toolbar.
 The phone toolbar only makes room for the menu button and for the button
