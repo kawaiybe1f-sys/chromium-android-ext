@@ -81,7 +81,7 @@ jobs:
         if: steps.role.outputs.go == 'true'
         env: { CR_PATCHES: "${{ inputs.patches && '/tmp/all-patches' || '' }}", CR_EXTRA_ARGS: "${{ inputs.extra_args }}" }
         run: |
-          # patches/ は機能、build-patches/ は言語とAPKの詰め方の切り替え（設定しなければ何も変わらない）
+          # patches/ は機能、build-patches/ は言語の切り替え（設定しなければ何も変わらない）
           mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/
           scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
           # 取得が止まることがあるので、25分で見切って1回だけやり直す（戻した途中経過は /cr/state にあり、消えない）

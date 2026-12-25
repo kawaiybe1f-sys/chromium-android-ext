@@ -1,0 +1,55 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Choose the packaged locales per build
+
+One GN arg; every locale is packaged when it is not set:
+  chrome_apk_locales = [ "en-US", "ja" ]   package only these locales
+
+---
+diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
+index 100a1a5..19bf77c 100644
+--- a/chrome/android/BUILD.gn
++++ b/chrome/android/BUILD.gn
+@@ -1921,7 +1921,7 @@ if (_is_default_toolchain) {
+     }
+ 
+     android_locale_pak_assets("${_variant}_locale_pak_assets") {
+-      locales = platform_pak_locales
++      locales = chrome_apk_packaged_locales
+       paks_dir = "$target_gen_dir/${_variant}_paks/locales"
+       deps = [ ":${_variant}_paks" ]
+     }
+diff --git a/chrome/android/chrome_public_apk_tmpl.gni b/chrome/android/chrome_public_apk_tmpl.gni
+index 39004fc..f2648de 100644
+--- a/chrome/android/chrome_public_apk_tmpl.gni
++++ b/chrome/android/chrome_public_apk_tmpl.gni
+@@ -31,6 +31,21 @@ declare_args() {
+   } else if (android_channel != "default") {
+     chrome_public_manifest_package += "." + android_channel
+   }
++
++  # Locales to package in the Chrome APK, named like platform_pak_locales, for
++  # example [ "en-US", "ja" ]. Packages every locale when empty. "en-US" is
++  # always needed because it is the fallback.
++  chrome_apk_locales = []
++}
++
++if (chrome_apk_locales == []) {
++  chrome_apk_packaged_locales = platform_pak_locales
++} else {
++  assert(filter_include(chrome_apk_locales, [ "en-US" ]) != [],
++         "chrome_apk_locales must include en-US")
++  assert(filter_exclude(chrome_apk_locales, platform_pak_locales) == [],
++         "chrome_apk_locales has a locale that is not in platform_pak_locales")
++  chrome_apk_packaged_locales = chrome_apk_locales
+ }
+ 
+ chrome_public_test_manifest_package = "org.chromium.chrome.tests"
+@@ -273,7 +288,7 @@ template("chrome_common_apk_or_module_tmpl") {
+     if (_is_test) {
+       aapt_locale_allowlist = chrome_test_apk_locales
+     } else {
+-      aapt_locale_allowlist = platform_pak_locales
++      aapt_locale_allowlist = chrome_apk_packaged_locales
+     }
+ 
+     resource_exclusion_regex = common_resource_exclusion_regex

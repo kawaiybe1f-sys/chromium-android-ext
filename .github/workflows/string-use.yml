@@ -1,0 +1,28 @@
+# 使われない文字列を外した場合の大きさを見積もる。コンパイルはしない。
+name: string use
+on:
+  workflow_dispatch:
+    inputs:
+      state_key: { description: 完成したビルドの途中経過のキャッシュの名前, required: true }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: string-use
+  cancel-in-progress: false
+
+jobs:
+  count:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: CR_ROOT=/cr scripts/stage.sh clean
+      - uses: actions/cache/restore@v5
+        with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
+      - run: |
+          CR_ROOT=/cr scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
+          git clone -q --depth 1 --branch 162.0.8222.0 https://chromium.googlesource.com/chromium/src.git /cr/src
+          python3 scripts/string_use.py /cr/src /cr/state/out
