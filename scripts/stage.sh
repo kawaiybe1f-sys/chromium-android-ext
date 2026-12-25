@@ -19,6 +19,7 @@ SRC="$ROOT/src"
 OUT_NAME=Stock
 OUT="$SRC/out/$OUT_NAME"
 TARGET="${CR_TARGET:-chrome_public_apk}"
+PATCHES="${CR_PATCHES:-}"          # 当てるパッチの置き場（空なら変更なし）
 MIN_FREE_GB="${CR_MIN_FREE_GB:-4}" # ビルド中にこれを下回ったら止める
 FIXED_TIME='2020-01-01 00:00:00 UTC'
 LOGS="$ROOT/logs"
@@ -67,6 +68,7 @@ cmd_restore() {
   rm -rf "$ROOT/state/out"; mkdir -p "$ROOT/state/out"
   cat "$from"/out.tar.zst.* | zstd -dc -T0 | tar -xpf - -C "$ROOT/state/out"
   cp "$from/depot_tools.rev" "$ROOT/state/"
+  if [[ -f "$from/mtimes.tsv" ]]; then cp "$from/mtimes.tsv" "$ROOT/state/"; fi
   size "途中経過を戻した後"
 }
 
@@ -113,15 +115,45 @@ android_static_analysis = "off"
 G
   fi
 
+  apply_patches
   say "ソースの日時をそろえる"
   find "$SRC" -path "$SRC/out" -prune -o -name .git -prune -o -print0 |
     xargs -0 -r -n 2000 -P 4 touch -h -d "$FIXED_TIME"
+  date_changed_files
 
   if [[ ! -f "$OUT/build.ninja" ]]; then
     touch -d "$FIXED_TIME" "$OUT/args.gn"
     ( cd "$SRC" && gn gen "out/$OUT_NAME" )
   fi
   size "ビルド開始前"
+}
+
+apply_patches() {
+  [[ -n "$PATCHES" ]] || return 0
+  local f
+  for f in "$PATCHES"/*.patch; do
+    [[ -e "$f" ]] || continue
+    if git -C "$SRC" apply --reverse --check "$f" 2>/dev/null; then echo "適用済み: ${f##*/}"; continue; fi
+    git -C "$SRC" apply "$f"; echo "適用: ${f##*/}"
+    git -C "$SRC" apply --numstat "$f" | cut -f3 >> "$ROOT/state/patched.list"
+  done
+}
+
+# 全部を同じ日時にすると、パッチで変えたファイルが作り直されない。
+# 変えたファイルだけ、中身が変わった時点の日時を付け、次の段階でも同じ日時を使う。
+# 前に変えて今は元に戻したファイルも、中身が変わったものとして扱う。
+date_changed_files() {
+  local rec="$ROOT/state/mtimes.tsv" new path sha old_sha old_time now
+  touch "$rec" "$ROOT/state/patched.list"; new=$(mktemp); now=$(date -u '+%F %T UTC')
+  { cut -f1 "$rec"; cat "$ROOT/state/patched.list"; } | sort -u | while IFS= read -r path; do
+    [[ -n "$path" ]] || continue
+    sha=none; [[ -f "$SRC/$path" ]] && sha=$(sha256sum < "$SRC/$path" | cut -d' ' -f1)
+    old_sha=$(awk -F'\t' -v p="$path" '$1==p{print $2}' "$rec"); old_time=$(awk -F'\t' -v p="$path" '$1==p{print $3}' "$rec")
+    [[ "$sha" == "$old_sha" ]] || old_time="$now"
+    [[ "$sha" == none ]] || touch -d "$old_time" "$SRC/$path"
+    printf '%s\t%s\t%s\n' "$path" "$sha" "$old_time" >> "$new"
+  done
+  mv "$new" "$rec"
 }
 
 cmd_compile() {
@@ -172,7 +204,7 @@ pack_from() {
   mkdir -p "$to"; rm -f "$to"/out.tar.zst.* "$to/SHA256SUMS"
   # posix形式は日時を1秒未満まで残す。続きから進めるために必要
   tar --format=posix -C "$from" -cpf - . | zstd -q -3 -T0 | split -b 1900M -d -a 3 - "$to/out.tar.zst."
-  cp "$ROOT/state/depot_tools.rev" "$to/"; echo "$TAG" > "$to/TAG"
+  cp "$ROOT/state/depot_tools.rev" "$ROOT/state/mtimes.tsv" "$to/"; echo "$TAG" > "$to/TAG"
   ( cd "$to" && sha256sum out.tar.zst.* > SHA256SUMS )
   du -sh "$to"
 }

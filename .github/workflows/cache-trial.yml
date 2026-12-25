@@ -1,0 +1,87 @@
+# キャッシュを持ち寄る並列ビルドの小さな試験。対象は base と net だけ。
+# 手動で始めたときだけ動く。変更なしのビルド（build stock 162）とは別に動き、互いに止めない。
+name: cache trial
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-trial
+  cancel-in-progress: false
+
+env:
+  CR_ROOT: /cr
+  KEY: trial-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: scripts/stage.sh clean
+      - run: scripts/stage.sh fetch
+      - run: bash scripts/cache-trial.sh prepare
+      - run: bash scripts/cache-trial.sh baseline
+      - uses: actions/cache/save@v5
+        with:
+          path: /cr/cache/base
+          key: ${{ env.KEY }}-base
+
+  split:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: scripts/stage.sh clean
+      - run: scripts/stage.sh fetch
+      - run: bash scripts/cache-trial.sh prepare
+      - run: bash scripts/cache-trial.sh split ${{ matrix.part }} 2
+      - uses: actions/cache/save@v5
+        with:
+          path: |
+            /cr/cache/split${{ matrix.part }}
+            /cr/cache/split${{ matrix.part }}.method
+            /cr/cache/split${{ matrix.part }}.seconds
+          key: ${{ env.KEY }}-split${{ matrix.part }}
+
+  merge:
+    needs: [baseline, split]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: scripts/stage.sh clean
+      - uses: actions/cache/restore@v5
+        with:
+          path: /cr/cache/base
+          key: ${{ env.KEY }}-base
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            /cr/cache/split0
+            /cr/cache/split0.method
+            /cr/cache/split0.seconds
+          key: ${{ env.KEY }}-split0
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            /cr/cache/split1
+            /cr/cache/split1.method
+            /cr/cache/split1.seconds
+          key: ${{ env.KEY }}-split1
+          fail-on-cache-miss: true
+      - run: scripts/stage.sh fetch
+      - run: bash scripts/cache-trial.sh prepare
+      - run: bash scripts/cache-trial.sh merge 2
