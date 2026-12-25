@@ -1,0 +1,331 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 17:32:24 +0000
+Subject: [PATCH 8/8] Install extensions from a .crx or .zip file on phones
+
+chrome://extensions only takes such files by drag and drop. Add a button
+that opens the file picker and then does the same as a drop, like the
+"load" button of Kiwi Browser.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ chrome/app/extensions_strings.grdp            |  6 ++
+ .../app/resources/generated_resources_ja.xtb  |  2 +
+ .../developer_private_functions.cc            | 80 +++++++++++++------
+ .../developer_private_functions.h             |  3 +
+ .../browser/resources/extensions/service.ts   | 11 +++
+ .../resources/extensions/toolbar.html.ts      |  6 ++
+ .../browser/resources/extensions/toolbar.ts   | 17 ++++
+ .../ui/webui/extensions/extensions_ui.cc      |  3 +
+ .../extensions/api/developer_private.webidl   |  4 +
+ extensions/browser/sandboxed_unpacker.cc      |  4 +-
+ .../definitions/developer_private.d.ts        |  1 +
+ 11 files changed, 112 insertions(+), 25 deletions(-)
+
+diff --git a/chrome/app/extensions_strings.grdp b/chrome/app/extensions_strings.grdp
+index 596aee77f4..ae35ab85cb 100644
+--- a/chrome/app/extensions_strings.grdp
++++ b/chrome/app/extensions_strings.grdp
+@@ -568,6 +568,12 @@
+   <message name="IDS_EXTENSIONS_SIDEBAR_KEYBOARD_SHORTCUTS" desc="The text for the link to manage keyboard shortcuts for extensions.">
+     Keyboard shortcuts
+   </message>
++  <message name="IDS_EXTENSIONS_TOOLBAR_INSTALL_FROM_FILE" desc="The text displayed in the toolbar to install an extension from a .crx or .zip file.">
++    Install from file
++  </message>
++  <message name="IDS_EXTENSIONS_TOOLBAR_INSTALL_FROM_FILE_WRONG_TYPE" desc="Text displayed in a toast popup message when the chosen file is not an extension.">
++    Choose a .crx or .zip file
++  </message>
+   <message name="IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED" desc="The text displayed in the toolbar to load an unpacked extension.">
+     Load unpacked
+   </message>
+diff --git a/chrome/app/resources/generated_resources_ja.xtb b/chrome/app/resources/generated_resources_ja.xtb
+index 38e0a33773..346a243874 100644
+--- a/chrome/app/resources/generated_resources_ja.xtb
++++ b/chrome/app/resources/generated_resources_ja.xtb
+@@ -7643,4 +7643,6 @@
+ <translation id="998347228911661591">タブグループを同期</translation>
+ <translation id="998747458861718449">検証(&amp;I)</translation>
+ <translation id="998852291477823323">設定されたポリシーにより、処理が許可されませんでした。</translation>
++<translation id="2953979334109911157">ファイルから追加</translation>
++<translation id="7202627554013582569">.crx または .zip のファイルを選んでください</translation>
+ </translationbundle>
+\ No newline at end of file
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+index 163b6cc69e..5d849e886f 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+@@ -159,6 +159,7 @@ namespace {
+ constexpr char kUnpackedAppsFolder[] = "apps_target";
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
++const char kNotPackedExtensionError[] = "Not a .crx or .zip file.";
+ const char kCannotUpdateChildAccountProfileSettingsError[] =
+     "Cannot change settings for a child account profile.";
+ 
+@@ -367,6 +368,35 @@ bool MatchesExtension(ui::FileInfo& file_info,
+              : file_info.display_name.MatchesExtension(extension);
+ }
+ 
++// Starts to install a .crx or .zip file. Returns false for other files.
++bool InstallPackedFile(content::WebContents* web_contents,
++                       content::BrowserContext* context,
++                       ui::FileInfo& file) {
++  if (MatchesExtension(file, FILE_PATH_LITERAL(".zip"))) {
++    ExtensionRegistrar* registrar = ExtensionRegistrar::Get(context);
++    ZipFileInstaller::Create(
++        GetExtensionFileTaskRunner(),
++        MakeRegisterInExtensionServiceCallback(context))
++        ->InstallZipFileToUnpackedExtensionsDir(
++            file.path, registrar->unpacked_install_directory());
++  } else if (MatchesExtension(file, FILE_PATH_LITERAL(".crx"))) {
++    auto prompt = std::make_unique<ExtensionInstallPrompt>(
++        web_contents, std::make_unique<extensions::InstallPromptData>(
++                          extensions::InstallPromptData::UNSET_PROMPT_TYPE));
++    scoped_refptr<CrxInstaller> crx_installer =
++        CrxInstaller::Create(context, std::move(prompt));
++    crx_installer->set_error_on_unsupported_requirements(true);
++    crx_installer->set_off_store_install_allow_reason(
++        CrxInstaller::OffStoreInstallAllowedFromSettingsPage);
++    crx_installer->set_install_immediately(true);
++
++    crx_installer->InstallCrx(file.path);
++  } else {
++    return false;
++  }
++  return true;
++}
++
+ }  // namespace
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+@@ -942,6 +972,8 @@ ExtensionFunction::ResponseAction DeveloperPrivateLoadUnpackedFunction::Run() {
+     return RespondLater();
+   }
+ 
++  select_packed_file_ =
++      params->options && params->options->select_packed_file.value_or(false);
+   ShowSelectFileDialog();
+   AddRef();  // Balanced in Finish.
+   return RespondLater();
+@@ -975,6 +1007,17 @@ void DeveloperPrivateLoadUnpackedFunction::ShowSelectFileDialog() {
+       DeveloperPrivateAPI::Get(browser_context())->last_unpacked_directory();
+   auto file_type_info = ui::SelectFileDialog::FileTypeInfo();
+   int file_type_index = 0;
++  if (select_packed_file_) {
++    // Android has no MIME type for .crx, so allow all files and check the name
++    // of the chosen one.
++    file_type = ui::SelectFileDialog::SELECT_OPEN_FILE;
++    title = l10n_util::GetStringUTF16(IDS_EXTENSIONS_TOOLBAR_INSTALL_FROM_FILE);
++    file_type_info.include_all_files = true;
++#if BUILDFLAG(IS_ANDROID)
++    // Opens the system's file picker without a choice of camera apps.
++    select_file_dialog_->SetOpenWritable(true);
++#endif
++  }
+   gfx::NativeWindow owning_window =
+       platform_util::GetTopLevel(web_contents->GetNativeView());
+ 
+@@ -987,6 +1030,17 @@ void DeveloperPrivateLoadUnpackedFunction::FileSelected(
+     const ui::SelectedFileInfo& file,
+     int index) {
+   select_file_dialog_.reset();
++  if (select_packed_file_) {
++    ui::FileInfo file_info(file.path(), base::FilePath(file.display_name));
++    content::WebContents* web_contents = GetSenderWebContents();
++    if (web_contents &&
++        InstallPackedFile(web_contents, browser_context(), file_info)) {
++      Finish(NoArguments());
++    } else {
++      Finish(Error(kNotPackedExtensionError));
++    }
++    return;
++  }
+   StartFileLoad(file.path());
+ }
+ 
+@@ -1084,30 +1138,8 @@ DeveloperPrivateInstallDroppedFileFunction::Run() {
+     return RespondNow(Error("No dragged path"));
+   }
+ 
+-  if (MatchesExtension(file, FILE_PATH_LITERAL(".zip"))) {
+-    ExtensionRegistrar* registrar = ExtensionRegistrar::Get(browser_context());
+-    ZipFileInstaller::Create(
+-        GetExtensionFileTaskRunner(),
+-        MakeRegisterInExtensionServiceCallback(browser_context()))
+-        ->InstallZipFileToUnpackedExtensionsDir(
+-            file.path, registrar->unpacked_install_directory());
+-  } else {
+-    auto prompt = std::make_unique<ExtensionInstallPrompt>(
+-        web_contents, std::make_unique<extensions::InstallPromptData>(
+-                          extensions::InstallPromptData::UNSET_PROMPT_TYPE));
+-    scoped_refptr<CrxInstaller> crx_installer =
+-        CrxInstaller::Create(browser_context(), std::move(prompt));
+-    crx_installer->set_error_on_unsupported_requirements(true);
+-    crx_installer->set_off_store_install_allow_reason(
+-        CrxInstaller::OffStoreInstallAllowedFromSettingsPage);
+-    crx_installer->set_install_immediately(true);
+-
+-    if (MatchesExtension(file, FILE_PATH_LITERAL(".crx"))) {
+-      crx_installer->InstallCrx(file.path);
+-    } else {
+-      EXTENSION_FUNCTION_VALIDATE(false);
+-    }
+-  }
++  EXTENSION_FUNCTION_VALIDATE(
++      InstallPackedFile(web_contents, browser_context(), file));
+ 
+   // TODO(devlin): We could optionally wait to return until we validate whether
+   // the load succeeded or failed. For now, that's unnecessary, and just adds
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.h b/chrome/browser/extensions/api/developer_private/developer_private_functions.h
+index a8d9dbd874..4875a53527 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.h
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.h
+@@ -353,6 +353,9 @@ class DeveloperPrivateLoadUnpackedFunction
+   // Returns `response_value` when the function should finish asynchronously.
+   void Finish(ResponseValue response_value);
+ 
++  // Whether the user chooses a .crx or .zip file instead of a directory.
++  bool select_packed_file_ = false;
++
+   // Whether or not we should fail quietly in the event of a load error.
+   bool fail_quietly_ = false;
+ 
+diff --git a/chrome/browser/resources/extensions/service.ts b/chrome/browser/resources/extensions/service.ts
+index cf5a11aeb8..651f4c7f5a 100644
+--- a/chrome/browser/resources/extensions/service.ts
++++ b/chrome/browser/resources/extensions/service.ts
+@@ -398,6 +398,17 @@ export class Service implements ServiceInterface {
+     return this.loadUnpackedHelper_();
+   }
+ 
++  installFromFile(): Promise<void> {
++    return chrome.developerPrivate
++        .loadUnpacked({failQuietly: true, selectPackedFile: true})
++        .then(() => {})
++        .catch(error => {
++          if (error.message !== 'File selection was canceled.') {
++            throw error;
++          }
++        });
++  }
++
+   retryLoadUnpacked(retryGuid?: string): Promise<boolean> {
+     // Attempt to load an unpacked extension, optionally as another attempt at
+     // a previously-specified load.
+diff --git a/chrome/browser/resources/extensions/toolbar.html.ts b/chrome/browser/resources/extensions/toolbar.html.ts
+index f2de5b086d..0ff68639e7 100644
+--- a/chrome/browser/resources/extensions/toolbar.html.ts
++++ b/chrome/browser/resources/extensions/toolbar.html.ts
+@@ -45,6 +45,12 @@ ${this.showPackDialog_ ? html`
+         @click="${this.onLoadUnpackedClick_}">
+       $i18n{toolbarLoadUnpacked}
+     </cr-button>
++<if expr="is_android">
++    <cr-button ?hidden="${!this.canLoadUnpacked_()}" id="installFromFile"
++        @click="${this.onInstallFromFileClick_}">
++      $i18n{toolbarInstallFromFile}
++    </cr-button>
++</if>
+     <cr-button id="packExtensions" @click="${this.onPackClick_}">
+       $i18n{toolbarPack}
+     </cr-button>
+diff --git a/chrome/browser/resources/extensions/toolbar.ts b/chrome/browser/resources/extensions/toolbar.ts
+index 178a09a2e5..9c26adb21a 100644
+--- a/chrome/browser/resources/extensions/toolbar.ts
++++ b/chrome/browser/resources/extensions/toolbar.ts
+@@ -29,6 +29,9 @@ export interface ToolbarDelegate {
+   /** Opens the dialog to load unpacked extensions. */
+   loadUnpacked(): Promise<boolean>;
+ 
++  /** Lets the user choose a .crx or .zip file and installs it. */
++  installFromFile(): Promise<void>;
++
+   /** Updates all extensions. */
+   updateAllExtensions(extensions: chrome.developerPrivate.ExtensionInfo[]):
+       Promise<void>;
+@@ -39,6 +42,9 @@ class DummyToolbarDelegate {
+   loadUnpacked() {
+     return Promise.resolve(true);
+   }
++  installFromFile() {
++    return Promise.resolve();
++  }
+   updateAllExtensions(_extensions: chrome.developerPrivate.ExtensionInfo[]) {
+     return Promise.resolve();
+   }
+@@ -179,6 +185,17 @@ export class ExtensionsToolbarElement extends ExtensionsToolbarElementBase {
+     this.expanded_ = !this.expanded_;
+   }
+ 
++  // <if expr="is_android">
++  protected onInstallFromFileClick_() {
++    // The browser shows its own dialogs for the rest of the installation.
++    this.delegate.installFromFile().catch(() => {
++      const toastManager = getToastManager();
++      toastManager.duration = TOAST_DURATION_MS;
++      toastManager.show(this.i18n('toolbarInstallFromFileWrongType'));
++    });
++  }
++  // </if>
++
+   protected onLoadUnpackedClick_() {
+     this.delegate.loadUnpacked()
+         .then((success) => {
+diff --git a/chrome/browser/ui/webui/extensions/extensions_ui.cc b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+index 94c66bc85e..93344fa1f8 100644
+--- a/chrome/browser/ui/webui/extensions/extensions_ui.cc
++++ b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+@@ -398,6 +398,9 @@ content::WebUIDataSource* CreateAndAddExtensionsSource(Profile* profile,
+       {"itemSuspiciousInstallLearnMore",
+        IDS_EXTENSIONS_ADDED_WITHOUT_KNOWLEDGE_LEARN_MORE},
+       {"toolbarDevMode", IDS_EXTENSIONS_DEVELOPER_MODE},
++      {"toolbarInstallFromFile", IDS_EXTENSIONS_TOOLBAR_INSTALL_FROM_FILE},
++      {"toolbarInstallFromFileWrongType",
++       IDS_EXTENSIONS_TOOLBAR_INSTALL_FROM_FILE_WRONG_TYPE},
+       {"toolbarLoadUnpacked", IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED},
+       {"toolbarLoadUnpackedDone", IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED_DONE},
+       {"toolbarPack", IDS_EXTENSIONS_TOOLBAR_PACK},
+diff --git a/chrome/common/extensions/api/developer_private.webidl b/chrome/common/extensions/api/developer_private.webidl
+index aa1f3fc250..80e1cb9044 100644
+--- a/chrome/common/extensions/api/developer_private.webidl
++++ b/chrome/common/extensions/api/developer_private.webidl
+@@ -334,6 +334,10 @@ dictionary LoadUnpackedOptions {
+   // of the page. notifyDragInstallInProgress() needs to be called prior to
+   // this being used. This cannot be used with |retryGuid|.
+   boolean useDraggedPath;
++
++  // True to let the user choose a .crx or .zip file instead of a directory.
++  // The function returns before the installation ends.
++  boolean selectPackedFile;
+ };
+ 
+ // Describes which set of sites a given url/string is associated with. Note
+diff --git a/extensions/browser/sandboxed_unpacker.cc b/extensions/browser/sandboxed_unpacker.cc
+index 0639cbab1b..228c58af92 100644
+--- a/extensions/browser/sandboxed_unpacker.cc
++++ b/extensions/browser/sandboxed_unpacker.cc
+@@ -311,8 +311,10 @@ void SandboxedUnpacker::StartWithCrx(const CRXFileInfo& crx_info) {
+   // or corrupt CRX files, but guarantees that validation operates on the
+   // isolated working copy. Since verification failing is an uncommon case,
+   // this isn't a major performance concern.
++  // A file chosen on Android is a content URI, whose encoded last part can be
++  // too long for a file name. So the copy gets a name of its own.
+   base::FilePath temp_crx_path =
+-      temp_dir_.GetPath().Append(crx_info.path.BaseName());
++      temp_dir_.GetPath().Append(FILE_PATH_LITERAL("package.crx"));
+ 
+   if (!base::CopyFile(crx_info.path, temp_crx_path)) {
+     // Failed to copy extension file to temporary directory.
+diff --git a/tools/typescript/definitions/developer_private.d.ts b/tools/typescript/definitions/developer_private.d.ts
+index 507b0030d2..419c63f407 100644
+--- a/tools/typescript/definitions/developer_private.d.ts
++++ b/tools/typescript/definitions/developer_private.d.ts
+@@ -307,6 +307,7 @@ declare global {
+         populateError?: boolean;
+         retryGuid?: string;
+         useDraggedPath?: boolean;
++        selectPackedFile?: boolean;
+       }
+ 
+       export enum PackStatus {

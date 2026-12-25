@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 12:36:17 +0000
-Subject: [PATCH 3/7] Keep Manifest V2 extensions working
+Subject: [PATCH 3/8] Keep Manifest V2 extensions working
 
 Stop blocking and disabling Manifest V2 extensions behind one feature,
 AllowManifestV2Extensions, on by default. Extensions that were disabled
