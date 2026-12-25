@@ -6,7 +6,8 @@ on:
       run_id: { description: APKを作った実行の番号, required: true }
       artifact: { description: 成果物の名前, default: ChromePublic-dist-arm64, required: true }
       measure: { description: 区画ごとの大きさも数える, type: boolean, default: false }
-      emulator: { description: 仮想のスマホで起動も比べる, type: boolean, default: true }
+      keep: { description: 圧縮したAPKを成果物に残す, type: boolean, default: false }
+      emulator: { description: 仮想のスマホで導入後の容量も比べる（arm64の変換が落ちるので起動は調べられない）, type: boolean, default: false }
 
 permissions:
   contents: read
@@ -41,6 +42,11 @@ jobs:
             "$b/zipalign" -c -P 16 4 "out/$w.apk" && echo "$w 位置合わせOK"
           done
           for a in out/*.apk; do echo "$a $(stat -c %s "$a")"; "$b/apksigner" verify --print-certs "$a" | grep -m1 'SHA-256'; done
+      - if: inputs.keep
+        run: mkdir keep; cp out/lib+dex.apk keep/ChromePublic-small.apk
+      - if: inputs.keep
+        uses: actions/upload-artifact@v7
+        with: { name: ChromePublic-small-arm64, path: keep, retention-days: 3, compression-level: 0 }
       - name: 仮想のスマホで比べる
         if: inputs.emulator
         timeout-minutes: 35
