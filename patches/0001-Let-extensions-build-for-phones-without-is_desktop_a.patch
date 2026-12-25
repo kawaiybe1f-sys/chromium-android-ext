@@ -1,0 +1,256 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 12:36:15 +0000
+Subject: [PATCH 1/3] Let extensions build for phones without
+ is_desktop_android
+
+Setting enable_desktop_android_extensions=true on its own left the
+WebUI parts, icons and three platform checks that extension code needs
+behind is_desktop_android. Key them on the extensions flag, or on
+Android as a whole where the code cannot run without extensions.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ chrome/app/theme/theme_resources.grd                  |  8 ++++----
+ chrome/browser/media/router/discovery/BUILD.gn        |  4 +++-
+ .../browser/api/web_request/permission_helper.cc      |  4 ++--
+ extensions/common/command.cc                          |  5 ++---
+ extensions/renderer/bindings/api_binding_util.cc      |  5 +++--
+ ui/resources/BUILD.gn                                 |  5 ++++-
+ ui/resources/ui_resources.grd                         |  2 +-
+ ui/webui/resources/BUILD.gn                           | 11 ++++++++++-
+ .../cr_components/cr_shortcut_input/BUILD.gn          |  3 ++-
+ .../resources/cr_components/managed_footnote/BUILD.gn |  4 +++-
+ ui/webui/resources/cr_elements/BUILD.gn               |  5 +++++
+ ui/webui/resources/css/BUILD.gn                       |  2 +-
+ 12 files changed, 40 insertions(+), 18 deletions(-)
+
+diff --git a/chrome/app/theme/theme_resources.grd b/chrome/app/theme/theme_resources.grd
+index 0b8c62d5a8..a73bdf67ae 100644
+--- a/chrome/app/theme/theme_resources.grd
++++ b/chrome/app/theme/theme_resources.grd
+@@ -282,16 +282,16 @@
+         <structure type="chrome_scaled_image" name="IDR_UPLOAD_VIOLATION_DARK" file="common/upload_violation_dark.png" />
+       </if>
+       <if expr="not _google_chrome">
+-        <if expr="not is_android or is_desktop_android">
+-          <!-- Desktop Android supports extensions and the web store. -->
++        <if expr="not is_android or enable_extensions_core">
++          <!-- Android supports extensions and the web store in some builds. -->
+           <structure type="chrome_scaled_image" name="IDR_WEBSTORE_ICON" file="chromium/webstore_icon.png" />
+           <structure type="chrome_scaled_image" name="IDR_WEBSTORE_ICON_16" file="chromium/webstore_icon_16.png" />
+           <structure type="chrome_scaled_image" name="IDR_WEBSTORE_ICON_32" file="chromium/webstore_icon_32.png" />
+         </if>
+       </if>
+       <if expr="_google_chrome">
+-        <if expr="not is_android or is_desktop_android">
+-          <!-- Desktop Android supports extensions and the web store. -->
++        <if expr="not is_android or enable_extensions_core">
++          <!-- Android supports extensions and the web store in some builds. -->
+           <structure type="chrome_scaled_image" name="IDR_WEBSTORE_ICON" file="google_chrome/webstore_icon.png" />
+           <structure type="chrome_scaled_image" name="IDR_WEBSTORE_ICON_16" file="google_chrome/webstore_icon_16.png" />
+           <structure type="chrome_scaled_image" name="IDR_WEBSTORE_ICON_32" file="google_chrome/webstore_icon_32.png" />
+diff --git a/chrome/browser/media/router/discovery/BUILD.gn b/chrome/browser/media/router/discovery/BUILD.gn
+index 4ac1b2a031..fee106c2e6 100644
+--- a/chrome/browser/media/router/discovery/BUILD.gn
++++ b/chrome/browser/media/router/discovery/BUILD.gn
+@@ -3,8 +3,10 @@
+ # found in the LICENSE file.
+ 
+ import("//build/config/chrome_build.gni")
++import("//extensions/buildflags/buildflags.gni")
+ 
+-assert(!is_android || is_desktop_android, "Not supported on mobile")
++assert(!is_android || is_desktop_android || enable_extensions_core,
++       "Not supported on mobile")
+ assert(!is_fuchsia, "Fuchsia shouldn't use anything in //chrome")
+ 
+ static_library("discovery") {
+diff --git a/extensions/browser/api/web_request/permission_helper.cc b/extensions/browser/api/web_request/permission_helper.cc
+index 46c329f4a7..f900dcf5b9 100644
+--- a/extensions/browser/api/web_request/permission_helper.cc
++++ b/extensions/browser/api/web_request/permission_helper.cc
+@@ -5,7 +5,7 @@
+ #include "extensions/browser/api/web_request/permission_helper.h"
+ 
+ #include "base/no_destructor.h"
+-#include "build/android_buildflags.h"
++#include "build/build_config.h"
+ #include "extensions/browser/api/extensions_api_client.h"
+ #include "extensions/browser/extension_prefs_factory.h"
+ #include "extensions/browser/extension_registry.h"
+@@ -64,7 +64,7 @@ void BrowserContextKeyedAPIFactory<
+   // implicitly depends upon those.
+   ExtensionsAPIClient* extensions_api_client = ExtensionsAPIClient::Get();
+ 
+-#if BUILDFLAG(IS_DESKTOP_ANDROID)
++#if BUILDFLAG(IS_ANDROID)
+   // TODO(https://crbug.com/356905053): On Android, the startup and
+   // initialization flow is different.
+   // ExtensionsAPIClient is instantiated as part of the ExtensionsBrowserClient,
+diff --git a/extensions/common/command.cc b/extensions/common/command.cc
+index 1768b63cb7..029779f462 100644
+--- a/extensions/common/command.cc
++++ b/extensions/common/command.cc
+@@ -17,7 +17,6 @@
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/values.h"
+-#include "build/android_buildflags.h"
+ #include "build/build_config.h"
+ #include "extensions/common/error_utils.h"
+ #include "extensions/common/extension.h"
+@@ -119,8 +118,8 @@ std::string Command::CommandPlatform() {
+   return ui::kKeybindingPlatformChromeOs;
+ #elif BUILDFLAG(IS_LINUX)
+   return ui::kKeybindingPlatformLinux;
+-#elif BUILDFLAG(IS_DESKTOP_ANDROID)
+-  // For now, we use linux keybindings on desktop android.
++#elif BUILDFLAG(IS_ANDROID)
++  // For now, we use linux keybindings on android.
+   return ui::kKeybindingPlatformLinux;
+ #else
+ #error Unsupported platform
+diff --git a/extensions/renderer/bindings/api_binding_util.cc b/extensions/renderer/bindings/api_binding_util.cc
+index f6ac0ec34c..c23b5fac69 100644
+--- a/extensions/renderer/bindings/api_binding_util.cc
++++ b/extensions/renderer/bindings/api_binding_util.cc
+@@ -9,7 +9,6 @@
+ #include "base/notreached.h"
+ #include "base/observer_list.h"
+ #include "base/supports_user_data.h"
+-#include "build/android_buildflags.h"
+ #include "build/build_config.h"
+ #include "build/chromeos_buildflags.h"
+ #include "extensions/renderer/bindings/api_signature.h"
+@@ -190,7 +189,9 @@ std::string_view GetPlatformString() {
+   return "mac";
+ #elif BUILDFLAG(IS_WIN)
+   return "win";
+-#elif BUILDFLAG(IS_DESKTOP_ANDROID)
++#elif BUILDFLAG(IS_ANDROID)
++  // Phone builds use the same API surface as desktop Android; see
++  // Feature::GetCurrentPlatform().
+   return "desktop_android";
+ #else
+   NOTREACHED();
+diff --git a/ui/resources/BUILD.gn b/ui/resources/BUILD.gn
+index 655428da28..49fc7a8b2d 100644
+--- a/ui/resources/BUILD.gn
++++ b/ui/resources/BUILD.gn
+@@ -16,7 +16,10 @@ group("resources") {
+ 
+ grit("ui_resources_grd") {
+   source = "ui_resources.grd"
+-  defines = [ "enable_webui_ntp=$enable_webui_ntp" ]
++  defines = [
++    "enable_extensions_core=$enable_extensions_core",
++    "enable_webui_ntp=$enable_webui_ntp",
++  ]
+   outputs = [
+     "grit/ui_resources.h",
+     "grit/ui_resources_map.cc",
+diff --git a/ui/resources/ui_resources.grd b/ui/resources/ui_resources.grd
+index 120ebdc3b6..8e7ed9bdde 100644
+--- a/ui/resources/ui_resources.grd
++++ b/ui/resources/ui_resources.grd
+@@ -28,7 +28,7 @@
+       </if>
+       <structure type="chrome_scaled_image" name="IDR_DEFAULT_FAVICON" file="common/default_favicon.png" />
+       <structure type="chrome_scaled_image" name="IDR_DEFAULT_FAVICON_DARK" file="common/default_favicon_dark.png" />
+-      <if expr="not is_android or is_desktop_android or enable_webui_ntp">
++      <if expr="not is_android or is_desktop_android or enable_webui_ntp or enable_extensions_core">
+         <structure type="chrome_scaled_image" name="IDR_DEFAULT_FAVICON_32" file="common/default_favicon_32.png" />
+         <structure type="chrome_scaled_image" name="IDR_DEFAULT_FAVICON_DARK_32" file="common/default_favicon_dark_32.png" />
+         <structure type="chrome_scaled_image" name="IDR_DEFAULT_FAVICON_64" file="common/default_favicon_64.png" />
+diff --git a/ui/webui/resources/BUILD.gn b/ui/webui/resources/BUILD.gn
+index d3b16fbc3f..822043738b 100644
+--- a/ui/webui/resources/BUILD.gn
++++ b/ui/webui/resources/BUILD.gn
+@@ -104,12 +104,21 @@ generate_grd("build_grd") {
+     }
+   }
+ 
+-  if (enable_webui_bookmarks && is_android && !is_desktop_android) {
++  if ((enable_webui_bookmarks || (enable_extensions_core && !optimize_webui)) &&
++      is_android && !is_desktop_android) {
+     public_deps += [ "cr_components/managed_footnote:build_grdp" ]
+     grdp_files +=
+         [ "$target_gen_dir/cr_components/managed_footnote/resources.grdp" ]
+   }
+ 
++  # chrome://extensions on phones. Optimized builds inline this into the page.
++  if (enable_extensions_core && !optimize_webui && is_android &&
++      !is_desktop_android) {
++    public_deps += [ "cr_components/cr_shortcut_input:build_grdp" ]
++    grdp_files +=
++        [ "$target_gen_dir/cr_components/cr_shortcut_input/resources.grdp" ]
++  }
++
+   if (!is_ios) {
+     public_deps += [ "cr_components/color_change_listener:build_grdp" ]
+ 
+diff --git a/ui/webui/resources/cr_components/cr_shortcut_input/BUILD.gn b/ui/webui/resources/cr_components/cr_shortcut_input/BUILD.gn
+index 9054847c4f..15f53283d3 100644
+--- a/ui/webui/resources/cr_components/cr_shortcut_input/BUILD.gn
++++ b/ui/webui/resources/cr_components/cr_shortcut_input/BUILD.gn
+@@ -2,10 +2,11 @@
+ # Use of this source code is governed by a BSD-style license that can be
+ # found in the LICENSE file.
+ 
++import("//extensions/buildflags/buildflags.gni")
+ import("//ui/webui/resources/tools/build_webui.gni")
+ import("//ui/webui/webui_features.gni")
+ 
+-assert((!is_android && !is_ios) || is_desktop_android)
++assert((!is_android && !is_ios) || is_desktop_android || enable_extensions_core)
+ 
+ build_webui("build") {
+   grd_prefix = "cr_components_cr_shortcut_input"
+diff --git a/ui/webui/resources/cr_components/managed_footnote/BUILD.gn b/ui/webui/resources/cr_components/managed_footnote/BUILD.gn
+index e1ecf012af..2e18c605f8 100644
+--- a/ui/webui/resources/cr_components/managed_footnote/BUILD.gn
++++ b/ui/webui/resources/cr_components/managed_footnote/BUILD.gn
+@@ -2,10 +2,12 @@
+ # Use of this source code is governed by a BSD-style license that can be
+ # found in the LICENSE file.
+ 
++import("//extensions/buildflags/buildflags.gni")
+ import("//ui/webui/resources/tools/build_webui.gni")
+ import("//ui/webui/webui_features.gni")
+ 
+-assert((!is_android && !is_ios) || is_desktop_android || enable_webui_bookmarks)
++assert((!is_android && !is_ios) || is_desktop_android ||
++       enable_webui_bookmarks || enable_extensions_core)
+ 
+ build_webui("build") {
+   grd_prefix = "cr_components_managed_footnote"
+diff --git a/ui/webui/resources/cr_elements/BUILD.gn b/ui/webui/resources/cr_elements/BUILD.gn
+index 0959298558..9d76e861da 100644
+--- a/ui/webui/resources/cr_elements/BUILD.gn
++++ b/ui/webui/resources/cr_elements/BUILD.gn
+@@ -216,6 +216,11 @@ build_webui("build") {
+     ]
+   }
+ 
++  # chrome://extensions on phones.
++  if (enable_extensions_core && is_android && !is_desktop_android) {
++    ts_files += [ "async_map_directive.ts" ]
++  }
++
+   if (enable_webui_bookmarks && is_android && !is_desktop_android) {
+     ts_files += [
+       "cr_toolbar/cr_toolbar_selection_overlay.html.ts",
+diff --git a/ui/webui/resources/css/BUILD.gn b/ui/webui/resources/css/BUILD.gn
+index 91cc473cde..0767faf990 100644
+--- a/ui/webui/resources/css/BUILD.gn
++++ b/ui/webui/resources/css/BUILD.gn
+@@ -36,7 +36,7 @@ preprocess_if_expr("preprocess") {
+     in_files += [ "roboto.css" ]
+   }
+ 
+-  if (include_polymer || is_desktop_android) {
++  if (include_polymer || is_desktop_android || enable_extensions_core) {
+     in_files += [ "md_colors.css" ]
+   }
+ }

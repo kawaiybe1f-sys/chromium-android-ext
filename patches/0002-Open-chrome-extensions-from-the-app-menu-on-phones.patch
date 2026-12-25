@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 12:36:16 +0000
+Subject: [PATCH 2/3] Open chrome://extensions from the app menu on phones
+
+The phone toolbar has no extensions menu, so the existing menu item
+would dereference a null coordinator there. Tablets keep it.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../AppMenuPropertiesDelegateImpl.java        | 23 ++++++++++++++++++-
+ .../TabbedAppMenuPropertiesDelegate.java      |  6 ++++-
+ 2 files changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
+index 2543b68472..89b4ebfb14 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
+@@ -574,7 +574,10 @@ public abstract class AppMenuPropertiesDelegateImpl implements AppMenuProperties
+         assert shouldShowExtensionsItem();
+ 
+         List<ListItem> submenuItems = new ArrayList<>();
+-        submenuItems.add(buildExtensionsMenuItem(/* showIcon= */ false));
++        // The phone toolbar has no extensions menu to open.
++        if (mIsTablet) {
++            submenuItems.add(buildExtensionsMenuItem(/* showIcon= */ false));
++        }
+         submenuItems.add(buildManageExtensionsItem());
+         submenuItems.add(buildChromeWebstoreItem());
+ 
+@@ -608,6 +611,24 @@ public abstract class AppMenuPropertiesDelegateImpl implements AppMenuProperties
+                 showIcon);
+     }
+ 
++    /**
++     * Builds an item that opens chrome://extensions, for form factors whose toolbar has no
++     * extensions menu.
++     */
++    protected ListItem buildExtensionsPageItem(boolean showIcon) {
++        assert shouldShowExtensionsItem();
++
++        return AppMenuItemUtils.createStandardListItem(
++                AppMenuItemUtils.buildModelForStandardMenuItem(
++                        mContext,
++                        getAppMenuItemTheme(),
++                        R.id.manage_extensions_menu_id,
++                        R.string.menu_extensions,
++                        showIcon ? R.drawable.ic_extension_24dp : Resources.ID_NULL,
++                        isMenuIconAtStart()),
++                showIcon);
++    }
++
+     private ListItem buildManageExtensionsItem() {
+         assert shouldShowExtensionsItem();
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+index fc79711848..694648ae3b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+@@ -436,7 +436,11 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+ 
+         // Extensions
+         if (shouldShowExtensionsItem()) {
+-            modelList.add(buildExtensionsMenuItem(shouldShowIconBeforeItem));
++            // The phone toolbar has no extensions menu, so open chrome://extensions instead.
++            modelList.add(
++                    mIsTablet
++                            ? buildExtensionsMenuItem(shouldShowIconBeforeItem)
++                            : buildExtensionsPageItem(shouldShowIconBeforeItem));
+         }
+ 
+         // Divider

@@ -1,0 +1,12 @@
+{
+  "manifest_version": 2,
+  "name": "動作確認 V2",
+  "version": "1.0",
+  "description": "example.com に結果を表示するだけの確認用拡張機能。止めるのは自分が試しに出す通信だけです。",
+  "permissions": ["webRequest", "webRequestBlocking", "https://example.com/*"],
+  "background": { "scripts": ["background.js"], "persistent": true },
+  "browser_action": { "default_title": "動作確認 V2" },
+  "content_scripts": [
+    { "matches": ["https://example.com/*"], "js": ["content.js"], "run_at": "document_idle" }
+  ]
+}

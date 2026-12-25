@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "動作確認 V3",
+  "version": "1.0",
+  "description": "example.com に結果を表示するだけの確認用拡張機能。通信も収集もしません。",
+  "permissions": ["storage"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["https://example.com/*"], "js": ["content.js"], "run_at": "document_idle" }
+  ]
+}
