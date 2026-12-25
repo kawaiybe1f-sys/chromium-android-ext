@@ -16,6 +16,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../tabmodel/TabCollectionTabModelImpl.java      |  2 +-
  chrome/app/theme/theme_resources.grd             |  8 ++++----
  chrome/browser/chrome_browser_field_trials.cc    | 16 ++++++++++++++++
+ chrome/browser/chrome_content_browser_client.cc  |  2 +-
  chrome/browser/extensions/BUILD.gn               |  9 +++++++--
  chrome/browser/flags/BUILD.gn                    |  1 +
  .../chrome/browser/flags/ChromeFeatureList.java  | 10 ++++++++++
@@ -31,7 +32,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../cr_components/managed_footnote/BUILD.gn      |  4 +++-
  ui/webui/resources/cr_elements/BUILD.gn          |  5 +++++
  ui/webui/resources/css/BUILD.gn                  |  2 +-
- 20 files changed, 79 insertions(+), 25 deletions(-)
+ 21 files changed, 80 insertions(+), 26 deletions(-)
 
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/content/CustomTabActivityTabController.java b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/content/CustomTabActivityTabController.java
 index e8108b165e..5d7d3dafa2 100644
@@ -140,6 +141,21 @@ index 195608e47a..bb84b2b959 100644
    // Desktop-first features which are past incubation should either end up here,
    // or to a finch trial that enables it for all form factors.
  
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 1556cf4e8a..d9ba9001fd 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -7006,9 +7006,9 @@ void ChromeContentBrowserClient::AddChromeSchemeFactories(
+     content::WebContents* web_contents,
+     const extensions::Extension* extension,
+     ChromeContentBrowserClient::NonNetworkURLLoaderFactoryMap* factories) {
++#if BUILDFLAG(ENABLE_WEBUI_NTP)
+   Profile* profile =
+       Profile::FromBrowserContext(web_contents->GetBrowserContext());
+-#if BUILDFLAG(ENABLE_WEBUI_NTP)
+   InstantService* instant_service =
+       InstantServiceFactory::GetForProfile(profile);
+   // The test below matches when a remote 3P NTP is loaded. The effective
 diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
 index a255d122ef..483b73bb96 100644
 --- a/chrome/browser/extensions/BUILD.gn

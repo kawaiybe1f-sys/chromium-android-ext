@@ -33,6 +33,21 @@ compile)
   for f in "$@"; do case "$f" in
     //*) t+=("${f#//}") ;;
     gen/*) t+=("$f^") ;;
+    flag:*/*) # flag:番号/数 なら、拡張機能の設定で中身が変わるソースを、その数に分けた1つを対象にする
+      [[ -f "out/$n/compile_commands.json" ]] || gn gen "out/$n" --export-compile-commands > /dev/null || exit 1
+      while read -r x; do t+=("../../$x^"); done < <(python3 - "out/$n/compile_commands.json" "${f#flag:}" <<'PY'
+import json,re,sys
+i,n=map(int,sys.argv[2].split('/')); seen=set()
+pat=re.compile(rb'ENABLE_DESKTOP_ANDROID_EXTENSIONS|ENABLE_EXTENSIONS_CORE|IS_DESKTOP_ANDROID|ENABLE_WEBUI_NTP')
+for c in json.load(open(sys.argv[1])):
+    f=c['file'].removeprefix('../../')
+    if not f.endswith('.cc') or f in seen or re.search(r'test|/fuzz|_fuzzer|mock_|fake_|^out/',f): continue
+    try: d=open(f,'rb').read()
+    except OSError: continue
+    if pat.search(d): seen.add(f)
+print(*sorted(seen)[i::n],sep='\n')
+PY
+) ;;
     */) # フォルダ名なら、この設定でビルドに含まれるソースをすべて対象にする
       [[ -f "out/$n/compile_commands.json" ]] || gn gen "out/$n" --export-compile-commands > /dev/null || exit 1
       while read -r x; do t+=("../../$x^"); done < <(python3 - "out/$n/compile_commands.json" "$f" <<'PY'

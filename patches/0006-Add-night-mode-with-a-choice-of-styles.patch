@@ -218,7 +218,7 @@ index 64cb8d68ce..09703109b6 100644
  // the user opened. Empty if there are none. Migrated from the Android
  // SharedPreferences key "Chrome.Settings.RecentSearchEntries".
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 1556cf4e8a..8a0f19ce47 100644
+index d9ba9001fd..62bc3d9b2c 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -456,6 +456,7 @@
