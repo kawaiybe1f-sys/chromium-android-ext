@@ -50,6 +50,14 @@ PY
   rc=0; timeout --signal=INT --kill-after=300 "$limit" env --default-signal=INT autoninja -C "out/$n" -k 0 "${t[@]}" > "out/$n/build.log" 2>&1 || rc=$?
   tr '\r' '\n' < "out/$n/build.log" | grep -E -A25 '^(FAILED|err:)|error:|unknown target|no such' | head -c 30000
   tr '\r' '\n' < "out/$n/build.log" | tail -8 | cut -c1-400
-  note "コンパイル $n: 終了コード $rc（対象 ${#t[@]}件）"; exit "$rc" ;;
+  note "コンパイル $n: 終了コード $rc（対象 ${#t[@]}件）"
+  # 時間切れでも、どのソースまでできたかが分かるように、できた .o を数える。
+  for x in "${t[@]}"; do [[ "$x" == *^ ]] && { x="${x%^}"; [[ "$x" == ../../* ]] && echo "//${x#../../}" || echo "//out/$n/$x"; }; done > "out/$n/sources.txt"
+  if [[ -s "out/$n/sources.txt" ]]; then
+    gn outputs "out/$n" "@out/$n/sources.txt" 2>/dev/null | grep '\.o$' | sort -u > "out/$n/objects.txt"
+    while read -r o; do [[ -e "$o" || -e "out/$n/$o" ]] || echo "未完成 $o"; done < "out/$n/objects.txt" > "out/$n/missing.txt"
+    note "できた .o: $(( $(wc -l < "out/$n/objects.txt") - $(wc -l < "out/$n/missing.txt") )) / $(wc -l < "out/$n/objects.txt")"; head -40 "out/$n/missing.txt"
+  fi
+  exit "$rc" ;;
 *) sed -n '2,5p' "$0"; exit 2 ;;
 esac
