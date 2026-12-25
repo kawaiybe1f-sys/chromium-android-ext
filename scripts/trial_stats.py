@@ -11,8 +11,9 @@ for line in open(sys.argv[1], errors="replace"):
             pass
 last = {}
 for r in rows:
-    if r.get("output"):
-        last[r["output"]] = r
+    outs = r.get("outputs") or ([r["output"]] if r.get("output") else [])
+    if outs:
+        last[outs[0]] = r
 c = collections.Counter()
 for r in last.values():
     kind = r.get("action") or r.get("rule") or "?"

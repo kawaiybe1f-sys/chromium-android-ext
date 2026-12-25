@@ -80,7 +80,8 @@ hits() { python3 -I "$HERE/trial_stats.py" "$1" --hits; }
 pick_method() {                    # 手元で作った結果がキャッシュに残る方法を選ぶ
   local d="$1" m objs
   mapfile -t objs < <(grep '^obj/base/base/' "$ROOT/objs.txt" | head -8)
-  for m in local server; do
+  # localは手元で作った結果を残さないと、2回目の試験（12月25日）で分かったので外した
+  for m in server; do
     say "方法 $m を試す"
     rm -rf "$d"; mkdir -p "$d"
     ( cd "$SRC/$O" && rm -f "${objs[@]}" )   # 前の方法で作った物が残っていると、何も作られない
