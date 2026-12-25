@@ -1,0 +1,34 @@
+# patch check が残した画面の生成物を、スマホの幅で開いて確かめる。手で動かしたときだけ動く。
+name: webui look
+on:
+  workflow_dispatch:
+    inputs:
+      run_id: { description: 生成物を残した実行の番号, required: true }
+      artifact: { description: 成果物の名前, required: true }
+      widths: { description: 調べる幅, default: "320 360 412 600" }
+      shot: { description: 画像を記録に書く幅（空なら書かない）, default: "360" }
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: webui-look
+  cancel-in-progress: false
+
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.artifact }}", path: kept, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
+      - env:
+          WIDTHS: ${{ inputs.widths }}
+          SHOT: ${{ inputs.shot }}
+        run: |
+          mkdir -p w/gen; tar -C w -xzf "$(find kept -name '*.tgz' | head -1)"; cp scripts/webui-look.mjs w/; cd w
+          npm init -y > /dev/null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.63.0 | tail -1
+          google-chrome --version; read -ra a <<<"$WIDTHS"; node webui-look.mjs gen "${a[@]}"
