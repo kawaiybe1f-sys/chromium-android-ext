@@ -18,8 +18,9 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../resources/extensions/load_error.css       |  8 +++++++
  .../browser/resources/extensions/manager.css  |  6 +++++
  .../resources/extensions/shared_vars.css      |  8 +++++++
- .../browser/resources/extensions/toolbar.css  | 10 +++++++++
- 11 files changed, 125 insertions(+)
+ .../site_permissions/site_permissions.css     |  8 +++++++
+ .../browser/resources/extensions/toolbar.css  | 20 +++++++++++++++++
+ 12 files changed, 143 insertions(+)
 
 diff --git a/chrome/browser/resources/extensions/activity_log/activity_log_history.css b/chrome/browser/resources/extensions/activity_log/activity_log_history.css
 index 3c5a48489b..c04f71f01c 100644
@@ -219,17 +220,43 @@ index 2c4ab4018c..9dd445c945 100644
 +    --cr-toolbar-field-width: 100%;
 +  }
 +}
+diff --git a/chrome/browser/resources/extensions/site_permissions/site_permissions.css b/chrome/browser/resources/extensions/site_permissions/site_permissions.css
+index 32570ae3f7..4fa639b99e 100644
+--- a/chrome/browser/resources/extensions/site_permissions/site_permissions.css
++++ b/chrome/browser/resources/extensions/site_permissions/site_permissions.css
+@@ -38,3 +38,11 @@
+ cr-link-row {
+   padding-inline-end: 28px;
+ }
++
++/* Phones: keep the title away from the edge of the screen. */
++@media (max-width: 712px) {
++  #header {
++    box-sizing: border-box;
++    padding: 0 var(--cr-section-padding);
++  }
++}
 diff --git a/chrome/browser/resources/extensions/toolbar.css b/chrome/browser/resources/extensions/toolbar.css
-index 881317e1cf..4a92ae891e 100644
+index 881317e1cf..7941262ab8 100644
 --- a/chrome/browser/resources/extensions/toolbar.css
 +++ b/chrome/browser/resources/extensions/toolbar.css
-@@ -97,3 +97,13 @@ picture[slot='product-logo'] img {
+@@ -97,3 +97,23 @@ picture[slot='product-logo'] img {
    width: 100%;
  }
  
-+
-+/* Phones: the buttons don't fit next to each other, so let them scroll. */
++/* Phones: the buttons don't fit next to each other, so let them scroll. The
++ * label of the switch goes on two lines. */
 +@media (max-width: 520px) {
++  .more-actions {
++    line-height: 1.2;
++    white-space: normal;
++  }
++
++  .more-actions span {
++    margin-inline-end: 8px;
++    text-align: end;
++  }
++
 +  #buttonStrip {
 +    margin-inline-start: 12px;
 +    overflow-x: auto;
