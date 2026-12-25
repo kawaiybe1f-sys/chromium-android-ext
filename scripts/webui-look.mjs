@@ -14,7 +14,8 @@ const find = (rel, dirs) => dirs.map(d => path.join(d, rel)).find(f => fs.exists
 const missing = new Set();
 const strings = () => {
   const src = fs.readdirSync(E, {recursive: true}).filter(f => f.endsWith('.js')).map(f => fs.readFileSync(path.join(E, f), 'utf8')).join('\n');
-  const d = {}; for (const m of src.matchAll(/get(Boolean|String|StringF|Integer)\(\s*["'](\w+)["']/g)) d[m[2]] = m[1] == 'Boolean' ? ['inDevMode', 'showActivityLog', 'enableUserPermittedSites', 'enableEnhancedSiteControls', 'enableGlobalScopedShortcuts'].includes(m[2]) : m[1] == 'Integer' ? 0 : m[2] in special ? special[m[2]] : words(m[2]);
+  const d = {}; for (const m of src.matchAll(/["'`]([a-z]\w{2,60})["'`]/g)) d[m[1]] = words(m[1]);
+  for (const m of src.matchAll(/get(Boolean|String|StringF|Integer)\(\s*["'](\w+)["']/g)) d[m[2]] = m[1] == 'Boolean' ? ['inDevMode', 'showActivityLog', 'enableUserPermittedSites', 'enableEnhancedSiteControls', 'enableGlobalScopedShortcuts'].includes(m[2]) : m[1] == 'Integer' ? 0 : m[2] in special ? special[m[2]] : words(m[2]);
   return d;
 };
 http.createServer((q, r) => {
@@ -53,21 +54,21 @@ let bad = 0;
 if (process.env.TREE) for (const d of [E, path.join(gen, 'third_party/lit'), R]) console.log(d + '\n  ' + fs.readdirSync(d, {recursive: true}).filter(f => /\.(js|html|css)$/.test(f) && f.split('/').length < 5).slice(0, 40).join('\n  '));
 for (const w of widths.map(Number)) for (const [name, url] of Object.entries(pages)) {
   const ctx = await browser.newContext({viewport: {width: w, height: 800}, deviceScaleFactor: 1, isMobile: true, hasTouch: true, locale: 'ja'});
-  const page = await ctx.newPage(), err = []; page.on('pageerror', e => err.push(String(e).slice(0, 300))); page.on('console', m => m.type() == 'error' && err.push(m.text().slice(0, 200)));
-  await page.addInitScript(mock); await page.goto('http://localhost:8099' + url); await page.waitForTimeout(1200);
-  const look = () => page.evaluate(() => {
+  const page = await ctx.newPage(), err = []; page.on('pageerror', e => err.push((e.stack || String(e)).slice(0, 400).replace(/\s+/g, ' '))); page.on('console', m => m.type() == 'error' && err.push(m.text().slice(0, 200)));
+  await page.addInitScript(mock); await page.goto('http://localhost:8099' + url, {waitUntil: 'commit'}); await page.waitForTimeout(1200);
+  const look = () => Promise.race([new Promise(r => setTimeout(() => r({out: [], n: '応答なし'}), 8000)), page.evaluate(() => {
     const W = innerWidth, out = [], clipped = (e) => { for (let p = e; p; p = p.assignedSlot || p.parentElement || p.getRootNode().host) { const s = getComputedStyle(p); if (p != e && /auto|scroll|hidden/.test(s.overflowX) && p.id != 'container' && p.localName != 'body' && p.localName != 'html') return p.getBoundingClientRect().right <= W + 1; } return false; };
     let n = 0; const walk = r => { for (const e of r.querySelectorAll('*')) { n++; const b = e.getBoundingClientRect(); if (b.width && b.height && getComputedStyle(e).visibility != 'hidden' && (b.right > W + 1 || b.left < -1) && !clipped(e) && !e.closest('cr-drawer') && e.getRootNode().host?.localName != 'cr-drawer') out.push(`${e.getRootNode().host?.localName || ''} ${e.localName}#${e.id}.${[...e.classList].join('.')} ${Math.round(b.left)}..${Math.round(b.right)}`); if (e.shadowRoot) walk(e.shadowRoot); } };
     walk(document); const m = document.querySelector('extensions-manager')?.shadowRoot, c = m?.querySelector('#container'); const v = m?.querySelector('.active');
     return {W, n, view: v?.localName, scroll: c && `${c.scrollWidth}/${c.clientWidth}`, out};
-  });
+  })]);
   const show = async (label, i) => { const k = await look(); if (k.out.length || !k.view) bad++; console.log(`${w}px ${label}: 画面=${k.view} 要素=${k.n} 横幅=${k.scroll} はみ出し=${k.out.length}`); k.out.slice(0, 12).forEach(x => console.log('    ' + x)); if (err.length) console.log('    誤り: ' + [...new Set(err)].slice(0, 4).join(' | '));
-    if (process.env.SHOT && w == Number(process.env.SHOT)) { const b = await page.screenshot({type: 'jpeg', quality: 40}); console.log(`SHOT ${i} ${b.toString('base64')}`); } };
+    if (process.env.SHOT && w == Number(process.env.SHOT)) { const b = await page.screenshot({type: 'jpeg', quality: 40, timeout: 5000}).catch(() => Buffer.from('')); console.log(`SHOT ${i} ${b.toString('base64')}`); } };
   await show(name, name);
   if (name == 'エラー') { await page.locator('.error-item .start').first().click().catch(() => {}); await page.waitForTimeout(600); await show('エラー（開いた）', 'エラー開'); }
   if (name == '詳細') { await page.evaluate(() => { const c = document.querySelector('extensions-manager')?.shadowRoot?.querySelector('#container'); if (c) c.scrollTop = 900; }); await page.waitForTimeout(200); await show('詳細（下）', '詳細下'); }
   if (name == 'サイトの権限') { await page.locator('extensions-site-permissions-list #addSite').first().click({timeout: 2000}).catch(() => {}); await page.waitForTimeout(500); await show('サイトの権限（追加の窓）', '権限窓'); }
-  await ctx.close();
+  await Promise.race([ctx.close(), new Promise(r => setTimeout(r, 3000))]);
 }
 if (missing.size) console.log('見つからないファイル: ' + [...missing].slice(0, 40).join(' '));
 await browser.close(); console.log(bad ? `問題あり ${bad}` : '問題なし'); process.exit(bad ? 1 : 0);
