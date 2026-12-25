@@ -20,6 +20,8 @@ const strings = () => {
 http.createServer((q, r) => {
   const p = decodeURIComponent(new URL(q.url, 'http://x').pathname);
   if (p == '/strings.m.js' || p == '/resources/strings.m.js') { r.setHeader('content-type', 'text/javascript'); return r.end(`import {loadTimeData} from '/resources/js/load_time_data.js'; loadTimeData.data = ${JSON.stringify(strings())};`); }
+  // 色の変更を受け取る部品はブラウザーとの通信が要るので、何もしないものにする。
+  if (p.endsWith('/colors_css_updater.js')) { r.setHeader('content-type', 'text/javascript'); return r.end(`export const COLORS_CSS_SELECTOR = ''; export async function refreshColorCss() { return true; } export class ColorChangeUpdater { static forDocument() { return {start() {}, eventTarget: new EventTarget()}; } }`); }
   let f;
   if (p.startsWith('/resources/lit/')) f = find(path.basename(p), ['bundled', ''].map(x => path.join(gen, 'third_party/lit/v3_0', x)));
   if (!f && p.startsWith('/resources/')) { const s = p.slice(11), top = s.split('/')[0], sub = s.split('/').slice(0, 2).join('/'), rest = s.split('/').slice(1).join('/'), rest2 = s.split('/').slice(2).join('/');
