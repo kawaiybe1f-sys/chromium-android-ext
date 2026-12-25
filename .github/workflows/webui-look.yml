@@ -30,5 +30,6 @@ jobs:
           SHOT: ${{ inputs.shot }}
         run: |
           mkdir -p w/gen; tar -C w -xzf "$(find kept -name '*.tgz' | head -1)"; cp scripts/webui-look.mjs w/; cd w
+          sudo apt-get install -y -qq --no-install-recommends fonts-noto-cjk fonts-roboto-unhinted > /dev/null 2>&1 || echo 日本語の字形なし
           npm init -y > /dev/null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.63.0 | tail -1
           google-chrome --version; read -ra a <<<"$WIDTHS"; node webui-look.mjs gen "${a[@]}"
