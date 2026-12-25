@@ -1,0 +1,98 @@
+# 1段分の作業。build-stock-162.yml から呼ばれる。
+name: build stage
+on:
+  workflow_call:
+    inputs:
+      stage: { type: string, required: true }
+      restore_artifact: { type: string, default: "" }
+      restore_run_id: { type: string, default: "" }
+    outputs:
+      done:
+        description: APKまでできたら true、続きがあれば false
+        value: ${{ jobs.build.outputs.done }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    name: 段階 ${{ inputs.stage }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355            # GitHubの上限6時間より前に終える
+    outputs:
+      done: ${{ steps.compile.outputs.done }}
+    env:
+      CR_ROOT: /cr
+      CR_DROP_SOURCE: "yes"
+      STOP_AFTER: "16800"           # 開始から4時間40分でビルドを止め、残りを保存に使う
+    steps:
+      - name: 開始時刻を記録
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - name: 不要な物を消して空きを作る
+        run: scripts/stage.sh clean
+
+      - name: 前の段階の途中経過を受け取る
+        if: inputs.restore_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.restore_artifact }}
+          path: /cr/in
+          run-id: ${{ inputs.restore_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: 途中経過を戻す
+        run: |
+          scripts/stage.sh restore /cr/in
+          rm -rf /cr/in
+
+      - name: ソースと部品を取得する
+        run: scripts/stage.sh fetch
+
+      - name: 時間いっぱいビルドする
+        id: compile
+        run: |
+          limit=$(( STOP_AFTER - ($(date +%s) - JOB_START) ))
+          if (( limit < 1800 )); then echo "準備だけで時間を使い切りました"; exit 1; fi
+          rc=0; scripts/stage.sh compile "$limit" || rc=$?
+          case "$rc" in
+            0)  echo "done=true"  >> "$GITHUB_OUTPUT" ;;
+            75) echo "done=false" >> "$GITHUB_OUTPUT" ;;
+            *)  exit "$rc" ;;
+          esac
+
+      - name: 途中経過を固める
+        if: steps.compile.outputs.done == 'false'
+        run: scripts/stage.sh pack /cr/pack
+      - name: 途中経過を次の段階へ渡す
+        if: steps.compile.outputs.done == 'false'
+        uses: actions/upload-artifact@v7
+        with:
+          name: state-${{ inputs.stage }}
+          path: /cr/pack
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: APKを保存する
+        if: steps.compile.outputs.done == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ChromePublic-162.0.8222.0-arm64
+          path: /cr/src/out/Stock/apks/ChromePublic.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: 容量の記録を概要に出す
+        if: always()
+        run: |
+          { echo '### 段階 ${{ inputs.stage }} の容量'; echo '```'; cat /cr/logs/sizes.log 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: 記録を保存する
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs-${{ inputs.stage }}
+          path: /cr/logs
+          retention-days: 14
+          if-no-files-found: ignore

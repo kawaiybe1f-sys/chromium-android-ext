@@ -1,0 +1,93 @@
+# 変更なしのChromium 162.0.8222.0（Android, arm64）を、何段かに分けて組み立てる。案の段階で未実行。
+# 途中で完成したら、残りの段階は飛ばされる。
+name: build stock 162
+on:
+  workflow_dispatch:
+    inputs:
+      resume_run_id:
+        description: 以前の実行の続きから始めるときの実行番号（空なら最初から）
+        required: false
+        default: ""
+      resume_artifact:
+        description: そのとき使う途中経過の名前（例 state-10）
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: build-stock-162
+  cancel-in-progress: false
+
+jobs:
+  s1:
+    uses: ./.github/workflows/build-stage.yml
+    with:
+      stage: "1"
+      restore_artifact: ${{ inputs.resume_artifact }}
+      restore_run_id: ${{ inputs.resume_run_id }}
+  s2:
+    needs: s1
+    if: needs.s1.outputs.done == 'false'
+    uses: ./.github/workflows/build-stage.yml
+    with:
+      stage: "2"
+      restore_artifact: state-1
+  s3:
+    needs: s2
+    if: needs.s2.outputs.done == 'false'
+    uses: ./.github/workflows/build-stage.yml
+    with:
+      stage: "3"
+      restore_artifact: state-2
+  s4:
+    needs: s3
+    if: needs.s3.outputs.done == 'false'
+    uses: ./.github/workflows/build-stage.yml
+    with:
+      stage: "4"
+      restore_artifact: state-3
+  s5:
+    needs: s4
+    if: needs.s4.outputs.done == 'false'
+    uses: ./.github/workflows/build-stage.yml
+    with:
+      stage: "5"
+      restore_artifact: state-4
+  s6:
+    needs: s5
+    if: needs.s5.outputs.done == 'false'
+    uses: ./.github/workflows/build-stage.yml
+    with:
+      stage: "6"
+      restore_artifact: state-5
+  s7:
+    needs: s6
+    if: needs.s6.outputs.done == 'false'
+    uses: ./.github/workflows/build-stage.yml
+    with:
+      stage: "7"
+      restore_artifact: state-6
+  s8:
+    needs: s7
+    if: needs.s7.outputs.done == 'false'
+    uses: ./.github/workflows/build-stage.yml
+    with:
+      stage: "8"
+      restore_artifact: state-7
+  s9:
+    needs: s8
+    if: needs.s8.outputs.done == 'false'
+    uses: ./.github/workflows/build-stage.yml
+    with:
+      stage: "9"
+      restore_artifact: state-8
+  s10:
+    needs: s9
+    if: needs.s9.outputs.done == 'false'
+    uses: ./.github/workflows/build-stage.yml
+    with:
+      stage: "10"
+      restore_artifact: state-9

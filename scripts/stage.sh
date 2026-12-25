@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# 変更なしのChromium（Android, arm64）を、時間制限のある機械で少しずつ組み立てる。
+# GitHub ActionsとColabの両方から使う。案の段階で、Chromium本体ではまだ動かしていない。
+#
+#   stage.sh clean             GitHubの使い捨て機から不要な物を消す（CIでだけ動く）
+#   stage.sh restore <dir>     前回の途中経過を戻す（無ければ何もしない）
+#   stage.sh fetch             ソースと部品を取得し、GNの設定を作る
+#   stage.sh compile <秒>      指定の秒数だけビルドする
+#                              終了コード 0=完成 75=時間切れ（続きあり） その他=失敗
+#   stage.sh pack <dir>        途中経過を固めて<dir>に置く
+#
+# 仕組み: 運ぶのはビルド結果（out）だけ。ソースは毎回取り直す。
+# 取り直すとファイルの日時が変わり全部やり直しになるため、日時を毎回同じ値にそろえる。
+set -euo pipefail
+
+TAG="${CR_TAG:-162.0.8222.0}"
+ROOT="${CR_ROOT:-/cr}"            # 毎回同じ場所にすること
+SRC="$ROOT/src"
+OUT_NAME=Stock
+OUT="$SRC/out/$OUT_NAME"
+TARGET="${CR_TARGET:-chrome_public_apk}"
+MIN_FREE_GB="${CR_MIN_FREE_GB:-4}" # ビルド中にこれを下回ったら止める
+FIXED_TIME='2020-01-01 00:00:00 UTC'
+LOGS="$ROOT/logs"
+GIT="${CR_GIT:-https://chromium.googlesource.com}"
+export DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0
+export PATH="$PATH:$ROOT/depot_tools"
+
+say()     { printf '\n== %s %s\n' "$(date -u '+%H:%M:%S')" "$*"; }
+free_gb() { df -BG --output=avail "$ROOT" | tail -1 | tr -dc 0-9; }
+need_zstd() { command -v zstd >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q zstd; }; }
+size() {
+  mkdir -p "$LOGS"
+  printf '%s | %s | 使用 %s | 空き %sGB\n' "$(date -u '+%F %T')" "$1" \
+    "$(du -sh "$ROOT" 2>/dev/null | cut -f1)" "$(free_gb)" | tee -a "$LOGS/sizes.log"
+}
+
+cmd_clean() {
+  [[ "${GITHUB_ACTIONS:-}" == true ]] || { echo "GitHub Actionsの外では消しません"; exit 1; }
+  df -h
+  sudo rm -rf /usr/share/dotnet /usr/share/swift /usr/share/miniconda /usr/local/lib/android \
+    /usr/local/.ghcup /opt/ghc /opt/az /opt/google /opt/microsoft /opt/hostedtoolcache \
+    /usr/local/share/powershell /usr/local/share/chromium /usr/local/share/boost /usr/local/julia* \
+    /home/linuxbrew /usr/lib/jvm
+  sudo docker system prune --all --force --volumes >/dev/null 2>&1 || true
+  # 空きが多い方のディスクを使い、見かけの場所は常に $ROOT にする
+  local base=/
+  if mountpoint -q /mnt; then
+    local a b
+    a=$(df -BG --output=avail / | tail -1 | tr -dc 0-9); b=$(df -BG --output=avail /mnt | tail -1 | tr -dc 0-9)
+    (( b > a )) && base=/mnt
+  fi
+  sudo mkdir -p "$ROOT" "$base/cr-data"
+  sudo mount --bind "$base/cr-data" "$ROOT"
+  sudo chown "$(id -u):$(id -g)" "$ROOT"
+  df -h
+  size "片付け後（置き場 $base）"
+}
+
+cmd_restore() {
+  local from="$1"
+  mkdir -p "$ROOT/state"
+  if ! compgen -G "$from/out.tar.zst.*" >/dev/null; then echo "途中経過はありません。最初から始めます"; return; fi
+  need_zstd
+  ( cd "$from" && sha256sum -c SHA256SUMS )
+  [[ "$(cat "$from/TAG")" == "$TAG" ]] || { echo "途中経過の版が違います"; exit 1; }
+  rm -rf "$ROOT/state/out"; mkdir -p "$ROOT/state/out"
+  cat "$from"/out.tar.zst.* | zstd -dc -T0 | tar -xpf - -C "$ROOT/state/out"
+  cp "$from/depot_tools.rev" "$ROOT/state/"
+  size "途中経過を戻した後"
+}
+
+cmd_fetch() {
+  mkdir -p "$ROOT/state" "$LOGS"; cd "$ROOT"
+  if [[ ! -d depot_tools/.git ]]; then git clone -q "$GIT/chromium/tools/depot_tools.git" depot_tools; fi
+  # 2回目以降も初回と同じ版の道具を使う
+  [[ -f state/depot_tools.rev ]] && git -C depot_tools checkout -q "$(cat state/depot_tools.rev)"
+  git -C depot_tools rev-parse HEAD > state/depot_tools.rev
+  depot_tools/ensure_bootstrap
+
+  cat > .gclient <<G
+solutions = [{
+  "name": "src",
+  "url": "$GIT/chromium/src.git",
+  "managed": False,
+  "custom_deps": {},
+  "custom_vars": {"checkout_configuration": "small"},
+}]
+target_os = ["android"]
+G
+  if [[ ! -d src/.git ]]; then git clone -q --depth 1 --branch "$TAG" "$GIT/chromium/src.git" src; fi
+  size "本体の取得後"
+  gclient sync --nohooks --no-history -j8
+  size "依存部品の取得後"
+  ( cd src && build/install-build-deps.sh --no-prompt --no-chromeos-fonts --no-arm )
+  ( cd src && gclient runhooks )
+  size "追加部品の取得後"
+
+  mkdir -p "$SRC/out"
+  if [[ -d state/out && ! -d "$OUT" ]]; then mv state/out "$OUT"; fi
+  mkdir -p "$OUT"
+  if [[ ! -f "$OUT/args.gn" ]]; then
+    cat > "$OUT/args.gn" <<'G'
+target_os = "android"
+target_cpu = "arm64"
+is_debug = false
+dcheck_always_on = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+android_static_analysis = "off"
+G
+  fi
+
+  say "ソースの日時をそろえる"
+  find "$SRC" -path "$SRC/out" -prune -o -name .git -prune -o -print0 |
+    xargs -0 -r -n 2000 -P 4 touch -h -d "$FIXED_TIME"
+
+  if [[ ! -f "$OUT/build.ninja" ]]; then
+    touch -d "$FIXED_TIME" "$OUT/args.gn"
+    ( cd "$SRC" && gn gen "out/$OUT_NAME" )
+  fi
+  size "ビルド開始前"
+}
+
+cmd_compile() {
+  local limit="$1" rc=0 started pid
+  cd "$SRC"; mkdir -p "$LOGS"; started=$(date +%s)
+  say "ビルド開始（最長 ${limit}秒）"
+  # INTで止めると、ビルドの道具が記録を書き終えてから終わる
+  timeout --signal=INT --kill-after=600 "$limit" \
+    env --default-signal=INT autoninja -C "out/$OUT_NAME" "$TARGET" > >(tee -a "$LOGS/build.log" | stdbuf -oL tr '\r' '\n' | awk 'NR%200==0{print;fflush()}') 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 20
+    if (( $(free_gb) < MIN_FREE_GB )); then
+      echo "空きが${MIN_FREE_GB}GBを切ったため止めます"
+      kill -INT "$pid" 2>/dev/null || true
+      wait "$pid" || true
+      size "容量不足で停止"; exit 28
+    fi
+  done
+  wait "$pid" || rc=$?
+  size "ビルド$(( ($(date +%s) - started) / 60 ))分後（終了コード $rc）"
+  if (( rc == 0 )); then
+    ls -lh "out/$OUT_NAME/apks/ChromePublic.apk"; return 0
+  fi
+  if (( rc == 124 )); then return 75; fi
+  if (( rc == 137 )); then echo "止める合図に応じなかったため強制終了しました"; return 75; fi
+  tail -c 6000 "$LOGS/build.log"
+  return 1
+}
+
+cmd_pack() {
+  local to="$1"
+  [[ -d "$OUT" ]] || { echo "固める物がありません"; exit 1; }
+  if [[ "${CR_DROP_SOURCE:-}" == yes && "${GITHUB_ACTIONS:-}" == true ]]; then
+    # 固める場所を空けるため、使い捨て機ではソースを先に消す
+    mv "$OUT" "$ROOT/state/out"; rm -rf "${SRC:?}"
+    size "ソースを消した後"
+    pack_from "$ROOT/state/out" "$to"
+  else
+    pack_from "$OUT" "$to"
+  fi
+  size "固めた後"
+}
+
+pack_from() {
+  local from="$1" to="$2"
+  need_zstd
+  mkdir -p "$to"; rm -f "$to"/out.tar.zst.* "$to/SHA256SUMS"
+  # posix形式は日時を1秒未満まで残す。続きから進めるために必要
+  tar --format=posix -C "$from" -cpf - . | zstd -q -3 -T0 | split -b 1900M -d -a 3 - "$to/out.tar.zst."
+  cp "$ROOT/state/depot_tools.rev" "$to/"; echo "$TAG" > "$to/TAG"
+  ( cd "$to" && sha256sum out.tar.zst.* > SHA256SUMS )
+  du -sh "$to"
+}
+
+c="${1:-}"; shift || true
+case "$c" in clean|restore|fetch|compile|pack) "cmd_$c" "$@";; *) sed -n '2,14p' "$0"; exit 2;; esac
