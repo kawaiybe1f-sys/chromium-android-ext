@@ -1,0 +1,59 @@
+# NetBirdでランナー6台をつなぎ、15組のうち何組が直接つながるかと、NATの動きを調べる。
+# 手で動かしたときだけ動く。コンパイルはしない。
+#
+# 使う秘密は参加用の鍵 NETBIRD_SETUP_KEY だけ。参加する手順にだけ渡す。
+name: nattest
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nettest
+  cancel-in-progress: false
+
+env:
+  NB_VERSION: "0.86.0"
+  NB_SHA256: "16cfa7c0c96c376abb4cc797ce9975ee0699320709b5e2244ab08203fcf93332"
+
+jobs:
+  peer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { who: [a, b, c, d, e, f] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: クラウドと地域、NATの動きを調べる
+        run: python3 -I scripts/nattest.py nat ${{ matrix.who }}
+      - name: NetBirdの公式の配布物を取得し、検査してから入れる
+        run: |
+          set -eu
+          mkdir /tmp/nb
+          f=netbird_${NB_VERSION}_linux_amd64.tar.gz
+          curl -fsSL -o /tmp/nb/$f "https://github.com/netbirdio/netbird/releases/download/v${NB_VERSION}/$f"
+          echo "${NB_SHA256}  /tmp/nb/$f" | sha256sum -c --quiet
+          tar -xzf /tmp/nb/$f -C /tmp/nb netbird
+          sudo install -m 755 /tmp/nb/netbird /usr/local/bin/netbird
+          sudo apt-get -qq update >/dev/null; sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y iperf3 >/dev/null
+          sudo netbird service install >/dev/null 2>&1; sudo netbird service start >/dev/null 2>&1; sleep 3
+      - name: ランナー同士の通信を、テストに使うポートとpingだけに絞る
+        run: |
+          set -eu
+          r="sudo iptables -t mangle -A PREROUTING -i wt0"
+          $r -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+          $r -p icmp -j ACCEPT
+          $r -p tcp -m multiport --dports 5201 -j ACCEPT
+          $r -j DROP
+          sudo ip6tables -t mangle -A PREROUTING -i wt0 -j DROP
+      - name: 参加する
+        env: { NB_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
+        run: python3 -I scripts/nettest.py join ${{ matrix.who }}
+      - name: 測る
+        run: python3 -I scripts/nattest.py mesh ${{ matrix.who }}
+      - name: NetBirdから自分を消す
+        if: always()
+        run: python3 -I scripts/nettest.py leave
