@@ -1,13 +1,13 @@
 # NetBirdでランナー3台をつなぎ、つながり方と速さを測る。手で動かしたときだけ動く。コンパイルはしない。
 #
-# NETBIRD_API_KEY は、必要な手順の環境変数にだけ渡す。ジョブの間では何も受け渡さない。
-# 各ジョブが自分用の「1回だけ使える鍵」を作り、参加したらすぐに消す。
+# 使うのは、短い期限の参加用の鍵 NETBIRD_SETUP_KEY だけ。各ジョブが直接受け取り、参加する手順にだけ渡す。
+# ジョブの間では何も受け渡さない。
 name: nettest
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "check は設定を読むだけ、run は実際につないで測る"
+        description: "check は鍵の有無を見るだけ、run は実際につないで測る"
         type: choice
         options: [check, run]
         default: check
@@ -30,16 +30,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - name: 公式の配布物の検査値を見る
-        run: |
-          curl -fsSL "https://github.com/netbirdio/netbird/releases/download/v${NB_VERSION}/netbird_${NB_VERSION}_checksums.txt" | grep 'linux_amd64.tar.gz'
-      - name: アカウントを読んで、つないで安全かを確かめる
-        env: { NETBIRD_API_KEY: "${{ secrets.NETBIRD_API_KEY }}" }
+      - name: 参加用の鍵が登録されているかを見る
+        env: { NB_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
         run: python3 -I scripts/nettest.py check
-      - name: 専用のグループと通信規則を作る
-        if: inputs.mode == 'run'
-        env: { NETBIRD_API_KEY: "${{ secrets.NETBIRD_API_KEY }}" }
-        run: python3 -I scripts/nettest.py setup
 
   peer:
     needs: prepare
@@ -64,22 +57,10 @@ jobs:
           sudo apt-get -qq update >/dev/null; sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y iperf3 >/dev/null
           sudo netbird service install >/dev/null 2>&1; sudo netbird service start >/dev/null 2>&1; sleep 3
       - name: 参加する
-        env: { NETBIRD_API_KEY: "${{ secrets.NETBIRD_API_KEY }}" }
+        env: { NB_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
         run: python3 -I scripts/nettest.py join ${{ matrix.who }}
       - name: 測る
         run: python3 -I scripts/nettest.py measure ${{ matrix.who }}
-      - name: 切断する
+      - name: NetBirdから自分を消す
         if: always()
-        run: sudo netbird down >/dev/null 2>&1 || true
-
-  cleanup:
-    needs: [prepare, peer]
-    if: always() && inputs.mode == 'run'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - name: このテストで作った物だけを消す
-        env: { NETBIRD_API_KEY: "${{ secrets.NETBIRD_API_KEY }}" }
-        run: python3 -I scripts/nettest.py cleanup
+        run: python3 -I scripts/nettest.py leave

@@ -1,87 +1,24 @@
 """NetBirdでランナー同士をつなぎ、つながり方と速さを測る。コンパイルはしない。
 
-  nettest.py check     アカウントを読むだけ。つないで安全かを判断する
-  nettest.py setup     このテスト専用のグループと通信規則を作る
-  nettest.py join X    1回だけ使える鍵を作ってX（a, b, c）として参加し、鍵を消す
-  nettest.py measure X 測る（APIの鍵は使わない）
-  nettest.py cleanup   このテストで作った物だけを消す
+  nettest.py check     参加用の鍵が登録されているかだけを見る（つながない）
+  nettest.py join X    X（a, b, c）として参加する。テスト以外の機器が見えたら、すぐに抜けて中止する
+  nettest.py measure X 測る
+  nettest.py leave     NetBirdから自分を登録ごと消す
 
-ログは公開されるので、既存の機器の名前、番号、件数、アドレスは出さない。
+使うのは、短い期限の参加用の鍵 NETBIRD_SETUP_KEY だけ。アカウントを操作できるAPIの鍵は使わない。
+ログは公開されるので、機器の名前、番号、件数、アドレスは出さない。
 """
-import http.client, http.server, json, os, re, subprocess, sys, threading, time, urllib.error, urllib.request
+import http.client, http.server, json, os, re, subprocess, sys, threading, time
 
-API = "https://api.netbird.io/api"
-RUN = os.environ["GITHUB_RUN_ID"]
-TAG = f"cr-nettest-{RUN}"
-DEV = "wt0"
+TAG = f"cr-nettest-{os.environ['GITHUB_RUN_ID']}"
 
 def say(*a):
     print(*a, flush=True)
 
-def api(method, path, body=None):
-    req = urllib.request.Request(API + path, method=method, data=None if body is None else json.dumps(body).encode())
-    req.add_header("Authorization", "Token " + os.environ["NETBIRD_API_KEY"].strip())
-    req.add_header("Content-Type", "application/json")
-    req.add_header("Accept", "application/json")
-    req.add_header("User-Agent", "nettest")
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            d = r.read()
-            return json.loads(d) if d.strip() else None
-    except urllib.error.HTTPError as e:
-        # 応答の本文は、英単語だけの短い文のときに限ってログに出す（番号やアドレスを出さないため）
-        try:
-            m = json.loads(e.read())["message"]
-        except Exception:
-            m = ""
-        m = m if re.fullmatch(r"[A-Za-z ,.'-]{1,90}", m) else "本文は非表示"
-        sys.exit(f"NetBird API: {method} {path.split('/')[1]} が HTTP {e.code} を返した（{m}）")
-
 def check():
-    if not os.environ.get("NETBIRD_API_KEY", "").strip():
-        sys.exit("シークレットが空。このリポジトリのActions用の場所に登録されていない")
-    say("シークレット: 空ではない")
-    # サービスユーザーの鍵では /users/current が使えないので、一覧から自分の役割だけを見る
-    me = [u for svc in ("false", "true") for u in api("GET", f"/users?service_user={svc}") if u.get("is_current")]
-    role = me[0]["role"] if me else ""
-    known = {"owner", "admin", "network_admin", "auditor", "user", "billing_admin"}
-    say("鍵の持ち主:", "サービスユーザー" if me and me[0].get("is_service_user") else "本人" if me else "不明",
-        "、役割:", role if role in known else "不明")
-    if role not in ("owner", "admin"):   # network_adminは参加用の鍵を作れない
-        sys.exit("中止: 登録された鍵の役割では、テストに必要な物を作れない")
-    peers = [p for p in api("GET", "/peers") if not p["name"].startswith("cr-nettest-")]
-    allg = {g["id"]: g for g in api("GET", "/groups") if g["name"] == "All"}
-    # 一覧と「All」の台数が食い違うなら、見えていない機器がある
-    if sum(g["peers_count"] for g in allg.values()) > len(api("GET", "/peers")):
-        sys.exit("中止: この鍵では見えない機器がある")
-    open_all = False
-    for p in api("GET", "/policies"):
-        for r in p.get("rules") or []:
-            if p["enabled"] and r["enabled"] and r["action"] == "accept":
-                if set(allg) & {g["id"] for g in (r.get("sources") or []) + (r.get("destinations") or [])}:
-                    open_all = True
-    routed = bool(api("GET", "/routes")) or bool(api("GET", "/networks"))
-    acc = api("GET", "/accounts")[0]["settings"]
-    approval = bool((acc.get("extra") or {}).get("peer_approval_enabled"))
-    say("既存の機器:", "あり" if peers else "なし")
-    say("全員に通信を許す規則:", "あり" if open_all else "なし")
-    say("経路やネットワークの設定:", "あり" if routed else "なし")
-    say("新しい機器の承認が必要:", "はい" if approval else "いいえ")
-    if approval:
-        sys.exit("中止: 新しい機器の承認が必要な設定になっている")
-    if peers and (open_all or routed):
-        sys.exit("中止: ランナーが既存の機器に届く可能性がある")
-    say("判定: つないでも、届くのはこのテストのランナーだけ")
-
-def find(path, name):
-    return next((x for x in api("GET", path) if x["name"] == name), None)
-
-def setup():
-    g = api("POST", "/groups", {"name": TAG, "peers": []})["id"]
-    api("POST", "/policies", {"name": TAG, "description": "temporary connection test", "enabled": True, "rules": [
-        {"name": TAG, "enabled": True, "action": "accept", "bidirectional": True, "protocol": "all",
-         "sources": [g], "destinations": [g]}]})
-    say("専用のグループと通信規則を1つずつ作った")
+    if not os.environ.get("NB_SETUP_KEY", "").strip():
+        sys.exit("参加用の鍵 NETBIRD_SETUP_KEY が空。このリポジトリのActions用の場所に登録されていない")
+    say("参加用の鍵: 空ではない")
 
 def status():
     p = subprocess.run(["sudo", "netbird", "status", "--json"], capture_output=True, text=True)
@@ -98,25 +35,34 @@ def peers_now():
             out[m[1]] = d
     return out
 
+def outsiders():
+    """このテストの物ではない機器が見えるか。名前や数は返さない"""
+    det = (status().get("peers") or {}).get("details") or []
+    return any(not d["fqdn"].startswith("cr-nettest-") for d in det)
+
+def leave():
+    if not status().get("netbirdIp"):
+        return say("NetBirdには参加していない")
+    p = subprocess.run(["sudo", "netbird", "deregister"], capture_output=True, timeout=60)
+    subprocess.run(["sudo", "netbird", "service", "stop"], capture_output=True, timeout=60)
+    say("NetBirdからの登録の削除:", "できた" if p.returncode == 0 else "できなかった（切断後10分ほどで自動で消える設定の鍵なら消える）")
+
 def join(who):
-    g = find("/groups", TAG)["id"]
-    k = api("POST", "/setup-keys", {"name": f"{TAG}-{who}", "type": "one-off", "expires_in": 86400, "auto_groups": [g],
-                                    "usage_limit": 1, "ephemeral": True, "allow_extra_dns_labels": False})
-    say(f"::add-mask::{k['key']}")
-    env = {x: v for x, v in os.environ.items() if x != "NETBIRD_API_KEY"}
-    env["NB_SETUP_KEY"] = k["key"]
+    check()
     t = time.time()
-    try:
-        p = subprocess.run(["sudo", "--preserve-env=NB_SETUP_KEY", "netbird", "up", "--hostname", f"{TAG}-{who}",
-                            "--disable-dns", "--disable-client-routes", "--disable-server-routes", "--block-lan-access"],
-                           env=env, capture_output=True, text=True, timeout=180)
-    finally:
-        api("DELETE", f"/setup-keys/{k['id']}")
-        say("使った鍵を消した")
+    p = subprocess.run(["sudo", "--preserve-env=NB_SETUP_KEY", "netbird", "up", "--hostname", f"{TAG}-{who}",
+                        "--disable-dns", "--disable-client-routes", "--disable-server-routes", "--block-lan-access"],
+                       capture_output=True, text=True, timeout=180)
     if p.returncode:
-        txt = (p.stdout + p.stderr).replace(k["key"], "***")
-        sys.exit("参加に失敗: " + (re.findall(r"code = \w+", txt) or ["理由は不明"])[0])
+        # 出力には番号やアドレスが混ざりうるので、エラーの種類だけを出す
+        sys.exit("参加に失敗: " + (re.findall(r"code = \w+", p.stdout + p.stderr) or ["理由は不明"])[0])
     say(f"参加にかかった時間: {time.time() - t:.1f}秒")
+    for _ in range(10):
+        if outsiders():
+            leave()
+            sys.exit("中止: テスト以外の機器が見えたので、すぐに抜けた")
+        time.sleep(1)
+    say("テスト以外の機器: 見えない")
 
 # --- 測定 ---
 class Barrier:
@@ -240,16 +186,4 @@ def measure(who):
     say("終わったときのつながり方:", d.get("connectionType"))
     sync("end")
 
-def cleanup():
-    mine = lambda x: x["name"] == TAG or x["name"].startswith(TAG + "-")
-    n = {}
-    for path in ("/peers", "/setup-keys", "/policies", "/groups"):
-        for x in [x for x in api("GET", path) if mine(x)]:
-            api("DELETE", f"{path}/{x['id']}")
-            n[path] = n.get(path, 0) + 1
-    left = sum(1 for path in ("/peers", "/setup-keys", "/policies", "/groups") for x in api("GET", path) if mine(x))
-    say(f"消した数: 機器 {n.get('/peers', 0)}、鍵 {n.get('/setup-keys', 0)}、通信規則 {n.get('/policies', 0)}、グループ {n.get('/groups', 0)}")
-    say(f"残っている数: {left}")
-    if left: sys.exit(1)
-
-{"check": check, "setup": setup, "cleanup": cleanup, "join": lambda: join(sys.argv[2]), "measure": lambda: measure(sys.argv[2])}[sys.argv[1]]()
+{"check": check, "leave": leave, "join": lambda: join(sys.argv[2]), "measure": lambda: measure(sys.argv[2])}[sys.argv[1]]()
