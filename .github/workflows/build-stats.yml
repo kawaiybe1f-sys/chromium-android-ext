@@ -1,0 +1,38 @@
+# 途中経過（state-N）を読み、工程ごとの時間と残りを数える。コンパイルも、元の実行への変更もしない。
+name: build stats
+on:
+  workflow_dispatch:
+    inputs:
+      run_id: { description: 途中経過を作った実行の番号, required: true }
+      artifact: { description: 途中経過の名前, default: state-1, required: true }
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: build-stats
+  cancel-in-progress: false
+
+jobs:
+  stats:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env: { CR_ROOT: /cr, RUN_ID: "${{ inputs.run_id }}", ART: "${{ inputs.artifact }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: scripts/stage.sh clean
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact }}
+          path: /cr/in
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - run: scripts/stage.sh restore /cr/in && rm -rf /cr/in
+      - run: |
+          cd /cr/state/out; ls -la | head -60; du -sh .
+          n=$(find . -name '*.o' | wc -l); echo "オブジェクト $n 個"
+          find . -name '*.o' -print0 | tar --null -T - -cf - | zstd -q -3 -T0 | wc -c
+          find . -name '*.o' -print0 | tar --null -T - -cf - | wc -c
+      - run: python3 -I scripts/build_stats.py /cr/state/out chrome_public_apk --dump
