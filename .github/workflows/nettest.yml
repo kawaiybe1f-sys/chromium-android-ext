@@ -1,0 +1,85 @@
+# NetBirdでランナー3台をつなぎ、つながり方と速さを測る。手で動かしたときだけ動く。コンパイルはしない。
+#
+# NETBIRD_API_KEY は、必要な手順の環境変数にだけ渡す。ジョブの間では何も受け渡さない。
+# 各ジョブが自分用の「1回だけ使える鍵」を作り、参加したらすぐに消す。
+name: nettest
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check は設定を読むだけ、run は実際につないで測る"
+        type: choice
+        options: [check, run]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nettest
+  cancel-in-progress: false
+
+env:
+  NB_VERSION: "0.86.0"
+  NB_SHA256: ""
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: 公式の配布物の検査値を見る
+        run: |
+          curl -fsSL "https://github.com/netbirdio/netbird/releases/download/v${NB_VERSION}/netbird_${NB_VERSION}_checksums.txt" | grep 'linux_amd64.tar.gz'
+      - name: アカウントを読んで、つないで安全かを確かめる
+        env: { NETBIRD_API_KEY: "${{ secrets.NETBIRD_API_KEY }}" }
+        run: python3 -I scripts/nettest.py check
+      - name: 専用のグループと通信規則を作る
+        if: inputs.mode == 'run'
+        env: { NETBIRD_API_KEY: "${{ secrets.NETBIRD_API_KEY }}" }
+        run: python3 -I scripts/nettest.py setup
+
+  peer:
+    needs: prepare
+    if: inputs.mode == 'run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { who: [a, b, c] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: NetBirdの公式の配布物を取得し、検査してから入れる
+        run: |
+          set -eu
+          mkdir /tmp/nb
+          f=netbird_${NB_VERSION}_linux_amd64.tar.gz
+          curl -fsSL -o /tmp/nb/$f "https://github.com/netbirdio/netbird/releases/download/v${NB_VERSION}/$f"
+          echo "${NB_SHA256}  /tmp/nb/$f" | sha256sum -c --quiet
+          tar -xzf /tmp/nb/$f -C /tmp/nb netbird
+          sudo install -m 755 /tmp/nb/netbird /usr/local/bin/netbird
+          sudo apt-get -qq update >/dev/null; sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y iperf3 >/dev/null
+          sudo netbird service install >/dev/null 2>&1; sudo netbird service start >/dev/null 2>&1; sleep 3
+      - name: 参加する
+        env: { NETBIRD_API_KEY: "${{ secrets.NETBIRD_API_KEY }}" }
+        run: python3 -I scripts/nettest.py join ${{ matrix.who }}
+      - name: 測る
+        run: python3 -I scripts/nettest.py measure ${{ matrix.who }}
+      - name: 切断する
+        if: always()
+        run: sudo netbird down >/dev/null 2>&1 || true
+
+  cleanup:
+    needs: [prepare, peer]
+    if: always() && inputs.mode == 'run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: このテストで作った物だけを消す
+        env: { NETBIRD_API_KEY: "${{ secrets.NETBIRD_API_KEY }}" }
+        run: python3 -I scripts/nettest.py cleanup
