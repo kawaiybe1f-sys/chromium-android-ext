@@ -1,0 +1,56 @@
+# Chromium 162.0.8222.0（Android, arm64）のAPK全体を、複数のランナーで作る。手で動かしたときだけ動く。
+# 使う秘密は参加用の鍵 NETBIRD_SETUP_KEY だけ。同時に動くのは最大12台。
+name: apk dist
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "全体を作ることを確認したら yes と入れる"
+        required: true
+        default: "no"
+      restore_key: { description: "続きから始めるときの、途中経過のキャッシュの名前", default: "" }
+      restore_run_id: { description: "変更なしのビルドの途中経過を使うときの、実行の番号", default: "" }
+      restore_artifact: { description: "そのときの途中経過の名前（例 state-1）", default: "" }
+      patches: { description: "patchesフォルダーのパッチを当てる", type: boolean, default: false }
+      extra_args: { description: "GNに足す設定（; 区切り）", default: "" }
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: apk-dist
+  cancel-in-progress: false
+
+jobs:
+  r1:
+    if: inputs.confirm == 'yes'
+    uses: ./.github/workflows/apk-dist-round.yml
+    with:
+      round: "1"
+      restore_key: ${{ inputs.restore_key }}
+      restore_run_id: ${{ inputs.restore_run_id }}
+      restore_artifact: ${{ inputs.restore_artifact }}
+      patches: ${{ inputs.patches }}
+      extra_args: ${{ inputs.extra_args }}
+    secrets: { NETBIRD_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
+  r2:
+    needs: r1
+    if: needs.r1.outputs.next != ''
+    uses: ./.github/workflows/apk-dist-round.yml
+    with:
+      round: "2"
+      restore_key: ${{ needs.r1.outputs.next }}
+      patches: ${{ inputs.patches }}
+      extra_args: ${{ inputs.extra_args }}
+    secrets: { NETBIRD_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
+  r3:
+    needs: r2
+    if: needs.r2.outputs.next != ''
+    uses: ./.github/workflows/apk-dist-round.yml
+    with:
+      round: "3"
+      restore_key: ${{ needs.r2.outputs.next }}
+      patches: ${{ inputs.patches }}
+      extra_args: ${{ inputs.extra_args }}
+    secrets: { NETBIRD_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }

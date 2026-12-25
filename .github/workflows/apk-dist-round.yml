@@ -1,0 +1,204 @@
+# APK全体を分散して作る、1回分。apk-dist.yml から呼ばれる。
+#
+# サーバー役の候補3台と作業役の候補9台を起動する。Azure以外に当たった台は、NetBirdに参加せずに終わる。
+# サーバー役は候補の1台だけ。途中経過は決まった時間ごとに保存するので、失っても最後の保存から続けられる。
+name: apk dist round
+on:
+  workflow_call:
+    inputs:
+      round: { type: string, required: true }
+      restore_key: { type: string, default: "" }        # この手順が保存した途中経過
+      restore_run_id: { type: string, default: "" }     # 変更なしのビルドが保存した途中経過
+      restore_artifact: { type: string, default: "" }
+      patches: { type: boolean, default: false }
+      extra_args: { type: string, default: "" }
+    secrets:
+      NETBIRD_SETUP_KEY: { required: true }
+    outputs:
+      next:
+        description: 続きがあれば途中経過の名前、なければ空
+        value: ${{ jobs.gate.outputs.next }}
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CR_ROOT: /cr
+  DIST_DIR: /tmp/dist
+  RID: ${{ github.run_id }}a${{ github.run_attempt }}r${{ inputs.round }}      # NetBirdでの名前。回ごとに変える
+  STATE: apk-dist-state-${{ github.run_id }}-${{ github.run_attempt }}-r${{ inputs.round }}
+
+jobs:
+  server:
+    name: サーバー役 ${{ matrix.who }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix: { who: [s0, s1, s2] }
+    env: { SERVER_SLOTS: "2", REMOTE_JOBS: "80" }
+    steps:
+      - name: 開始時刻を記録
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - id: cloud
+        run: python3 -I scripts/dist.py cloud ${{ matrix.who }}
+      - if: steps.cloud.outputs.go == 'true'
+        run: bash scripts/dist-trial.sh netbird server
+      - name: 参加する
+        if: steps.cloud.outputs.go == 'true'
+        env: { NB_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
+        run: GITHUB_RUN_ID="$RID" python3 -I scripts/nettest.py join ${{ matrix.who }}
+      - id: role
+        if: steps.cloud.outputs.go == 'true'
+        run: GITHUB_RUN_ID="$RID" python3 -I scripts/apk_dist.py control ${{ matrix.who }}
+
+      - name: 不要な物を消して空きを作る
+        if: steps.role.outputs.go == 'true'
+        run: scripts/stage.sh clean
+      - name: 途中経過を受け取る（変更なしのビルドの物）
+        if: steps.role.outputs.go == 'true' && inputs.restore_artifact != ''
+        uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.restore_artifact }}", path: /cr/pack, run-id: "${{ inputs.restore_run_id }}", github-token: "${{ github.token }}" }
+      - name: 途中経過を受け取る（この手順の物）
+        if: steps.role.outputs.go == 'true' && inputs.restore_key != ''
+        uses: actions/cache/restore@v5
+        with: { path: /cr/pack, key: "${{ inputs.restore_key }}", fail-on-cache-miss: true }
+      - name: コンパイル結果の置き場を受け取る
+        if: steps.role.outputs.go == 'true'
+        uses: actions/cache/restore@v5
+        with: { path: /cr/results, key: "apk-dist-results-162.0.8222.0-none", restore-keys: "apk-dist-results-162.0.8222.0-" }
+      - name: ソース、部品、道具、設定
+        if: steps.role.outputs.go == 'true'
+        env: { CR_PATCHES: "${{ inputs.patches && format('{0}/patches', github.workspace) || '' }}", CR_EXTRA_ARGS: "${{ inputs.extra_args }}" }
+        run: |
+          scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
+          scripts/stage.sh fetch
+          bash scripts/dist-trial.sh nativelink
+          bash scripts/apk-dist.sh configure
+      - name: サーバーを始め、作業役を待つ
+        if: steps.role.outputs.go == 'true'
+        run: bash scripts/apk-dist.sh server && bash scripts/apk-dist.sh workers
+
+      # 作るのは最大3回に分け、間で途中経過を保存する。最後は保存の時間を残して、開始から5時間10分で止める
+      - name: 作る（1/3）
+        id: c1
+        if: steps.role.outputs.go == 'true'
+        run: bash scripts/apk-dist.sh compile 6000
+      - name: 途中経過を固める（1/3）
+        if: steps.c1.outputs.state == 'more'
+        run: scripts/stage.sh pack /cr/pack
+      - name: 途中経過を保存する（1/3）
+        id: s1
+        if: steps.c1.outputs.state == 'more'
+        uses: actions/cache/save@v5
+        with: { path: /cr/pack, key: "${{ env.STATE }}-p1" }
+      - name: 作る（2/3）
+        id: c2
+        if: steps.c1.outputs.state == 'more' && steps.c1.outputs.few == ''
+        run: rm -rf /cr/pack; bash scripts/apk-dist.sh compile 6000
+      - name: 途中経過を固める（2/3）
+        if: steps.c2.outputs.state == 'more'
+        run: scripts/stage.sh pack /cr/pack
+      - name: 途中経過を保存する（2/3）
+        if: steps.c2.outputs.state == 'more'
+        uses: actions/cache/save@v5
+        with: { path: /cr/pack, key: "${{ env.STATE }}-p2" }
+      - name: 作る（3/3）
+        id: c3
+        if: steps.c2.outputs.state == 'more' && steps.c2.outputs.few == ''
+        run: |
+          rm -rf /cr/pack; left=$(( 18600 - ($(date +%s) - JOB_START) ))
+          if (( left < 900 )); then echo "state=more" >> "$GITHUB_OUTPUT"; else bash scripts/apk-dist.sh compile "$left"; fi
+
+      - name: 作業役に終わりを伝える
+        id: end
+        if: always() && steps.role.outputs.go == 'true'
+        run: |
+          st="${{ steps.c3.outputs.state || steps.c2.outputs.state || steps.c1.outputs.state }}"
+          printf done > /tmp/dist/state; echo "state=${st:-fail}" >> "$GITHUB_OUTPUT"
+          sleep 15; cat /tmp/dist/load.log 2>/dev/null || true
+      - name: APKを保存する
+        if: always() && steps.end.outputs.state == 'done'
+        uses: actions/upload-artifact@v7
+        with: { name: ChromePublic-dist-arm64, path: /cr/src/out/Stock/apks/ChromePublic.apk, retention-days: 3, if-no-files-found: error }
+      - name: コンパイル結果だけを取り出す
+        if: always() && steps.c1.outputs.state != ''
+        run: bash scripts/apk-dist.sh results /cr/results
+      - name: コンパイル結果を保存する
+        if: always() && steps.c1.outputs.state != ''
+        uses: actions/cache/save@v5
+        with: { path: /cr/results, key: "apk-dist-results-162.0.8222.0-${{ env.RID }}" }
+      - name: 最後の途中経過を固める
+        if: always() && steps.c1.outputs.state != ''
+        run: rm -rf /cr/pack; scripts/stage.sh pack /cr/pack
+      - name: 最後の途中経過を保存する
+        id: last
+        if: always() && steps.c1.outputs.state != ''
+        uses: actions/cache/save@v5
+        with: { path: /cr/pack, key: "${{ env.STATE }}-end" }
+      - name: 次の回への申し送り
+        if: always() && steps.role.outputs.go == 'true'
+        run: mkdir -p /tmp/note && echo "${{ steps.end.outputs.state }}" > /tmp/note/state
+      - if: always() && steps.role.outputs.go == 'true'
+        uses: actions/upload-artifact@v7
+        with: { name: "note-r${{ inputs.round }}", path: /tmp/note, retention-days: 1 }
+      - name: 連絡係の記録
+        if: always() && steps.role.outputs.go == 'true'
+        run: grep -v '^::' /tmp/dist/control.log || true
+      - name: NetBirdから自分を消す
+        if: always() && steps.cloud.outputs.go == 'true'
+        run: python3 -I scripts/nettest.py leave
+
+  worker:
+    name: 作業役 ${{ matrix.who }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix: { who: [w0, w1, w2, w3, w4, w5, w6, w7, w8] }
+    env: { SLOTS: "6" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - id: cloud
+        run: python3 -I scripts/dist.py cloud ${{ matrix.who }}
+      - if: steps.cloud.outputs.go == 'true'
+        run: bash scripts/dist-trial.sh netbird
+      - name: 参加する
+        if: steps.cloud.outputs.go == 'true'
+        env: { NB_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
+        run: GITHUB_RUN_ID="$RID" python3 -I scripts/nettest.py join ${{ matrix.who }}
+      - id: role
+        if: steps.cloud.outputs.go == 'true'
+        run: GITHUB_RUN_ID="$RID" python3 -I scripts/apk_dist.py find ${{ matrix.who }}
+      - if: steps.role.outputs.go == 'true'
+        run: |
+          bash scripts/dist-trial.sh nativelink
+          sudo mkdir -p /opt/nl && sudo chown "$(id -u)" /opt/nl
+          ulimit -n "$(ulimit -Hn)"; GITHUB_RUN_ID="$RID" python3 -I scripts/apk_dist.py worker ${{ matrix.who }}
+      - name: NetBirdから自分を消す
+        if: always() && steps.cloud.outputs.go == 'true'
+        run: python3 -I scripts/nettest.py leave
+
+  gate:
+    name: 続きがあるか
+    needs: server
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      next: ${{ steps.g.outputs.next }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: "note-r${{ inputs.round }}", path: /tmp/note }
+      - id: g
+        run: |
+          s=$(cat /tmp/note/state); echo "この回の終わり方: $s"
+          case "$s" in
+            done) ;;
+            more) echo "next=$STATE-end" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac

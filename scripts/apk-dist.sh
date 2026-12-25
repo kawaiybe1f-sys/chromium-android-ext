@@ -89,6 +89,7 @@ cmd_compile() {
   local rc=0 name; name="part$(date +%s)"
   say "ビルド開始（最長 $1 秒、空き $(free_gb)GB）"
   siso "$1" "$name" "$TARGET" || rc=$?
+  if [[ -n "$(get few)" ]]; then out few 1; fi      # 作業役が減りすぎたので、この回はここまで
   python3 -I "$HERE/dist.py" stats "$LOGS/$name.json" || true
   du -sh "$ROOT/nl" "$SRC/$O" || true
   case "$rc" in
@@ -102,12 +103,12 @@ cmd_results() { python3 -I "$HERE/reapi_cache.py" export "$ROOT/nl" "$1"; du -sh
 
 cmd_check() {
   local objs t0 a b n rc=0
+  set +e +o pipefail                # 確認の1つが失敗しても、残りを続けて調べる
   put ip 127.0.0.1; mapfile -t objs < "$HERE/apk-dist-sample.txt"
   lscpu | grep 'Model name'; start_server
   say "引き継ぎ: 何も作らずに、残りの工程を数える"
   ( cd "$SRC" && "$SISO" ninja -C "$O" -n -offline "$TARGET" ) > "$LOGS/dry.log" 2>&1 || true
-  tr '\r' '\n' < "$LOGS/dry.log" | grep -vE '^\[' | tail -8 | cut -c1-300; tr '\r' '\n' < "$LOGS/dry.log" | grep -E '^\[' | tail -1 | cut -c1-200
-  tr '\r' '\n' < "$LOGS/dry.log" | grep -oE '^\[[0-9]+/[0-9]+\].* (CXX|CC|ACTION|AR|SOLINK) (clang_x64[a-z0-9_]*/)?obj/(base/base|net/net|v8/v8_compiler)/' | head -5
+  tr '\r' '\n' < "$LOGS/dry.log" | grep -vE '^\[' | tail -8 | cut -c1-300
   say "引き継ぎ: 1段目で終わっている物を頼む（作り直しが0に近いはず）"
   POLL=2 siso 600 done obj/base/libbase.a obj/net/libnet.a || rc=$?; echo "終了コード $rc"
   say "240個を途中で止めて、続きから作る（リモート実行、${SERVER_SLOTS}並列）"

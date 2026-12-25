@@ -41,7 +41,7 @@ def config(kind, ip):
     json.dump(c, open(p, "w"), indent=1)
 
 def control(me):
-    ip, _ = d.peers(); end = time.time() + 60; mine = int(me[1:])
+    ip, _ = d.peers(); end = time.time() + 90; mine = int(me[1:])
     while mine and time.time() < end:                      # 番号の小さい候補がいれば譲る
         if any(k[0] == "s" and int(k[1:]) < mine for k in d.peers()[1]):
             print("ほかの台がサーバー役になるので、この台は使わない"); d.output("go", "false"); return
