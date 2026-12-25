@@ -11,21 +11,76 @@ Android as a whole where the code cannot run without extensions.
 
 Co-Authored-By: Claude <noreply@anthropic.com>
 ---
- chrome/app/theme/theme_resources.grd                  |  8 ++++----
- chrome/browser/extensions/BUILD.gn                    |  9 +++++++--
- chrome/browser/media/router/discovery/BUILD.gn        |  4 +++-
- .../browser/api/web_request/permission_helper.cc      |  4 ++--
- extensions/common/command.cc                          |  5 ++---
- extensions/renderer/bindings/api_binding_util.cc      |  5 +++--
- ui/resources/BUILD.gn                                 |  5 ++++-
- ui/resources/ui_resources.grd                         |  2 +-
- ui/webui/resources/BUILD.gn                           | 11 ++++++++++-
- .../cr_components/cr_shortcut_input/BUILD.gn          |  3 ++-
- .../resources/cr_components/managed_footnote/BUILD.gn |  4 +++-
- ui/webui/resources/cr_elements/BUILD.gn               |  5 +++++
- ui/webui/resources/css/BUILD.gn                       |  2 +-
- 13 files changed, 47 insertions(+), 20 deletions(-)
+ .../content/CustomTabActivityTabController.java  |  2 +-
+ .../browser/tabmodel/ChromeTabCreator.java       |  4 ++--
+ .../tabmodel/TabCollectionTabModelImpl.java      |  2 +-
+ chrome/app/theme/theme_resources.grd             |  8 ++++----
+ chrome/browser/chrome_browser_field_trials.cc    | 16 ++++++++++++++++
+ chrome/browser/extensions/BUILD.gn               |  9 +++++++--
+ chrome/browser/flags/BUILD.gn                    |  1 +
+ .../chrome/browser/flags/ChromeFeatureList.java  | 10 ++++++++++
+ chrome/browser/media/router/discovery/BUILD.gn   |  4 +++-
+ .../browser/api/web_request/permission_helper.cc |  4 ++--
+ extensions/common/command.cc                     |  5 ++---
+ extensions/renderer/bindings/api_binding_util.cc |  5 +++--
+ .../json_schema_compiler/cpp_bundle_generator.py |  2 +-
+ ui/resources/BUILD.gn                            |  5 ++++-
+ ui/resources/ui_resources.grd                    |  2 +-
+ ui/webui/resources/BUILD.gn                      | 11 ++++++++++-
+ .../cr_components/cr_shortcut_input/BUILD.gn     |  3 ++-
+ .../cr_components/managed_footnote/BUILD.gn      |  4 +++-
+ ui/webui/resources/cr_elements/BUILD.gn          |  5 +++++
+ ui/webui/resources/css/BUILD.gn                  |  2 +-
+ 20 files changed, 79 insertions(+), 25 deletions(-)
 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/content/CustomTabActivityTabController.java b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/content/CustomTabActivityTabController.java
+index e8108b165e..5d7d3dafa2 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/content/CustomTabActivityTabController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/content/CustomTabActivityTabController.java
+@@ -515,7 +515,7 @@ public class CustomTabActivityTabController
+                         tabId,
+                         hasRestorableTabState ? tabState : null,
+                         fallbackUrl,
+-                        /* deferContentView= */ ChromeFeatureList.sLoadAllTabsAtStartup.isEnabled(),
++                        /* deferContentView= */ ChromeFeatureList.shouldLoadAllTabsAtStartup(),
+                         clientPackageName);
+ 
+         // Clear any stale opener relationship so Back treats the restored tab as an independent
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/ChromeTabCreator.java b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/ChromeTabCreator.java
+index e96ddeef1d..a823508bc5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/ChromeTabCreator.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/ChromeTabCreator.java
+@@ -398,7 +398,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
+                 tab =
+                         TabBuilder.createForLazyLoad(getProfile(), loadUrlParams, title)
+                                 .setContentViewDeferred(
+-                                        ChromeFeatureList.sLoadAllTabsAtStartup.isEnabled()
++                                        ChromeFeatureList.shouldLoadAllTabsAtStartup()
+                                                 || disableRenderer)
+                                 .setParent(parent)
+                                 .setWindow(mNativeWindow)
+@@ -719,7 +719,7 @@ public class ChromeTabCreator implements TabCreator, NeedsTabModel, NeedsTabMode
+             tab =
+                     TabBuilder.createFromFrozenState(getProfile())
+                             .setContentViewDeferred(
+-                                    ChromeFeatureList.sLoadAllTabsAtStartup.isEnabled())
++                                    ChromeFeatureList.shouldLoadAllTabsAtStartup())
+                             .setId(id)
+                             .setLaunchType(type)
+                             .setTabResolver(resolver)
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabCollectionTabModelImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabCollectionTabModelImpl.java
+index 3c43f99fac..97f1975e3f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabCollectionTabModelImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabCollectionTabModelImpl.java
+@@ -1903,7 +1903,7 @@ public class TabCollectionTabModelImpl extends TabModelJniBridge {
+ 
+     protected void maybeAssertTabHasWebContents(Tab tab) {
+         if (mTabModelType == TabModelType.STANDARD
+-                && ChromeFeatureList.sLoadAllTabsAtStartup.isEnabled()) {
++                && ChromeFeatureList.shouldLoadAllTabsAtStartup()) {
+             assert tab.getWebContents() != null
+                     : "WebContents must be created before adding to a standard tab model if load"
+                             + " all tabs at startup is enabled.";
 diff --git a/chrome/app/theme/theme_resources.grd b/chrome/app/theme/theme_resources.grd
 index 0b8c62d5a8..a73bdf67ae 100644
 --- a/chrome/app/theme/theme_resources.grd
@@ -51,6 +106,40 @@ index 0b8c62d5a8..a73bdf67ae 100644
            <structure type="chrome_scaled_image" name="IDR_WEBSTORE_ICON" file="google_chrome/webstore_icon.png" />
            <structure type="chrome_scaled_image" name="IDR_WEBSTORE_ICON_16" file="google_chrome/webstore_icon_16.png" />
            <structure type="chrome_scaled_image" name="IDR_WEBSTORE_ICON_32" file="google_chrome/webstore_icon_32.png" />
+diff --git a/chrome/browser/chrome_browser_field_trials.cc b/chrome/browser/chrome_browser_field_trials.cc
+index 195608e47a..bb84b2b959 100644
+--- a/chrome/browser/chrome_browser_field_trials.cc
++++ b/chrome/browser/chrome_browser_field_trials.cc
+@@ -28,6 +28,7 @@
+ #include "components/site_isolation/features.h"
+ #include "components/variations/feature_overrides.h"
+ #include "components/version_info/version_info.h"
++#include "extensions/buildflags/buildflags.h"
+ #include "third_party/blink/public/common/features.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+@@ -428,6 +429,21 @@ void ChromeBrowserFieldTrials::RegisterFeatureOverrides(
+   feature_overrides.EnableFeature(chrome::android::kTabSearchForDesktop);
+ 
+ #endif  // BUILDFLAG(IS_DESKTOP_ANDROID)
++
++#if BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS) && \
++    !BUILDFLAG(IS_DESKTOP_ANDROID)
++  // The features above that extensions rely on. Without WebContents for every
++  // tab, TabsEventRouter fails a CHECK as soon as a background tab is restored.
++  feature_overrides.EnableFeature(features::kWebContentsDiscard);
++  feature_overrides.EnableFeature(chrome::android::kLoadAllTabsAtStartup);
++  // Loading or unloading an extension that watches requests resets the URL
++  // loaders of open pages.
++  feature_overrides.EnableFeature(
++      features::kObserveURLLoaderFactoryDisconnectInProcess);
++  // Lets extensions replace pages such as the new tab page.
++  feature_overrides.EnableFeature(chrome::android::kChromeNativeUrlOverriding);
++#endif
++
+   // Desktop-first features which are past incubation should either end up here,
+   // or to a finch trial that enables it for all form factors.
+ 
 diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
 index a255d122ef..483b73bb96 100644
 --- a/chrome/browser/extensions/BUILD.gn
@@ -85,6 +174,46 @@ index a255d122ef..483b73bb96 100644
    if (is_android) {
      deps += [
        "//chrome/test:test_support_jni_headers",
+diff --git a/chrome/browser/flags/BUILD.gn b/chrome/browser/flags/BUILD.gn
+index 4a71ebdd05..99838410cb 100644
+--- a/chrome/browser/flags/BUILD.gn
++++ b/chrome/browser/flags/BUILD.gn
+@@ -19,6 +19,7 @@ android_library("java") {
+     "//build:android_buildflags",
+     "//build:chromeos_buildflags",
+     "//build/android:build_java",
++    "//extensions/buildflags:buildflags_java",
+     "//third_party/android_deps:guava_android_java",
+     "//third_party/androidx:androidx_annotation_annotation_java",
+     "//third_party/jni_zero:jni_zero_java",
+diff --git a/chrome/browser/flags/android/java/src/org/chromium/chrome/browser/flags/ChromeFeatureList.java b/chrome/browser/flags/android/java/src/org/chromium/chrome/browser/flags/ChromeFeatureList.java
+index aa9ef38f7c..13179b4df4 100644
+--- a/chrome/browser/flags/android/java/src/org/chromium/chrome/browser/flags/ChromeFeatureList.java
++++ b/chrome/browser/flags/android/java/src/org/chromium/chrome/browser/flags/ChromeFeatureList.java
+@@ -20,6 +20,7 @@ import org.chromium.components.cached_flags.CachedFlag;
+ import org.chromium.components.cached_flags.DoubleCachedFeatureParam;
+ import org.chromium.components.cached_flags.IntCachedFeatureParam;
+ import org.chromium.components.cached_flags.StringCachedFeatureParam;
++import org.chromium.components.extensions.ExtensionsBuildflags;
+ 
+ import java.util.List;
+ import java.util.Map;
+@@ -1378,6 +1379,15 @@ public abstract class ChromeFeatureList {
+                     LOAD_ALL_TABS_AT_STARTUP,
+                     /* defaultValue= */ false,
+                     /* defaultValueInTests= */ true);
++
++    /**
++     * Extensions need WebContents for every tab. A cached value can be from a build without
++     * extensions, so don't rely on it for them.
++     */
++    public static boolean shouldLoadAllTabsAtStartup() {
++        return ExtensionsBuildflags.ENABLE_EXTENSIONS_CORE || sLoadAllTabsAtStartup.isEnabled();
++    }
++
+     public static final CachedFlag sLockTopControlsOnLargeTabletsV2 =
+             newCachedFlag(
+                     LOCK_TOP_CONTROLS_ON_LARGE_TABLETS_V2,
 diff --git a/chrome/browser/media/router/discovery/BUILD.gn b/chrome/browser/media/router/discovery/BUILD.gn
 index 4ac1b2a031..fee106c2e6 100644
 --- a/chrome/browser/media/router/discovery/BUILD.gn
@@ -169,6 +298,19 @@ index f6ac0ec34c..c23b5fac69 100644
    return "desktop_android";
  #else
    NOTREACHED();
+diff --git a/tools/json_schema_compiler/cpp_bundle_generator.py b/tools/json_schema_compiler/cpp_bundle_generator.py
+index 79574e015f..e076d1d93f 100644
+--- a/tools/json_schema_compiler/cpp_bundle_generator.py
++++ b/tools/json_schema_compiler/cpp_bundle_generator.py
+@@ -151,7 +151,7 @@ class CppBundleGenerator(object):
+       if platform == Platforms.CHROMEOS:
+         ifdefs.append('BUILDFLAG(IS_CHROMEOS)')
+       elif platform == Platforms.DESKTOP_ANDROID:
+-        ifdefs.append('BUILDFLAG(IS_DESKTOP_ANDROID)')
++        ifdefs.append('BUILDFLAG(IS_ANDROID)')
+       elif platform == Platforms.LINUX:
+         ifdefs.append('BUILDFLAG(IS_LINUX)')
+       elif platform == Platforms.MAC:
 diff --git a/ui/resources/BUILD.gn b/ui/resources/BUILD.gn
 index 655428da28..49fc7a8b2d 100644
 --- a/ui/resources/BUILD.gn
