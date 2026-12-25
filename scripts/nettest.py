@@ -41,13 +41,24 @@ def check():
     if not os.environ.get("NETBIRD_API_KEY", "").strip():
         sys.exit("シークレットが空。このリポジトリのActions用の場所に登録されていない")
     say("シークレット: 空ではない")
+    # サービスユーザーの鍵では /users/current が使えないので、一覧から自分の役割だけを見る
+    me = [u for svc in ("false", "true") for u in api("GET", f"/users?service_user={svc}") if u.get("is_current")]
+    role = me[0]["role"] if me else ""
+    known = {"owner", "admin", "network_admin", "auditor", "user", "billing_admin"}
+    say("鍵の持ち主:", "サービスユーザー" if me and me[0].get("is_service_user") else "本人" if me else "不明",
+        "、役割:", role if role in known else "不明")
+    if role not in ("owner", "admin"):   # network_adminは参加用の鍵を作れない
+        sys.exit("中止: 登録された鍵の役割では、テストに必要な物を作れない")
     peers = [p for p in api("GET", "/peers") if not p["name"].startswith("cr-nettest-")]
-    allg = {g["id"] for g in api("GET", "/groups") if g["name"] == "All"}
+    allg = {g["id"]: g for g in api("GET", "/groups") if g["name"] == "All"}
+    # 一覧と「All」の台数が食い違うなら、見えていない機器がある
+    if sum(g["peers_count"] for g in allg.values()) > len(api("GET", "/peers")):
+        sys.exit("中止: この鍵では見えない機器がある")
     open_all = False
     for p in api("GET", "/policies"):
         for r in p.get("rules") or []:
             if p["enabled"] and r["enabled"] and r["action"] == "accept":
-                if allg & {g["id"] for g in (r.get("sources") or []) + (r.get("destinations") or [])}:
+                if set(allg) & {g["id"] for g in (r.get("sources") or []) + (r.get("destinations") or [])}:
                     open_all = True
     routed = bool(api("GET", "/routes")) or bool(api("GET", "/networks"))
     acc = api("GET", "/accounts")[0]["settings"]
@@ -56,14 +67,6 @@ def check():
     say("全員に通信を許す規則:", "あり" if open_all else "なし")
     say("経路やネットワークの設定:", "あり" if routed else "なし")
     say("新しい機器の承認が必要:", "はい" if approval else "いいえ")
-    # サービスユーザーの鍵では /users/current が使えないので、一覧から自分の役割だけを見る
-    me = [u for svc in ("false", "true") for u in api("GET", f"/users?service_user={svc}") if u.get("is_current")]
-    role = me[0]["role"] if me else ""
-    known = {"owner", "admin", "network_admin", "auditor", "user", "billing_admin"}
-    say("鍵の持ち主:", "サービスユーザー" if me and me[0].get("is_service_user") else "本人" if me else "不明",
-        "、役割:", role if role in known else "不明")
-    if role not in ("owner", "admin", "network_admin"):
-        sys.exit("中止: 登録された鍵の役割では、テストに必要な物を作れない")
     if approval:
         sys.exit("中止: 新しい機器の承認が必要な設定になっている")
     if peers and (open_all or routed):
