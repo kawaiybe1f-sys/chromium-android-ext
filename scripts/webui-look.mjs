@@ -25,7 +25,7 @@ http.createServer((q, r) => {
   if (!f && p.startsWith('/resources/')) { const s = p.slice(11), top = s.split('/')[0], sub = s.split('/').slice(0, 2).join('/'), rest = s.split('/').slice(1).join('/'), rest2 = s.split('/').slice(2).join('/');
     f = find(s, ['', 'tsc', 'preprocessed'].map(x => path.join(R, x))) || find(rest, ['tsc', 'bundled', 'preprocessed'].map(x => path.join(R, top, x))) || find(rest2, ['tsc', 'preprocessed'].map(x => path.join(R, sub, x))); }
   if (!f && !p.startsWith('/resources/')) f = find(p.slice(1), ['bundled', 'tsc', 'minified', 'preprocessed', ''].map(x => path.join(E, x))) || (path.extname(p) ? null : find('extensions.html', ['', 'preprocessed', 'entrypoints_with_importmap'].map(x => path.join(E, x))));
-  if (!f) { missing.add(p); r.statusCode = 404; return r.end(); }
+  if (!f) { if (!missing.has(p)) console.log('  ない: ' + p); missing.add(p); r.statusCode = 404; return r.end(); }
   r.setHeader('content-type', type[path.extname(f)] || 'application/octet-stream');
   const b = fs.readFileSync(f); r.end(['.js', '.html', '.css'].includes(path.extname(f)) ? fix(b.toString()) : b);
 }).listen(8099);
@@ -48,6 +48,7 @@ const mock = () => {
 const A = 'a'.repeat(32), pages = {'一覧': '/', '詳細': '/?id=' + A, 'エラー': '/?errors=' + A, 'ショートカット': '/shortcuts', '活動の記録': '/?activity=' + A, 'サイトの権限': '/sitePermissions', 'サイトの権限(全部)': '/sitePermissions/allSites'};
 const browser = await chromium.launch({executablePath: process.env.CHROME || '/usr/bin/google-chrome'});
 let bad = 0;
+if (process.env.TREE) for (const d of [E, path.join(gen, 'third_party/lit'), R]) console.log(d + '\n  ' + fs.readdirSync(d, {recursive: true}).filter(f => /\.(js|html|css)$/.test(f) && f.split('/').length < 5).slice(0, 40).join('\n  '));
 for (const w of widths.map(Number)) for (const [name, url] of Object.entries(pages)) {
   const ctx = await browser.newContext({viewport: {width: w, height: 800}, deviceScaleFactor: 1, isMobile: true, hasTouch: true, locale: 'ja'});
   const page = await ctx.newPage(), err = []; page.on('pageerror', e => err.push(String(e).slice(0, 300))); page.on('console', m => m.type() == 'error' && err.push(m.text().slice(0, 200)));
@@ -62,7 +63,7 @@ for (const w of widths.map(Number)) for (const [name, url] of Object.entries(pag
     if (process.env.SHOT && w == Number(process.env.SHOT)) { const b = await page.screenshot({type: 'jpeg', quality: 40}); console.log(`SHOT ${i} ${b.toString('base64')}`); } };
   await show(name, name);
   if (name == 'エラー') { await page.locator('.error-item .start').first().click().catch(() => {}); await page.waitForTimeout(600); await show('エラー（開いた）', 'エラー開'); }
-  if (name == '詳細') { await page.evaluate(() => { const m = document.querySelector('extensions-manager').shadowRoot; m.querySelector('#container').scrollTop = 900; }); await page.waitForTimeout(200); await show('詳細（下）', '詳細下'); }
+  if (name == '詳細') { await page.evaluate(() => { const c = document.querySelector('extensions-manager')?.shadowRoot?.querySelector('#container'); if (c) c.scrollTop = 900; }); await page.waitForTimeout(200); await show('詳細（下）', '詳細下'); }
   if (name == 'サイトの権限') { await page.locator('extensions-site-permissions-list #addSite').first().click({timeout: 2000}).catch(() => {}); await page.waitForTimeout(500); await show('サイトの権限（追加の窓）', '権限窓'); }
   await ctx.close();
 }

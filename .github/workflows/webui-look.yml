@@ -28,6 +28,7 @@ jobs:
       - env:
           WIDTHS: ${{ inputs.widths }}
           SHOT: ${{ inputs.shot }}
+          TREE: "1"
         run: |
           mkdir -p w/gen; tar -C w -xzf "$(find kept -name '*.tgz' | head -1)"; cp scripts/webui-look.mjs w/; cd w
           npm init -y > /dev/null; npm install --no-audit --no-fund --ignore-scripts playwright-core@1.63.0 | tail -1
