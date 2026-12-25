@@ -56,6 +56,15 @@ jobs:
           sudo install -m 755 /tmp/nb/netbird /usr/local/bin/netbird
           sudo apt-get -qq update >/dev/null; sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y iperf3 >/dev/null
           sudo netbird service install >/dev/null 2>&1; sudo netbird service start >/dev/null 2>&1; sleep 3
+      - name: ランナー同士の通信を、テストに使うポートだけに絞る
+        run: |
+          set -eu
+          r="sudo iptables -t mangle -A PREROUTING -i wt0"
+          $r -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+          $r -p icmp -j ACCEPT
+          $r -p tcp -m multiport --dports 5201,5202,8099 -j ACCEPT
+          $r -j DROP
+          sudo ip6tables -t mangle -A PREROUTING -i wt0 -j DROP
       - name: 参加する
         env: { NB_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
         run: python3 -I scripts/nettest.py join ${{ matrix.who }}
