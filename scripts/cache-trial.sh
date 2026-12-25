@@ -14,6 +14,7 @@ SISO="$SRC/third_party/siso/cipd/siso"
 BR_VER=2.6.4
 BR_SHA=6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876
 PORT=9092
+export DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0 PATH="$PATH:$ROOT/depot_tools"   # gnはdepot_toolsにある
 mkdir -p "$HAND" "$LOGS"
 say() { printf '\n== %s %s\n' "$(date -u '+%H:%M:%S')" "$*"; }
 
