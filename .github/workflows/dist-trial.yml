@@ -1,0 +1,113 @@
+# Siso方式の分散コンパイルの小さな試験。対象は base と net だけ。手で動かしたときだけ動く。
+#
+# 7台を起動し、Azure以外に当たった台はNetBirdに参加せずに終わる。使うのはサーバー役1台と作業役2台。
+# 使う秘密は参加用の鍵 NETBIRD_SETUP_KEY だけで、参加する手順にだけ渡す。
+name: dist trial
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check はNativeLinkの配布物の検査値を見るだけ、run は試験をする"
+        type: choice
+        options: [check, run]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nettest
+  cancel-in-progress: false
+
+env:
+  CR_ROOT: /cr
+  DIST_DIR: /tmp/dist
+
+jobs:
+  check:
+    if: inputs.mode == 'check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: ALLOW_UNPINNED=1 bash scripts/dist-trial.sh nativelink
+      - run: |
+          curl -fsSL https://api.github.com/repos/TraceMachina/nativelink/releases/tags/v1.10.3 |
+            jq -r '.assets[] | select(.name | test("x86_64.*linux.*tar.gz$")) | "\(.name) \(.digest)"'
+
+  server:
+    if: inputs.mode == 'run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: { who: [s0, s1] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - id: cloud
+        run: python3 -I scripts/dist.py cloud ${{ matrix.who }}
+      - if: steps.cloud.outputs.go == 'true'
+        run: bash scripts/dist-trial.sh netbird server
+      - name: 参加する
+        if: steps.cloud.outputs.go == 'true'
+        env: { NB_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
+        run: python3 -I scripts/nettest.py join ${{ matrix.who }}
+      - id: role
+        if: steps.cloud.outputs.go == 'true'
+        run: python3 -I scripts/dist.py control ${{ matrix.who }}
+      - if: steps.role.outputs.go == 'true'
+        run: bash scripts/dist-trial.sh nativelink
+      - if: steps.role.outputs.go == 'true'
+        run: scripts/stage.sh clean
+      - if: steps.role.outputs.go == 'true'
+        run: scripts/stage.sh fetch
+      - if: steps.role.outputs.go == 'true'
+        run: bash scripts/cache-trial.sh prepare
+      - name: 1台で作ったときの要約を取り出す（比べるためだけ）
+        if: steps.role.outputs.go == 'true'
+        uses: actions/cache/restore@v5
+        with:
+          path: /cr/cache/base
+          key: trial-51756067595-1-base
+      - if: steps.role.outputs.go == 'true'
+        run: bash scripts/dist-trial.sh build
+      - name: 連絡係の記録
+        if: always() && steps.role.outputs.go == 'true'
+        run: sleep 20; cat /tmp/dist/control.log | grep -v '^::' || true
+      - name: NetBirdから自分を消す
+        if: always() && steps.cloud.outputs.go == 'true'
+        run: python3 -I scripts/nettest.py leave
+
+  worker:
+    if: inputs.mode == 'run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: { who: [w0, w1, w2, w3, w4] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - id: cloud
+        run: python3 -I scripts/dist.py cloud ${{ matrix.who }}
+      - if: steps.cloud.outputs.go == 'true'
+        run: bash scripts/dist-trial.sh netbird
+      - name: 参加する
+        if: steps.cloud.outputs.go == 'true'
+        env: { NB_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
+        run: python3 -I scripts/nettest.py join ${{ matrix.who }}
+      - id: role
+        if: steps.cloud.outputs.go == 'true'
+        run: python3 -I scripts/dist.py find ${{ matrix.who }}
+      - if: steps.role.outputs.go == 'true'
+        run: |
+          bash scripts/dist-trial.sh nativelink
+          sudo mkdir -p /tmp/dist/fast
+          sudo mount -t tmpfs -o size=9g,mode=1777 tmpfs /tmp/dist/fast
+      - if: steps.role.outputs.go == 'true'
+        run: ulimit -n "$(ulimit -Hn)"; python3 -I scripts/dist.py worker ${{ matrix.who }}
+      - name: NetBirdから自分を消す
+        if: always() && steps.cloud.outputs.go == 'true'
+        run: python3 -I scripts/nettest.py leave
