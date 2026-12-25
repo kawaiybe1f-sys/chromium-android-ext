@@ -11,7 +11,7 @@ export DIST_DIR="${DIST_DIR:-/tmp/dist}" DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRIC
 SISO="$SRC/third_party/siso/cipd/siso"
 TARGETS=(base:base net:net)
 NL_VERSION=1.10.3
-NL_SHA256="${NL_SHA256:-}"
+NL_SHA256=3385b09797af75c4e53d5a61c24662e909ffa8096e1942d781bd21e67095eda7
 NB_VERSION=0.86.0
 NB_SHA256=16cfa7c0c96c376abb4cc797ce9975ee0699320709b5e2244ab08203fcf93332
 say() { printf '\n== %s %s\n' "$(date -u '+%H:%M:%S')" "$*"; }
