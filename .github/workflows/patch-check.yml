@@ -1,0 +1,58 @@
+# 書いたパッチを、全体をビルドせずに確かめる。手で動かしたときだけ動く。
+name: patch check
+on:
+  workflow_dispatch:
+    inputs:
+      patches:
+        description: "patches/ を当てるか"
+        type: boolean
+        default: true
+      args:
+        description: "追加のGN引数。空白区切り、=の前後に空白なし。| で区切ると別の設定として順に試す"
+        default: "enable_desktop_android_extensions=true"
+      files:
+        description: "コンパイルするソースか //から始まる対象（空なら gn gen だけ）。最後の設定で作る"
+        default: ""
+      limit:
+        description: "コンパイルの上限（秒）"
+        default: "9000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: patch-check
+  cancel-in-progress: false
+
+env:
+  CR_ROOT: /cr
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: scripts/stage.sh clean
+      - env:
+          CR_PATCHES: ${{ inputs.patches && format('{0}/patches', github.workspace) || '' }}
+        run: scripts/stage.sh fetch
+      - name: gn gen とコンパイル
+        env:
+          ARGS: ${{ inputs.args }}
+          FILES: ${{ inputs.files }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          i=0; bad=0; last=""
+          IFS='|' read -ra sets <<<"$ARGS"
+          for s in "${sets[@]}"; do
+            i=$((i+1)); read -ra a <<<"$s"
+            if bash scripts/patch-check.sh gen "Set$i" "${a[@]}"; then last="Set$i"; else bad=1; fi
+          done
+          if [[ -n "$FILES" ]]; then
+            [[ "$last" == "Set$i" ]] || exit 1
+            read -ra f <<<"$FILES"
+            bash scripts/patch-check.sh compile "$last" "$LIMIT" "${f[@]}" || bad=1
+          fi
+          exit $bad
