@@ -21,7 +21,7 @@ http.createServer((q, r) => {
   const p = decodeURIComponent(new URL(q.url, 'http://x').pathname);
   if (p == '/strings.m.js' || p == '/resources/strings.m.js') { r.setHeader('content-type', 'text/javascript'); return r.end(`import {loadTimeData} from '/resources/js/load_time_data.js'; loadTimeData.data = ${JSON.stringify(strings())};`); }
   let f;
-  if (p.startsWith('/resources/lit/')) f = find(p.slice(15), ['tsc', 'bundled', ''].map(x => path.join(gen, 'third_party/lit', x)));
+  if (p.startsWith('/resources/lit/')) f = find(path.basename(p), ['bundled', ''].map(x => path.join(gen, 'third_party/lit/v3_0', x)));
   if (!f && p.startsWith('/resources/')) { const s = p.slice(11), top = s.split('/')[0], sub = s.split('/').slice(0, 2).join('/'), rest = s.split('/').slice(1).join('/'), rest2 = s.split('/').slice(2).join('/');
     f = find(s, ['', 'tsc', 'preprocessed'].map(x => path.join(R, x))) || find(rest, ['tsc', 'bundled', 'preprocessed'].map(x => path.join(R, top, x))) || find(rest2, ['tsc', 'preprocessed'].map(x => path.join(R, sub, x))); }
   if (!f && !p.startsWith('/resources/')) f = find(p.slice(1), ['bundled', 'tsc', 'minified', 'preprocessed', ''].map(x => path.join(E, x))) || (path.extname(p) ? null : find('extensions.html', ['', 'preprocessed', 'entrypoints_with_importmap'].map(x => path.join(E, x))));
