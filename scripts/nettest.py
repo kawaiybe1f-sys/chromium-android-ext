@@ -129,12 +129,15 @@ def blobs(ip, threads=8, each=200):
 
 def measure(who):
     other = [x for x in "abc" if x != who]
-    seen, conn, p2p = {}, {}, {}
+    seen, conn, p2p, pings = {}, {}, {}, []
     t0 = time.time()
-    while time.time() - t0 < 600:
+    while time.time() - t0 < 240:
         now, ps = time.time(), peers_now()
         for x, d in ps.items():
-            seen.setdefault(x, now)
+            if x not in seen:
+                seen[x] = now
+                # 使うときまでつながない方式（lazy connection）でも始まるように、pingを送り続ける
+                pings.append(subprocess.Popen(["ping", "-i", "1", d["netbirdIp"].split("/")[0]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
             if d["status"] == "Connected":
                 conn.setdefault(x, (now, d["connectionType"]))
                 if d["connectionType"] == "P2P":
@@ -142,8 +145,13 @@ def measure(who):
         if len(p2p) == 2 or (len(conn) == 2 and now - max(c[0] for c in conn.values()) > 60):
             break
         time.sleep(0.5)
+    [x.kill() for x in pings]
     if len(conn) < 2:
-        sys.exit(f"10分待っても全員とはつながらなかった: 見えた {sorted(seen)}、つながった {sorted(conn)}")
+        st, ps = status(), peers_now()
+        say("相手の状態:", {x: d["status"] for x, d in ps.items()}, "管理サーバー:", (st.get("management") or {}).get("connected"),
+            "仲介（signal）:", (st.get("signal") or {}).get("connected"),
+            "中継（relay）:", f"{(st.get('relays') or {}).get('available')}/{(st.get('relays') or {}).get('total')}")
+        sys.exit(f"4分待っても全員とはつながらなかった: 見えた {sorted(seen)}、つながった {sorted(conn)}")
     st = status(); ps = peers_now()
     say("WireGuardをカーネルで動かしている:", st.get("usesKernelInterface"))
     for x in other:
