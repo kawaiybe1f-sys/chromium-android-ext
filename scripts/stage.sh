@@ -76,7 +76,8 @@ cmd_fetch() {
   # 2回目以降も初回と同じ版の道具を使う
   [[ -f state/depot_tools.rev ]] && git -C depot_tools checkout -q "$(cat state/depot_tools.rev)"
   git -C depot_tools rev-parse HEAD > state/depot_tools.rev
-  depot_tools/ensure_bootstrap
+  "$ROOT/depot_tools/ensure_bootstrap"   # 相対パスで呼ぶと、付属のPythonが入らない
+  [[ -s depot_tools/python3_bin_reldir.txt ]] || { echo "depot_toolsの準備に失敗しました"; exit 1; }
 
   cat > .gclient <<G
 solutions = [{
