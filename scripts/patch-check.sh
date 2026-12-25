@@ -3,6 +3,7 @@
 #   patch-check.sh gen <名前> <GNの引数…>   gn gen だけを試す（失敗しても次へ進めるように結果を記録する）
 #   patch-check.sh compile <名前> <秒> <ファイル…>  指定したソースだけをコンパイルする（//から始めれば対象名、/で終わればフォルダ）
 set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${CR_ROOT:-/cr}"; SRC="$ROOT/src"; export DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0 PATH="$PATH:$ROOT/depot_tools"
 cd "$SRC"
 note() { echo "$*" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
@@ -11,12 +12,27 @@ gen)
   n="$2"; shift 2; mkdir -p "out/$n"
   { cat out/Stock/args.gn; printf '%s\n' "$@"; } > "out/$n/args.gn"
   s=$(date +%s)
-  if gn gen "out/$n" > "out/$n/gen.log" 2>&1; then note "gn gen $n: 成功（$(( $(date +%s) - s ))秒） $(tail -1 "out/$n/gen.log")"; exit 0; fi
-  note "gn gen $n: 失敗"; head -c 6000 "out/$n/gen.log"; exit 1 ;;
+  if gn gen "out/$n" > "out/$n/gen.log" 2>&1; then note "gn gen $n: 成功（$(( $(date +%s) - s ))秒） $(tail -1 "out/$n/gen.log")"
+    c=0; gn check "out/$n" "//extensions/*" > "out/$n/check.log" 2>&1 && gn check "out/$n" "//chrome/browser/extensions/*" >> "out/$n/check.log" 2>&1 || c=1
+    note "gn check $n: $([[ $c == 0 ]] && echo 成功 || echo 失敗)"; [[ $c == 0 ]] || head -c 8000 "out/$n/check.log"
+    exit 0
+  fi
+  note "gn gen $n: 失敗"; head -c 6000 "out/$n/gen.log"
+  # 1回で直す場所をすべて知るため、止まった assert を手元でだけ外して最後まで進める。
+  # 結果は失敗のまま。外したファイルは最後に元へ戻す。
+  k=0
+  while (( k++ < 60 )) && python3 "$HERE/skip-assert.py" "out/$n/gen.log" "$SRC" >> "out/$n/skipped.list"; do
+    if gn gen "out/$n" > "out/$n/gen.log" 2>&1; then break; fi
+  done
+  echo "-- 外さないと進めない assert"; sort -u "out/$n/skipped.list" 2>/dev/null
+  echo "-- その後の結果"; head -c 20000 "out/$n/gen.log"
+  cut -f1 "out/$n/skipped.list" 2>/dev/null | cut -d: -f1 | sort -u | while read -r f; do [[ -f "$f.orig-check" ]] && mv "$f.orig-check" "$f"; done
+  exit 1 ;;
 compile)
   n="$2" limit="$3"; shift 3; t=()
   for f in "$@"; do case "$f" in
     //*) t+=("${f#//}") ;;
+    gen/*) t+=("$f^") ;;
     */) # フォルダ名なら、この設定でビルドに含まれるソースをすべて対象にする
       [[ -f "out/$n/compile_commands.json" ]] || gn gen "out/$n" --export-compile-commands > /dev/null || exit 1
       while read -r x; do t+=("../../$x^"); done < <(python3 - "out/$n/compile_commands.json" "$f" <<'PY'

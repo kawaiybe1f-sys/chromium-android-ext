@@ -12,6 +12,7 @@ Android as a whole where the code cannot run without extensions.
 Co-Authored-By: Claude <noreply@anthropic.com>
 ---
  chrome/app/theme/theme_resources.grd                  |  8 ++++----
+ chrome/browser/extensions/BUILD.gn                    |  5 ++++-
  chrome/browser/media/router/discovery/BUILD.gn        |  4 +++-
  .../browser/api/web_request/permission_helper.cc      |  4 ++--
  extensions/common/command.cc                          |  5 ++---
@@ -23,7 +24,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../resources/cr_components/managed_footnote/BUILD.gn |  4 +++-
  ui/webui/resources/cr_elements/BUILD.gn               |  5 +++++
  ui/webui/resources/css/BUILD.gn                       |  2 +-
- 12 files changed, 40 insertions(+), 18 deletions(-)
+ 13 files changed, 44 insertions(+), 19 deletions(-)
 
 diff --git a/chrome/app/theme/theme_resources.grd b/chrome/app/theme/theme_resources.grd
 index 0b8c62d5a8..a73bdf67ae 100644
@@ -50,6 +51,29 @@ index 0b8c62d5a8..a73bdf67ae 100644
            <structure type="chrome_scaled_image" name="IDR_WEBSTORE_ICON" file="google_chrome/webstore_icon.png" />
            <structure type="chrome_scaled_image" name="IDR_WEBSTORE_ICON_16" file="google_chrome/webstore_icon_16.png" />
            <structure type="chrome_scaled_image" name="IDR_WEBSTORE_ICON_32" file="google_chrome/webstore_icon_32.png" />
+diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
+index a255d122ef..66a853ed2b 100644
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -2626,7 +2626,6 @@ source_set("browser_tests") {
+     "//chrome/browser/lifetime:termination_notification",
+     "//chrome/browser/media/webrtc:test_support",
+     "//chrome/browser/net",
+-    "//chrome/browser/new_tab_page",
+     "//chrome/browser/notifications:test_support",
+     "//chrome/browser/permissions",
+     "//chrome/browser/picture_in_picture",
+@@ -2702,6 +2701,10 @@ source_set("browser_tests") {
+     "//components/update_client:test_support",
+     "//services/device/public/cpp:test_support",
+   ]
++
++  if (enable_webui_ntp) {
++    deps += [ "//chrome/browser/new_tab_page" ]
++  }
+   if (is_android) {
+     deps += [
+       "//chrome/test:test_support_jni_headers",
 diff --git a/chrome/browser/media/router/discovery/BUILD.gn b/chrome/browser/media/router/discovery/BUILD.gn
 index 4ac1b2a031..fee106c2e6 100644
 --- a/chrome/browser/media/router/discovery/BUILD.gn
