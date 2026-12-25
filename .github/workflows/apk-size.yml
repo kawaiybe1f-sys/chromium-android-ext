@@ -1,0 +1,32 @@
+# できたAPKの大きさの内訳を調べる。作り直しはしない。
+name: apk size
+on:
+  workflow_dispatch:
+    inputs:
+      run_id: { description: APKを作った実行の番号, required: true }
+      artifact: { description: 成果物の名前, default: ChromePublic-dist-arm64, required: true }
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: apk-size
+  cancel-in-progress: false
+
+jobs:
+  size:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.artifact }}", path: apk, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
+      - run: |
+          f=$(find apk -name '*.apk'); python3 -I scripts/apk_size.py "$f" so
+          for s in so/*.so; do echo "== $s"; readelf -SW "$s" | awk '{sub(/^ *\[ *[0-9]+\] */,"")} $1 ~ /^\./ {printf "%s %.2fMB\n",$1,strtonum("0x"$5)/1e6}' | sort -k2 -n -r -t' ' | sort -t' ' -k2 -gr | head -14; done
+          l=so/libchrome.so; echo "シンボル表: $(readelf -SW $l | grep -cE '\.symtab|\.debug')"
+          echo "DCHECKの文: $(strings -n 8 $l | grep -c 'DCHECK failed')  ソースのパス: $(strings -n 8 $l | grep -cE '^(\.\./)*[a-z_0-9/]+\.(cc|h)$')"
+          strings -n 8 $l | grep -E 'Check failed|DCHECK' | head -5
+          readelf -p .comment $l | head -6
