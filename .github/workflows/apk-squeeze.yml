@@ -1,0 +1,63 @@
+# できたAPKを作り直さずに詰め直し、大きさ、インストール後の容量、起動を比べる。コンパイルはしない。
+name: apk squeeze
+on:
+  workflow_dispatch:
+    inputs:
+      run_id: { description: APKを作った実行の番号, required: true }
+      artifact: { description: 成果物の名前, default: ChromePublic-dist-arm64, required: true }
+      emulator: { description: 仮想のスマホで起動も比べる, type: boolean, default: true }
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: apk-squeeze
+  cancel-in-progress: false
+
+jobs:
+  squeeze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.artifact }}", path: apk, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
+      - name: 区画ごとの大きさ
+        run: python3 -I scripts/apk_squeeze.py measure "$(find apk -name '*.apk')" so
+      - name: 詰め直して署名する
+        run: |
+          b=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1); f=$(find apk -name '*.apk'); mkdir out
+          # Chromiumのデバッグ用の鍵（ソースに公開されている物）
+          curl -sSf "https://chromium.googlesource.com/chromium/src/+/refs/tags/162.0.8222.0/build/android/chromium-debug.keystore?format=TEXT" | base64 -d > debug.keystore
+          cp "$f" out/base.apk
+          for w in lib lib+dex; do
+            python3 -I scripts/apk_squeeze.py repack "$f" tmp.apk $w
+            "$b/zipalign" -f -P 16 4 tmp.apk "out/$w.apk"
+            "$b/apksigner" sign --ks debug.keystore --ks-pass pass:chromium --ks-key-alias chromiumdebugkey --v1-signing-enabled false "out/$w.apk"; rm -f out/*.idsig
+            "$b/zipalign" -c -P 16 4 "out/$w.apk" && echo "$w 位置合わせOK"
+          done
+          for a in out/*.apk; do echo "$a $(stat -c %s "$a")"; "$b/apksigner" verify --print-certs "$a" | grep -m1 'SHA-256'; done
+      - name: 仮想のスマホで比べる
+        if: inputs.emulator
+        timeout-minutes: 35
+        run: |
+          sudo chmod 666 /dev/kvm; ls "$ANDROID_HOME/licenses"
+          export PATH="$PATH:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin"
+          img="system-images;android-34;google_apis;x86_64"
+          sdkmanager --install emulator platform-tools "$img" < /dev/null | tail -2      # 使用許諾は、ランナーに最初から入っている物だけを使う
+          echo no | avdmanager create avd -n t -k "$img" --force > /dev/null
+          c="$(find ~/.android ~/.config/.android -name config.ini 2>/dev/null | head -1)"; printf 'disk.dataPartition.size=6G\nhw.ramSize=4096\nhw.cpu.ncore=4\n' >> "$c"
+          emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > emu.log 2>&1 &
+          timeout 400 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done'
+          adb shell getprop ro.product.cpu.abilist; p=org.chromium.chrome
+          for w in base lib lib+dex; do
+            echo "== $w"; adb uninstall $p > /dev/null 2>&1 || true
+            t=$(date +%s%N); adb install --abi arm64-v8a "out/$w.apk" 2>&1 | tail -2 || true; echo "インストール $(( ($(date +%s%N) - t) / 1000000 ))ms"
+            d=$(adb shell pm path $p | sed 's/^package://; s,/base.apk.*,,' | tr -d '\r'); [ -n "$d" ] || continue
+            adb root > /dev/null; adb wait-for-device; adb shell "du -sk $d; du -k $d/* | sort -rn | head"
+            adb shell "echo '_ --disable-fre --no-first-run' > /data/local/tmp/chrome-command-line"
+            for i in 1 2 3 4 5; do adb shell am force-stop $p; sleep 3; adb logcat -c; adb shell am start -W -n $p/com.google.android.apps.chrome.Main -a android.intent.action.VIEW -d about:blank | grep -E 'Status|TotalTime|LaunchState' | tr '\n' ' '; sleep 15; echo "プロセス $(adb shell ps -A -o NAME | grep -c "$p")"; done
+            adb logcat -d | grep -iE "FATAL|UnsatisfiedLink|crash_dump|$p.*died|Failed at System.loadLibrary|native crash" | head -12 | cut -c1-250 || true
+          done
