@@ -12,12 +12,12 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../chrome/browser/ChromeTabbedActivity.java  |  3 +-
  .../AppMenuPropertiesDelegateImpl.java        | 18 ++++--
  .../TabbedAppMenuPropertiesDelegate.java      | 11 ++--
- .../browser/toolbar/ToolbarManager.java       |  9 ++-
+ .../browser/toolbar/ToolbarManager.java       | 17 +++++-
  chrome/browser/ui/android/toolbar/BUILD.gn    |  1 +
  .../toolbar/java/res/layout/toolbar_phone.xml |  7 +++
  .../toolbar/top/PhoneExtensionsButtons.java   | 55 +++++++++++++++++++
  .../browser/toolbar/top/ToolbarPhone.java     | 25 +++++++++
- 8 files changed, 117 insertions(+), 12 deletions(-)
+ 8 files changed, 124 insertions(+), 13 deletions(-)
  create mode 100644 chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/PhoneExtensionsButtons.java
 
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
@@ -108,10 +108,26 @@ index 694648ae3b..1cf42b837c 100644
  
          // Divider
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
-index da3f60ec44..d2e2a0d558 100644
+index da3f60ec44..b02b951991 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
-@@ -2805,7 +2805,14 @@ public class ToolbarManager
+@@ -2775,8 +2775,14 @@ public class ToolbarManager
+             ChromeAndroidTask task = mChromeAndroidTaskSupplier.get();
+             // ChromeAndroidTask is available only on Desktop Android.
+             if (task != null) {
+-                Profile tabModelProfile =
++                Profile currentProfile =
+                         assertNonNull(mTabModelSelector.getCurrentModel().getProfile());
++                // The phone toolbar has no extensions menu in Incognito, so one for the regular
++                // profile is enough. It also outlives an Incognito session that was restored.
++                Profile tabModelProfile =
++                        mToolbarLayout instanceof ToolbarTablet
++                                ? currentProfile
++                                : currentProfile.getOriginalProfile();
+                 // Register as an Activity-scoped feature of {@link ChromeAndroidTask}. This ensures
+                 // its C++ UnownedUserData objects are destroyed prior to the host (BWI) when a
+                 // Profile is destroyed on mobile Android. Explicit destruction in
+@@ -2805,7 +2811,14 @@ public class ToolbarManager
                                                          mActivityTabProvider.asObservable(),
                                                          mTabCreatorManager.getTabCreator(false),
                                                          getBrowsingModeThemeColorProvider(),
