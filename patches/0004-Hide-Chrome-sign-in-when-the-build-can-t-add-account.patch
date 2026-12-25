@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 16:22:28 +0000
+Subject: [PATCH 4/4] Hide Chrome sign-in when the build can't add accounts
+
+The public source has no code to add Google accounts, only a stub that
+throws. Tapping the sign-in button on the first screen reached it and
+crashed. Treat sign-in as unsupported in such builds, which removes the
+button, the settings entries and the promos, and let the stub report
+failure instead of throwing. Stop handing sign-in on Google's own pages
+over to Chrome, so that those pages keep working on their own.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../browser/sync/settings/GoogleServicesSettings.java |  3 ++-
+ .../signin/account_consistency_mode_manager.cc        |  8 ++++++++
+ .../browser/signin/services/SigninManagerImpl.java    |  3 ++-
+ .../fullscreen_signin/FullscreenSigninMediator.java   |  4 +++-
+ .../FullscreenSigninMediatorLegacy.java               |  6 ++++--
+ .../toolbar/signin_button/SigninButtonMediator.java   |  4 +++-
+ .../identity_manager/primary_account_manager.cc       |  5 ++++-
+ .../signin/AccountManagerFacadeProvider.java          | 11 +++++++++++
+ .../components/signin/NullAccountManagerDelegate.java |  4 ++--
+ 9 files changed, 39 insertions(+), 9 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/GoogleServicesSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/GoogleServicesSettings.java
+index 81bbff417c..e98804217c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/GoogleServicesSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/GoogleServicesSettings.java
+@@ -49,6 +49,7 @@ import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
+ import org.chromium.components.commerce.core.CommerceFeatureUtils;
+ import org.chromium.components.omnibox.OmniboxCapabilities;
+ import org.chromium.components.prefs.PrefService;
++import org.chromium.components.signin.AccountManagerFacadeProvider;
+ import org.chromium.components.signin.identitymanager.IdentityManager;
+ import org.chromium.components.signin.metrics.SignoutReason;
+ import org.chromium.components.user_prefs.UserPrefs;
+@@ -297,7 +298,7 @@ public class GoogleServicesSettings extends ChromeBaseSettingsFragment
+     }
+ 
+     private static boolean shouldShowAllowSignIn(Profile profile) {
+-        return !profile.isChild();
++        return !profile.isChild() && AccountManagerFacadeProvider.isSigninAvailableInBuild();
+     }
+ 
+     private static boolean shouldShowContextualSearch() {
+diff --git a/chrome/browser/signin/account_consistency_mode_manager.cc b/chrome/browser/signin/account_consistency_mode_manager.cc
+index c41ff73f9e..d15cabe537 100644
+--- a/chrome/browser/signin/account_consistency_mode_manager.cc
++++ b/chrome/browser/signin/account_consistency_mode_manager.cc
+@@ -172,6 +172,14 @@ signin::AccountConsistencyMethod ComputeAccountConsistencyMethod(
+   }
+ #endif
+ 
++#if BUILDFLAG(IS_ANDROID)
++  // Without this, Google's pages hand their sign-in over to Chrome, and people
++  // can't sign in to those pages either.
++  if (!profile->GetPrefs()->GetBoolean(prefs::kSigninAllowed)) {
++    return AccountConsistencyMethod::kDisabled;
++  }
++#endif
++
+ #if BUILDFLAG(ENABLE_MIRROR)
+   return AccountConsistencyMethod::kMirror;
+ #elif BUILDFLAG(ENABLE_DICE_SUPPORT)
+diff --git a/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java b/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
+index d13fe90525..fb5372aa6b 100644
+--- a/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
++++ b/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
+@@ -254,7 +254,8 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
+ 
+     @Override
+     public boolean isSigninSupported(boolean requireUpdatedPlayServices) {
+-        return isGooglePlayServicesAvailable(requireUpdatedPlayServices)
++        return AccountManagerFacadeProvider.isSigninAvailableInBuild()
++                && isGooglePlayServicesAvailable(requireUpdatedPlayServices)
+                 && !isSigninBlockedByAddAccountRestriction();
+     }
+ 
+diff --git a/chrome/browser/ui/android/signin/java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediator.java b/chrome/browser/ui/android/signin/java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediator.java
+index dc83b8ee70..30e03abca6 100644
+--- a/chrome/browser/ui/android/signin/java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediator.java
++++ b/chrome/browser/ui/android/signin/java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediator.java
+@@ -44,6 +44,7 @@ import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninE
+ import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninEvent.UmaLinkClicked;
+ import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninStateMachine.Phase;
+ import org.chromium.components.externalauth.ExternalAuthUtils;
++import org.chromium.components.signin.AccountManagerFacadeProvider;
+ import org.chromium.components.signin.SigninFeatureMap;
+ import org.chromium.components.signin.SigninFeatures;
+ import org.chromium.components.signin.base.AccountInfo;
+@@ -439,7 +440,8 @@ class FullscreenSigninMediator
+     }
+ 
+     private boolean isSigninSupportedBeforeNative() {
+-        return ExternalAuthUtils.getInstance().canUseGooglePlayServices()
++        return AccountManagerFacadeProvider.isSigninAvailableInBuild()
++                && ExternalAuthUtils.getInstance().canUseGooglePlayServices()
+                 && !mConfig.shouldDisableSignin;
+     }
+ 
+diff --git a/chrome/browser/ui/android/signin/java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediatorLegacy.java b/chrome/browser/ui/android/signin/java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediatorLegacy.java
+index 7f7afd0022..f7a679f32a 100644
+--- a/chrome/browser/ui/android/signin/java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediatorLegacy.java
++++ b/chrome/browser/ui/android/signin/java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediatorLegacy.java
+@@ -163,7 +163,8 @@ class FullscreenSigninMediatorLegacy
+                         this::onSelectedAccountClicked,
+                         this::onContinueAsClicked,
+                         this::onDismissClicked,
+-                        ExternalAuthUtils.getInstance().canUseGooglePlayServices()
++                        AccountManagerFacadeProvider.isSigninAvailableInBuild()
++                                && ExternalAuthUtils.getInstance().canUseGooglePlayServices()
+                                 && !mConfig.shouldDisableSignin,
+                         mConfig.logoId,
+                         mContext.getString(R.string.fre_welcome),
+@@ -487,7 +488,8 @@ class FullscreenSigninMediatorLegacy
+     }
+ 
+     private boolean isSigninSupported(Profile profile) {
+-        return ExternalAuthUtils.getInstance().canUseGooglePlayServices()
++        return AccountManagerFacadeProvider.isSigninAvailableInBuild()
++                && ExternalAuthUtils.getInstance().canUseGooglePlayServices()
+                 && UserPrefs.get(profile).getBoolean(Pref.SIGNIN_ALLOWED)
+                 && !mConfig.shouldDisableSignin;
+     }
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/signin_button/SigninButtonMediator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/signin_button/SigninButtonMediator.java
+index aa9dff5da1..0d6f02b9c6 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/signin_button/SigninButtonMediator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/signin_button/SigninButtonMediator.java
+@@ -54,6 +54,7 @@ import org.chromium.chrome.browser.util.BrowserUiUtils;
+ import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+ import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher;
+ import org.chromium.components.browser_ui.settings.SettingsNavigation;
++import org.chromium.components.signin.AccountManagerFacadeProvider;
+ import org.chromium.components.signin.SigninFeatureMap;
+ import org.chromium.components.signin.SigninFeatures;
+ import org.chromium.components.signin.base.AccountInfo;
+@@ -248,7 +249,8 @@ final class SigninButtonMediator
+     }
+ 
+     void updateButtonVisibility(boolean shouldShowOnPage) {
+-        mShouldShowOnPage = shouldShowOnPage;
++        mShouldShowOnPage =
++                shouldShowOnPage && AccountManagerFacadeProvider.isSigninAvailableInBuild();
+ 
+         // INFLATE_BUTTON is true as long as the button should exist on the current page.
+         mModel.set(SigninButtonProperties.SHOULD_SHOW_ON_PAGE, mShouldShowOnPage);
+diff --git a/components/signin/internal/identity_manager/primary_account_manager.cc b/components/signin/internal/identity_manager/primary_account_manager.cc
+index 57155d183c..d3e4d17499 100644
+--- a/components/signin/internal/identity_manager/primary_account_manager.cc
++++ b/components/signin/internal/identity_manager/primary_account_manager.cc
+@@ -360,7 +360,10 @@ void PrimaryAccountManager::RegisterProfilePrefs(PrefRegistrySimple* registry) {
+       prefs::kGoogleServicesSyncingUsernameMigratedToSignedIn, std::string());
+   registry->RegisterIntegerPref(prefs::kGoogleServicesSyncingUserMigrationType,
+                                 /*SyncToSigninMigrationType::kUnknown=*/0);
+-  registry->RegisterBooleanPref(prefs::kSigninAllowed, true);
++  // Android builds from the public source have no way to add accounts. See
++  // AccountManagerFacadeProvider.isSigninAvailableInBuild().
++  registry->RegisterBooleanPref(prefs::kSigninAllowed,
++                                !BUILDFLAG(IS_ANDROID));
+   registry->RegisterBooleanPref(prefs::kSignedInWithCredentialProvider, false);
+   registry->RegisterBooleanPref(prefs::kExplicitBrowserSignin, false);
+   registry->RegisterBooleanPref(prefs::kPrimaryAccountSetAfterSigninMigration,
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java b/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java
+index 779a09fee6..f7aa84c86e 100644
+--- a/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java
+@@ -22,10 +22,12 @@ public class AccountManagerFacadeProvider {
+     // Holder needed to avoid init on instrumentation thread in tests.
+     private static class Holder {
+         private static final AccountManagerFacade INSTANCE;
++        private static final boolean HAS_DELEGATE;
+ 
+         static {
+             AccountManagerDelegate delegate =
+                     ServiceLoaderUtil.maybeCreate(AccountManagerDelegate.class);
++            HAS_DELEGATE = delegate != null;
+             if (delegate == null) {
+                 delegate = new NullAccountManagerDelegate();
+             }
+@@ -58,4 +60,13 @@ public class AccountManagerFacadeProvider {
+         }
+         return Holder.INSTANCE;
+     }
++
++    /**
++     * Returns whether this build can add accounts and get tokens for them. The code that does so is
++     * not part of the public source, so builds made from it alone can't offer sign-in.
++     */
++    @AnyThread
++    public static boolean isSigninAvailableInBuild() {
++        return sInstanceForTesting != null || Holder.HAS_DELEGATE;
++    }
+ }
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/NullAccountManagerDelegate.java b/components/signin/public/android/java/src/org/chromium/components/signin/NullAccountManagerDelegate.java
+index fcf64ef942..42c338fad9 100644
+--- a/components/signin/public/android/java/src/org/chromium/components/signin/NullAccountManagerDelegate.java
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/NullAccountManagerDelegate.java
+@@ -50,8 +50,8 @@ public class NullAccountManagerDelegate implements AccountManagerDelegate {
+     @Override
+     public void createAddAccountIntent(
+             @Nullable String prefilledEmail, Callback<@Nullable Intent> callback) {
+-        throw new UnsupportedOperationException(
+-                "NullAccountManagerDelegate does not implement createAddAccountIntent");
++        // Callers treat null as "couldn't create the intent" and open the device settings.
++        callback.onResult(null);
+     }
+ 
+     @Override
