@@ -1,0 +1,35 @@
+# APK全体を分散して作る前の確認。1台だけで、ランナー同士はつながない。APKは作らない。
+name: apk dist check
+on:
+  workflow_dispatch:
+    inputs:
+      run_id: { description: 途中経過を作った実行の番号, required: true }
+      artifact: { description: 途中経過の名前, default: state-1, required: true }
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: apk-dist-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env: { CR_ROOT: /cr, DIST_DIR: /tmp/dist, SERVER_SLOTS: "5", REMOTE_JOBS: "12" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: キャッシュの使用量
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" -q '"\(.active_caches_count)個 \(.active_caches_size_in_bytes/1e6)MB"' || true
+      - run: scripts/stage.sh clean
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.artifact }}", path: /cr/in, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
+      - run: scripts/stage.sh restore /cr/in && rm -rf /cr/in
+      - run: scripts/stage.sh fetch
+      - run: bash scripts/dist-trial.sh nativelink
+      - run: bash scripts/apk-dist.sh configure
+      - run: bash scripts/apk-dist.sh check
