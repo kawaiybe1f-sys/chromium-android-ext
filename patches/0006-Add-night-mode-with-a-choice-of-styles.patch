@@ -96,7 +96,7 @@ index b9dd2c6f15..e17156485d 100644
              return ConfirmQuitHelper.getInstance().handleQuitRequest(this);
          }
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
-index 42845019ca..6dbbf4ae50 100644
+index 42845019ca..acda4e9af6 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
 +++ b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
 @@ -50,6 +50,7 @@ import org.chromium.chrome.browser.layouts.LayoutStateProvider;
@@ -120,7 +120,7 @@ index 42845019ca..6dbbf4ae50 100644
 +                        mContext,
 +                        mAppMenuItemTheme,
 +                        R.id.night_mode_menu_id,
-+                        R.string.menu_night_mode,
++                        org.chromium.chrome.browser.night_mode.R.string.menu_night_mode,
 +                        showIcon ? R.drawable.ic_brightness_medium_24dp : 0,
 +                        R.id.night_mode_check_id,
 +                        NightModeSwitcher.isOn(mContext, profile.getOriginalProfile()),
