@@ -19,6 +19,9 @@ on:
       limit:
         description: "コンパイルの上限（秒）"
         default: "9000"
+      keep:
+        description: "残す生成物（out/ の設定名の下のフォルダ。空白区切り、空なら残さない）"
+        default: ""
 
 permissions:
   contents: read
@@ -59,3 +62,13 @@ jobs:
             bash scripts/patch-check.sh compile "$last" "$LIMIT" "${f[@]}" || bad=1
           fi
           exit $bad
+      - name: 生成物をまとめる
+        if: inputs.keep != ''
+        env:
+          KEEP: ${{ inputs.keep }}
+        run: |
+          read -ra k <<<"$KEEP"; d=$(ls -d "$CR_ROOT"/src/out/Set* | tail -1)
+          tar -C "$d" -czf /tmp/kept.tgz "${k[@]}"; ls -l /tmp/kept.tgz
+      - if: inputs.keep != ''
+        uses: actions/upload-artifact@v7
+        with: { name: "kept-${{ inputs.label }}", path: /tmp/kept.tgz, retention-days: 3, compression-level: 0 }
