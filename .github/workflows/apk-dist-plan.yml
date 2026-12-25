@@ -6,7 +6,7 @@ on:
       state_key: { description: 途中経過のキャッシュの名前, required: true }
       patches: { description: "patchesフォルダーのパッチを当てる", type: boolean, default: true }
       extra_args: { description: "GNに足す設定（; 区切り）", default: "" }
-      profile: { description: "設定の組（build-args）", type: choice, options: ["", debug, release], default: debug }
+      profile: { description: "設定の組（build-args）", type: choice, options: ["", debug, debug-arm, release], default: debug }
 
 permissions:
   contents: read

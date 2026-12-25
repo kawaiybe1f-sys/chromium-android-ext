@@ -12,7 +12,7 @@ on:
       restore_run_id: { description: "変更なしのビルドの途中経過を使うときの、実行の番号", default: "" }
       restore_artifact: { description: "そのときの途中経過の名前（例 state-1）", default: "" }
       patches: { description: "patchesフォルダーのパッチを当てる", type: boolean, default: false }
-      profile: { description: "設定の組。debug=日本語と英語だけ、release=全言語で小さく（patchesも必要）、空=なし", type: choice, options: ["", debug, release], default: "" }
+      profile: { description: "設定の組。debug=日本語と英語だけ、release=全言語で小さく（patchesも必要）、空=なし", type: choice, options: ["", debug, debug-arm, release], default: "" }
       extra_args: { description: "GNに足す設定（; 区切り）", default: "" }
 
 permissions:

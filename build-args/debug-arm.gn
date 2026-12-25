@@ -1,0 +1,4 @@
+# デバッグ用の32ビット（arm）版: 日本語と英語だけ
+target_cpu = "arm"
+enable_desktop_android_extensions = true
+chrome_apk_locales = [ "en-US", "ja" ]

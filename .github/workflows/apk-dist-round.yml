@@ -141,7 +141,7 @@ jobs:
       - name: APKを保存する
         if: always() && steps.end.outputs.state == 'done' && inputs.target == 'chrome_public_apk'
         uses: actions/upload-artifact@v7
-        with: { name: ChromePublic-dist-arm64, path: /cr/src/out/Stock/apks/ChromePublic.apk, retention-days: 3, if-no-files-found: error }
+        with: { name: "ChromePublic-dist-${{ contains(inputs.profile, '-arm') && 'arm' || 'arm64' }}", path: /cr/src/out/Stock/apks/ChromePublic.apk, retention-days: 3, if-no-files-found: error }
       - name: リリース用は圧縮したAPKも作る
         if: always() && steps.end.outputs.state == 'done' && inputs.profile == 'release'
         run: scripts/apk-squeeze.sh /cr/src/out/Stock/apks/ChromePublic.apk /tmp/ChromePublic-release.apk

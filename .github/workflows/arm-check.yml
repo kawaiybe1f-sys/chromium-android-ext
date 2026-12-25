@@ -1,0 +1,64 @@
+# 32ビット（arm）版を作れるかを、全体を作らずに確かめる。同じ台で64ビットの標本も作り、重さを比べる。
+name: arm check
+on: { workflow_dispatch: }
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: arm-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env: { CR_ROOT: /cr, CR_PATCHES: /tmp/all-patches }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Actionsのキャッシュの大きさ
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" --jq '"合計 \(.active_caches_size_in_bytes/1e9) GB、\(.active_caches_count)個"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" --jq '.actions_caches[]|[(.size_in_bytes/1e6|floor|tostring)+"MB",.key,.last_accessed_at,.created_at]|@tsv'
+      - run: mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/; scripts/stage.sh clean
+      - run: timeout 2400 scripts/stage.sh fetch > /tmp/fetch.log 2>&1 || { tail -40 /tmp/fetch.log; exit 1; }
+      - name: 32ビットの設定
+        run: |
+          CR_PROFILE=debug-arm bash scripts/apk-dist.sh configure
+          cd /cr/src; export PATH="$PATH:/cr/depot_tools"
+          for a in target_cpu v8_target_cpu arm_version arm_use_neon is_high_end_android use_mold optimize_for_size enable_desktop_android_extensions; do gn args out/Stock --list=$a --short || true; done
+          mkdir -p out/A64; python3 -I "$GITHUB_WORKSPACE/scripts/make_args.py" out/Stock/args.gn "$GITHUB_WORKSPACE/build-args/debug.gn" > /tmp/a64; { grep -v '^target_cpu' /tmp/a64; echo 'target_cpu = "arm64"'; } > out/A64/args.gn; gn gen out/A64 | tail -1
+      - name: 作る工程を数える
+        run: |
+          cd /cr/src
+          for o in Stock A64; do echo "== $o"; third_party/siso/cipd/siso ninja -C out/$o -n -offline chrome_public_apk > /tmp/n.log 2>&1 || tail -5 /tmp/n.log; python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/$o/siso_metrics.json | head -3; done
+      - name: 標本を作って比べる
+        run: |
+          cd /cr/src; mapfile -t t < <(shuf --random-source=<(yes) -n 160 "$GITHUB_WORKSPACE/scripts/apk-dist-sample.txt"); lscpu | grep 'Model name'
+          for o in Stock A64; do
+            mapfile -t k < <(for x in "${t[@]}"; do grep -rqsF "$x" out/$o/obj --include='*.ninja' -l 2>/dev/null && echo "$x"; done); [ ${#k[@]} -gt 100 ] || k=("${t[@]}")
+            echo "== $o 標本 ${#k[@]}個"; s=$(date +%s); timeout 3600 third_party/siso/cipd/siso ninja -C out/$o -offline -k 0 "${k[@]}" > /tmp/b.log 2>&1 || true
+            echo "$(( $(date +%s) - s ))秒"; tr '\r' '\n' < /tmp/b.log | grep -E -A15 'FAILED|error:|unknown target' | head -60 | cut -c1-300; tr '\r' '\n' < /tmp/b.log | tail -2 | cut -c1-200
+            python3 -I "$GITHUB_WORKSPACE/scripts/apk_sample.py" out/$o "$GITHUB_WORKSPACE/scripts/apk-dist-sample.txt" out/$o/siso_metrics.json | cut -c1-400
+            cat out/$o/siso_metrics.json > /tmp/$o.json; df -h /cr | tail -1
+          done
+          python3 -I - <<'P'
+          import json
+          def load(p):
+              d = {}
+              for l in open(p, errors="replace"):
+                  if l.startswith("{"):
+                      r = json.loads(l.strip().rstrip(",")); o = (r.get("outputs") or [""])[0]
+                      if o.startswith("obj/") and o.endswith(".o") and not r.get("err"): d[o] = (r.get("utime_nanos", 0) + r.get("stime_nanos", 0)) / 1e9
+              return d
+          a, b = load("/tmp/Stock.json"), load("/tmp/A64.json"); c = [o for o in a if o in b]
+          print("両方にある物", len(c), "CPU秒 32ビット %.1f 64ビット %.1f 比 %.3f" % (sum(a[o] for o in c), sum(b[o] for o in c), sum(a[o] for o in c) / max(sum(b[o] for o in c), 1e-9)))
+          P
+          cat $(for x in "${t[@]}"; do echo "out/Stock/$x"; done) 2>/dev/null | wc -c; cat $(for x in "${t[@]}"; do echo "out/A64/$x"; done) 2>/dev/null | wc -c; file out/Stock/${t[0]}
+      - name: V8のスナップショット（32ビットの道具を動かす工程）
+        run: |
+          cd /cr/src; s=$(date +%s); timeout 5400 third_party/siso/cipd/siso ninja -C out/Stock -offline run_mksnapshot_default > /tmp/b.log 2>&1; rc=$?
+          echo "終了コード $rc、$(( $(date +%s) - s ))秒"; tr '\r' '\n' < /tmp/b.log | grep -E -A15 'FAILED|error:|unknown target' | head -60 | cut -c1-300; tr '\r' '\n' < /tmp/b.log | tail -3 | cut -c1-200; ls -l out/Stock/snapshot_blob*.bin; du -sh out/Stock; exit $rc
