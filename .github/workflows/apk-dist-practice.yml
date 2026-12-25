@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       lose: { description: "yesなら、作業役の1台が途中で急にいなくなる（3台以上そろったとき）", default: "yes" }
+      restore_key: { description: "2回目だけを練習するときの、途中経過の名前", default: "" }
 
 permissions:
   contents: read
@@ -16,6 +17,7 @@ concurrency:
 
 jobs:
   r1:
+    if: inputs.restore_key == ''
     uses: ./.github/workflows/apk-dist-round.yml
     with:
       round: "1"
@@ -29,7 +31,7 @@ jobs:
     secrets: { NETBIRD_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
   r2:
     needs: r1
-    if: needs.r1.outputs.next != ''
+    if: ${{ !cancelled() && (inputs.restore_key != '' || needs.r1.outputs.next != '') }}
     uses: ./.github/workflows/apk-dist-round.yml
     with:
       round: "2"
@@ -38,5 +40,5 @@ jobs:
       workers: '["w0","w1","w2","w3","w4"]'
       min_workers: "2"
       part_seconds: "1500"
-      restore_key: ${{ needs.r1.outputs.next }}
+      restore_key: ${{ inputs.restore_key || needs.r1.outputs.next }}
     secrets: { NETBIRD_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
