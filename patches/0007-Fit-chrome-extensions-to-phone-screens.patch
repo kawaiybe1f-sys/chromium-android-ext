@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 17:24:26 +0000
+Subject: [PATCH 7/7] Fit chrome://extensions to phone screens
+
+Kiwi Browser also set the viewport of this page. The cards use the
+whole width and the developer buttons scroll sideways.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../resources/extensions/extensions.html        |  1 +
+ .../browser/resources/extensions/item_list.css  | 17 +++++++++++++++++
+ chrome/browser/resources/extensions/toolbar.css | 10 ++++++++++
+ 3 files changed, 28 insertions(+)
+
+diff --git a/chrome/browser/resources/extensions/extensions.html b/chrome/browser/resources/extensions/extensions.html
+index ac398cfc33..0561748156 100644
+--- a/chrome/browser/resources/extensions/extensions.html
++++ b/chrome/browser/resources/extensions/extensions.html
+@@ -4,6 +4,7 @@
+ <head>
+   <meta charset="utf8">
+   <meta name="color-scheme" content="light dark">
++  <meta name="viewport" content="width=device-width, initial-scale=1">
+   <title>$i18n{title}</title>
+   <base href="chrome://extensions">
+   <link rel="stylesheet" href="chrome://resources/css/md_colors.css">
+diff --git a/chrome/browser/resources/extensions/item_list.css b/chrome/browser/resources/extensions/item_list.css
+index 05cc88e7a7..acfd36bfc0 100644
+--- a/chrome/browser/resources/extensions/item_list.css
++++ b/chrome/browser/resources/extensions/item_list.css
+@@ -120,3 +120,20 @@ managed-footnote {
+    * is clickable. */
+   z-index: 1;
+ }
++
++/* Phones: one card per row that is as wide as the screen. */
++@media (max-width: 520px) {
++  #content-wrapper {
++    min-width: 0;
++    padding: 12px 12px 64px;
++  }
++
++  .items-container {
++    grid-template-columns: minmax(0, 1fr);
++    max-width: none;
++  }
++
++  .items-container.panel :first-child {
++    max-width: none;
++  }
++}
+diff --git a/chrome/browser/resources/extensions/toolbar.css b/chrome/browser/resources/extensions/toolbar.css
+index 881317e1cf..4a92ae891e 100644
+--- a/chrome/browser/resources/extensions/toolbar.css
++++ b/chrome/browser/resources/extensions/toolbar.css
+@@ -97,3 +97,13 @@ picture[slot='product-logo'] img {
+   width: 100%;
+ }
+ 
++
++/* Phones: the buttons don't fit next to each other, so let them scroll. */
++@media (max-width: 520px) {
++  #buttonStrip {
++    margin-inline-start: 12px;
++    overflow-x: auto;
++    white-space: nowrap;
++    width: calc(100% - 12px);
++  }
++}
