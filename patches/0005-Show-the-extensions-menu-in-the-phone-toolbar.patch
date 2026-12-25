@@ -1,0 +1,291 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 16:26:43 +0000
+Subject: [PATCH 5/5] Show the extensions menu in the phone toolbar
+
+Reuse the menu, popup and pinning code of the large-screen toolbar.
+The phone toolbar only makes room for the menu button and for the button
+of the extension whose popup is open.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../chrome/browser/ChromeTabbedActivity.java  |  3 +-
+ .../AppMenuPropertiesDelegateImpl.java        | 18 ++++--
+ .../TabbedAppMenuPropertiesDelegate.java      | 11 ++--
+ .../browser/toolbar/ToolbarManager.java       |  9 ++-
+ chrome/browser/ui/android/toolbar/BUILD.gn    |  1 +
+ .../toolbar/java/res/layout/toolbar_phone.xml |  7 +++
+ .../toolbar/top/PhoneExtensionsButtons.java   | 55 +++++++++++++++++++
+ .../browser/toolbar/top/ToolbarPhone.java     | 25 +++++++++
+ 8 files changed, 117 insertions(+), 12 deletions(-)
+ create mode 100644 chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/PhoneExtensionsButtons.java
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+index 124b5877df..768d438db9 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -4925,8 +4925,7 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+         } else if (id == R.id.extensions_menu_menu_id) {
+             ExtensionsToolbarCoordinator coordinator =
+                     assumeNonNull(getToolbarManager()).getExtensionsToolbarCoordinator();
+-            assumeNonNull(coordinator);
+-            coordinator.showExtensionsMenu();
++            if (coordinator != null) coordinator.showExtensionsMenu();
+             RecordUserAction.record("MobileMenuExtensionsMenu");
+         } else if (id == R.id.manage_extensions_menu_id) {
+             LoadUrlParams params =
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
+index 89b4ebfb14..42845019ca 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
+@@ -53,6 +53,7 @@ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+ import org.chromium.chrome.browser.night_mode.WebContentsDarkModeController;
+ import org.chromium.chrome.browser.offlinepages.OfflinePageUtils;
+ import org.chromium.chrome.browser.open_in_app.OpenInAppMenuItemProvider;
++import org.chromium.chrome.browser.preferences.Pref;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.readaloud.ReadAloudController;
+ import org.chromium.chrome.browser.recent_tabs.ForeignSessionHelper.ForeignSessionTab;
+@@ -97,6 +98,7 @@ import org.chromium.components.commerce.core.SubscriptionType;
+ import org.chromium.components.embedder_support.util.UrlUtilities;
+ import org.chromium.components.tab_group_sync.TabGroupSyncService;
+ import org.chromium.components.tab_groups.TabGroupId;
++import org.chromium.components.user_prefs.UserPrefs;
+ import org.chromium.components.web_distiller.core.WebDistillerUrlUtils;
+ import org.chromium.components.webapps.WebappsUtils;
+ import org.chromium.ui.base.DeviceFormFactor;
+@@ -574,8 +576,7 @@ public abstract class AppMenuPropertiesDelegateImpl implements AppMenuProperties
+         assert shouldShowExtensionsItem();
+ 
+         List<ListItem> submenuItems = new ArrayList<>();
+-        // The phone toolbar has no extensions menu to open.
+-        if (mIsTablet) {
++        if (shouldShowExtensionsMenuItem()) {
+             submenuItems.add(buildExtensionsMenuItem(/* showIcon= */ false));
+         }
+         submenuItems.add(buildManageExtensionsItem());
+@@ -612,9 +613,18 @@ public abstract class AppMenuPropertiesDelegateImpl implements AppMenuProperties
+     }
+ 
+     /**
+-     * Builds an item that opens chrome://extensions, for form factors whose toolbar has no
+-     * extensions menu.
++     * Returns whether to offer the extensions menu in the app menu. On phones that would only take
++     * up space while the toolbar shows a button for it, and the menu isn't available in Incognito.
+      */
++    protected boolean shouldShowExtensionsMenuItem() {
++        if (mIsTablet) return true;
++        Profile profile = getProfileFromTabModel();
++        return profile != null
++                && !mTabModelSelector.getCurrentModel().isIncognito()
++                && !UserPrefs.get(profile).getBoolean(Pref.PIN_EXTENSIONS_MENU_BUTTON);
++    }
++
++    /** Builds an item that opens chrome://extensions without a submenu. */
+     protected ListItem buildExtensionsPageItem(boolean showIcon) {
+         assert shouldShowExtensionsItem();
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+index 694648ae3b..1cf42b837c 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+@@ -436,11 +436,12 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+ 
+         // Extensions
+         if (shouldShowExtensionsItem()) {
+-            // The phone toolbar has no extensions menu, so open chrome://extensions instead.
+-            modelList.add(
+-                    mIsTablet
+-                            ? buildExtensionsMenuItem(shouldShowIconBeforeItem)
+-                            : buildExtensionsPageItem(shouldShowIconBeforeItem));
++            if (shouldShowExtensionsMenuItem()) {
++                modelList.add(buildExtensionsMenuItem(shouldShowIconBeforeItem));
++            }
++            if (!mIsTablet) {
++                modelList.add(buildExtensionsPageItem(shouldShowIconBeforeItem));
++            }
+         }
+ 
+         // Divider
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index da3f60ec44..d2e2a0d558 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -2805,7 +2805,14 @@ public class ToolbarManager
+                                                         mActivityTabProvider.asObservable(),
+                                                         mTabCreatorManager.getTabCreator(false),
+                                                         getBrowsingModeThemeColorProvider(),
+-                                                        (ToolbarTablet) mToolbarLayout,
++                                                        // The phone toolbar places its location
++                                                        // bar by hand, so only its buttons can
++                                                        // take part in transitions.
++                                                        mToolbarLayout instanceof ToolbarTablet
++                                                                ? mToolbarLayout
++                                                                : (ViewGroup)
++                                                                        extensionsToolbarStub
++                                                                                .getParent(),
+                                                         contextMenuPopulatorFactory,
+                                                         selectionDropdownMenuDelegate,
+                                                         mTabModelSelector,
+diff --git a/chrome/browser/ui/android/toolbar/BUILD.gn b/chrome/browser/ui/android/toolbar/BUILD.gn
+index c7b1fdff7d..80603f37f0 100644
+--- a/chrome/browser/ui/android/toolbar/BUILD.gn
++++ b/chrome/browser/ui/android/toolbar/BUILD.gn
+@@ -205,6 +205,7 @@ android_library("core_java") {
+     "java/src/org/chromium/chrome/browser/toolbar/top/NavigationPopup.java",
+     "java/src/org/chromium/chrome/browser/toolbar/top/OptionalBrowsingModeButtonController.java",
+     "java/src/org/chromium/chrome/browser/toolbar/top/PhoneCaptureStateToken.java",
++    "java/src/org/chromium/chrome/browser/toolbar/top/PhoneExtensionsButtons.java",
+     "java/src/org/chromium/chrome/browser/toolbar/top/ResourceFactory.java",
+     "java/src/org/chromium/chrome/browser/toolbar/top/TabSwitcherActionMenuCoordinator.java",
+     "java/src/org/chromium/chrome/browser/toolbar/top/TabletCaptureStateToken.java",
+diff --git a/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml b/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
+index 9e1f21d5a0..e91262f9e3 100644
+--- a/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
++++ b/chrome/browser/ui/android/toolbar/java/res/layout/toolbar_phone.xml
+@@ -74,6 +74,13 @@ found in the LICENSE file.
+             android:layout_height="match_parent"
+             android:visibility="gone"/>
+ 
++        <ViewStub
++            android:id="@+id/extensions_toolbar_container_stub"
++            android:inflatedId="@+id/extensions_toolbar_container"
++            android:layout_width="wrap_content"
++            android:layout_height="@dimen/toolbar_button_height"
++            android:layout_gravity="top" />
++
+         <org.chromium.chrome.browser.toolbar.top.ToggleTabStackButton
+             android:id="@+id/tab_switcher_button"
+             style="@style/ToolbarHoverableButton"
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/PhoneExtensionsButtons.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/PhoneExtensionsButtons.java
+new file mode 100644
+index 0000000000..a2fba96f23
+--- /dev/null
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/PhoneExtensionsButtons.java
+@@ -0,0 +1,55 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.toolbar.top;
++
++import android.graphics.Canvas;
++import android.view.View;
++import android.view.ViewGroup;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.chrome.browser.toolbar.R;
++import org.chromium.chrome.browser.toolbar.extensions.ExtensionsToolbarCoordinator;
++import org.chromium.ui.base.ViewUtils;
++
++/**
++ * Fits the extensions UI into the phone toolbar. There is only room for the extensions menu button,
++ * plus the button of the extension whose popup or context menu is open. Other extensions are
++ * reached through the menu.
++ */
++@NullMarked
++class PhoneExtensionsButtons {
++    private final ExtensionsToolbarCoordinator mCoordinator;
++    private final View mContainer;
++
++    PhoneExtensionsButtons(ExtensionsToolbarCoordinator coordinator, View container) {
++        mCoordinator = coordinator;
++        mContainer = container;
++    }
++
++    /** Hands out the width. Call before the toolbar measures its children. */
++    void allocateWidth() {
++        int buttonWidth =
++                mContainer.getResources().getDimensionPixelSize(R.dimen.toolbar_button_width);
++        mCoordinator.getPoppedOutActionWidthConsumer().updateVisibility(buttonWidth);
++        mCoordinator.getMenuButtonWidthConsumer().updateVisibility(buttonWidth);
++        mCoordinator.getRequestAccessButtonWidthConsumer().updateVisibility(0);
++        // Pinned extensions get no room. This call also shows or hides the popped out one.
++        mCoordinator.getActionListWidthConsumer().updateVisibility(0);
++    }
++
++    void setVisible(boolean visible) {
++        mContainer.setVisibility(visible ? View.VISIBLE : View.GONE);
++    }
++
++    /** Draws the buttons onto {@code canvas}, which is positioned at {@code parent}. */
++    void draw(ViewGroup parent, Canvas canvas) {
++        if (mContainer.getVisibility() != View.VISIBLE || mContainer.getWidth() == 0) return;
++
++        canvas.save();
++        ViewUtils.translateCanvasToView(parent, mContainer, canvas);
++        mContainer.draw(canvas);
++        canvas.restore();
++    }
++}
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+index 1182b3f248..b70c2ad28e 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -91,6 +91,7 @@ import org.chromium.chrome.browser.toolbar.ToolbarTabController;
+ import org.chromium.chrome.browser.toolbar.ToolbarVariationUtils;
+ import org.chromium.chrome.browser.toolbar.back_button.BackButtonCoordinator;
+ import org.chromium.chrome.browser.toolbar.download_button.DownloadButtonCoordinator;
++import org.chromium.chrome.browser.toolbar.extensions.ExtensionsToolbarCoordinator;
+ import org.chromium.chrome.browser.toolbar.forward_button.ForwardButtonCoordinator;
+ import org.chromium.chrome.browser.toolbar.home_button.HomeButtonCoordinator;
+ import org.chromium.chrome.browser.toolbar.menu_button.MenuButtonCoordinator;
+@@ -164,6 +165,7 @@ public class ToolbarPhone extends ToolbarLayout
+     private MonotonicObservableSupplier<Tracker> mTrackerSupplier;
+ 
+     private ViewGroup mToolbarButtonsContainer;
++    private @Nullable PhoneExtensionsButtons mExtensionsButtons;
+     private @MonotonicNonNull OptionalButtonCoordinator mOptionalButtonCoordinator;
+     // Non-null after inflation occurs.
+     private ImageView mHomeButton;
+@@ -530,6 +532,23 @@ public class ToolbarPhone extends ToolbarLayout
+         }
+     }
+ 
++    @Override
++    public void setExtensionsToolbarCoordinator(
++            @Nullable ExtensionsToolbarCoordinator extensionsToolbarCoordinator) {
++        View container = findViewById(R.id.extensions_toolbar_container);
++        mExtensionsButtons =
++                extensionsToolbarCoordinator == null || container == null
++                        ? null
++                        : new PhoneExtensionsButtons(extensionsToolbarCoordinator, container);
++        updateExtensionsButtonsVisibility();
++        ViewUtils.requestLayout(this, "ToolbarPhone.setExtensionsToolbarCoordinator");
++    }
++
++    private void updateExtensionsButtonsVisibility() {
++        // The buttons belong to the regular profile.
++        if (mExtensionsButtons != null) mExtensionsButtons.setVisible(!isIncognitoBranded());
++    }
++
+     @Override
+     public void destroy() {
+         cancelAnimations();
+@@ -705,6 +724,7 @@ public class ToolbarPhone extends ToolbarLayout
+             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+             return;
+         }
++        if (mExtensionsButtons != null) mExtensionsButtons.allocateWidth();
+         if (!mDisableLocationBarRelayout) {
+             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+ 
+@@ -1709,6 +1729,10 @@ public class ToolbarPhone extends ToolbarLayout
+             }
+         }
+ 
++        if (mExtensionsButtons != null) {
++            mExtensionsButtons.draw(mToolbarButtonsContainer, canvas);
++        }
++
+         // Draw the tab stack button and associated text if necessary.
+         ToggleTabStackButtonCoordinator tabSwitcherButtonCoordinator =
+                 getTabSwitcherButtonCoordinator();
+@@ -3381,6 +3405,7 @@ public class ToolbarPhone extends ToolbarLayout
+             // layout pass.
+             mSigninButtonCoordinator.updateButtonVisibility();
+         }
++        updateExtensionsButtonsVisibility();
+         updateOptionalButton(mButtonData);
+         TraceEvent.end("ToolbarPhone.updateVisualsForLocationBarState");
+     }
