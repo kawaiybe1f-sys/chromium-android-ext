@@ -5,6 +5,7 @@ on:
     inputs:
       run_id: { description: APKを作った実行の番号, required: true }
       artifact: { description: 成果物の名前, default: ChromePublic-dist-arm64, required: true }
+      measure: { description: 区画ごとの大きさも数える, type: boolean, default: false }
       emulator: { description: 仮想のスマホで起動も比べる, type: boolean, default: true }
 
 permissions:
@@ -25,6 +26,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { name: "${{ inputs.artifact }}", path: apk, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
       - name: 区画ごとの大きさ
+        if: inputs.measure
         run: python3 -I scripts/apk_squeeze.py measure "$(find apk -name '*.apk')" so
       - name: 詰め直して署名する
         run: |
@@ -46,11 +48,12 @@ jobs:
           sudo chmod 666 /dev/kvm; ls "$ANDROID_HOME/licenses"
           export PATH="$PATH:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin"
           img="system-images;android-34;google_apis;x86_64"
-          sdkmanager --install emulator platform-tools "$img" < /dev/null | tail -2      # 使用許諾は、ランナーに最初から入っている物だけを使う
-          echo no | avdmanager create avd -n t -k "$img" --force > /dev/null
-          c="$(find ~/.android ~/.config/.android -name config.ini 2>/dev/null | head -1)"; printf 'disk.dataPartition.size=6G\nhw.ramSize=4096\nhw.cpu.ncore=4\n' >> "$c"
+          sdkmanager --install emulator platform-tools "$img" < /dev/null | tr '\r' '\n' | grep -v '%' | tail -12 || true
+          ls "$ANDROID_HOME/system-images"/*/*; emulator -version | head -1      # 使用許諾は、ランナーに最初から入っている物だけを使う
+          echo no | avdmanager create avd -n t -k "$img" --force; emulator -list-avds; find ~ -name config.ini -path '*avd*'
+          c="$(find ~ -name config.ini -path '*t.avd*' 2>/dev/null | head -1)"; printf 'disk.dataPartition.size=6G\nhw.ramSize=4096\nhw.cpu.ncore=4\n' >> "$c"
           emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > emu.log 2>&1 &
-          timeout 400 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done'
+          timeout 300 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done' || { tail -30 emu.log; pgrep -a qemu | cut -c1-80; exit 1; }
           adb shell getprop ro.product.cpu.abilist; p=org.chromium.chrome
           for w in base lib lib+dex; do
             echo "== $w"; adb uninstall $p > /dev/null 2>&1 || true
