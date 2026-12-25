@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# 仮想のスマホでAPKを入れて起動し、動いているかを調べる。 emu-start.sh <APK> <システムイメージ> <ABI> <画面の置き場>
+# 仮想のスマホはx86で、ARMの命令はAndroidが付属の仕組みで変換する。変換で落ちても、実機で落ちるとは限らない。
+set -uo pipefail
+apk="$1" img="$2" abi="$3" shots="$4"; p=org.chromium.chrome; mkdir -p "$shots"
+sudo apt-get install -y -q libpulse0 > /dev/null || { sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libpulse0 > /dev/null; }
+export ANDROID_AVD_HOME="$HOME/avd" PATH="$PATH:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin"
+mkdir -p "$ANDROID_AVD_HOME"; sudo chmod 666 /dev/kvm
+sdkmanager --install emulator platform-tools "$img" < /dev/null 2>&1 | tr '\r' '\n' | grep -v '%' | tail -3      # 使用許諾は、ランナーに最初から入っている物だけを使う
+echo no | avdmanager create avd -n t -k "$img" --force > /dev/null || exit 1
+printf 'disk.dataPartition.size=6G\nhw.ramSize=4096\nhw.cpu.ncore=4\n' >> "$ANDROID_AVD_HOME/t.avd/config.ini"
+emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > emu.log 2>&1 &
+timeout 420 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done' || { tail -20 emu.log; exit 1; }
+echo "Android $(adb shell getprop ro.build.version.release)、対応: $(adb shell getprop ro.product.cpu.abilist)"
+adb install --abi "$abi" "$apk" 2>&1 | tail -1; adb root > /dev/null; adb wait-for-device; adb logcat -c
+adb shell "echo '_ --disable-fre --no-first-run' > /data/local/tmp/chrome-command-line"
+adb shell am start -W -n $p/com.google.android.apps.chrome.Main -a android.intent.action.VIEW -d "data:text/html,\<h1\>HELLO\</h1\>" | grep -E 'Status|TotalTime|LaunchState'
+ok=0; for i in 1 2 3 4 5 6; do sleep 10; n=$(adb shell ps -A -o NAME | grep -c "$p"); echo "$((i*10))秒後のプロセス: $n"; (( n > 0 )) && ok=$((ok+1)); done
+adb exec-out screencap -p > "$shots/start.png"
+adb logcat -d | grep -iE "FATAL|Fatal signal|UnsatisfiedLink|$p.*died|dlopen failed|Displayed $p" | head -8 | cut -c1-220
+adb shell 'ls -t /data/tombstones/tombstone_?? 2>/dev/null | head -1 | xargs -r grep -m1 -A14 -E "backtrace:"' | cut -c1-160
+(( ok == 6 )) && echo "結果: 60秒動き続けた" || echo "結果: 動き続けなかった"

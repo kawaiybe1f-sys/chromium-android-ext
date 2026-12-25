@@ -1,0 +1,35 @@
+# できたAPKを、仮想のスマホで起動してみる。
+name: apk emu
+on:
+  workflow_dispatch:
+    inputs:
+      run_id: { description: APKを作った実行の番号, required: true }
+      artifact: { description: 成果物の名前, default: ChromePublic-dist-arm64, required: true }
+      abi: { description: 入れるABI, type: choice, options: [arm64-v8a, armeabi-v7a], default: arm64-v8a }
+      images: { description: 試す仮想のスマホ（JSON）, default: '["android-30;google_apis;x86_64","android-31;google_apis;x86_64","android-35;google_apis;x86_64"]' }
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: apk-emu
+  cancel-in-progress: false
+
+jobs:
+  start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { image: "${{ fromJSON(inputs.images) }}" } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.artifact }}", path: apk, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
+      - run: scripts/emu-start.sh "$(find apk -name '*.apk')" "system-images;${{ matrix.image }}" ${{ inputs.abi }} shots
+      - id: n
+        if: always()
+        run: echo "n=$(tr -c 'a-z0-9_\n-' - <<<'${{ matrix.image }}')" >> "$GITHUB_OUTPUT"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "shot-${{ steps.n.outputs.n }}", path: shots, retention-days: 2, if-no-files-found: ignore }
