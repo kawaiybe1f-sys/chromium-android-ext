@@ -20,14 +20,14 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../extensions/external_provider_impl.cc      |  15 ++
  .../extensions/updater/extension_updater.cc   |   8 +
  chrome/browser/prefs/BUILD.gn                 |   1 +
- chrome/browser/prefs/browser_prefs.cc         |   4 +
+ chrome/browser/prefs/browser_prefs.cc         |   7 +
  third_party/ublock_origin/.gitignore          |   3 +
  third_party/ublock_origin/BUILD.gn            |  13 ++
  third_party/ublock_origin/README.chromium     |  18 ++
  third_party/ublock_origin/fetch.py            |  73 ++++++++
  third_party/ublock_origin/ublock_origin.gni   |  12 ++
  third_party/ublock_origin/version.json        |   7 +
- 14 files changed, 405 insertions(+)
+ 14 files changed, 408 insertions(+)
  create mode 100644 chrome/browser/extensions/bundled_ublock_origin_loader.cc
  create mode 100644 chrome/browser/extensions/bundled_ublock_origin_loader.h
  create mode 100644 third_party/ublock_origin/.gitignore
@@ -435,7 +435,7 @@ index 589128f483..e2b0e92186 100644
        "//extensions/browser",
      ]
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index febdc9d56b..3ff5817708 100644
+index febdc9d56b..581575482e 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
 @@ -257,6 +257,7 @@
@@ -446,7 +446,17 @@ index febdc9d56b..3ff5817708 100644
  #include "chrome/browser/extensions/commands/command_service.h"
  #include "chrome/browser/extensions/component_loader_prefs.h"
  #include "chrome/browser/extensions/extension_url_overrides.h"
-@@ -2490,6 +2491,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+@@ -270,6 +271,9 @@
+ #include "extensions/browser/extension_prefs.h"
+ #include "extensions/browser/permissions_manager.h"
+ #include "extensions/browser/pref_names.h"
++#if BUILDFLAG(ENABLE_BUNDLED_UBLOCK_ORIGIN)
++#include "chrome/browser/extensions/bundled_ublock_origin_loader.h"
++#endif  // BUILDFLAG(ENABLE_BUNDLED_UBLOCK_ORIGIN)
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+@@ -2490,6 +2494,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
  #endif
  
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
