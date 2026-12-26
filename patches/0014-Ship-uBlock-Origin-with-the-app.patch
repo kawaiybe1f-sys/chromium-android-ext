@@ -38,7 +38,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  create mode 100644 third_party/ublock_origin/version.json
 
 diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
-index 100a1a5f2e..7860237292 100644
+index 100a1a5f2e..dee1908657 100644
 --- a/chrome/android/BUILD.gn
 +++ b/chrome/android/BUILD.gn
 @@ -46,6 +46,7 @@ if (_is_default_toolchain) {
@@ -54,7 +54,7 @@ index 100a1a5f2e..7860237292 100644
        "//chrome/android/webapk/libs/runtime_library:runtime_library_assets",
      ]
 +    if (enable_bundled_ublock_origin) {
-+      deps += [ "//third_party/ublock_origin:assets" ]
++      deps += [ "//third_party/ublock_origin:ublock_origin_assets" ]
 +    }
    }
  
@@ -467,7 +467,7 @@ index 0000000000..5edb10fac4
 +/LICENSE
 diff --git a/third_party/ublock_origin/BUILD.gn b/third_party/ublock_origin/BUILD.gn
 new file mode 100644
-index 0000000000..b362194ef8
+index 0000000000..0b72287ba2
 --- /dev/null
 +++ b/third_party/ublock_origin/BUILD.gn
 @@ -0,0 +1,13 @@
@@ -480,7 +480,7 @@ index 0000000000..b362194ef8
 +
 +assert(enable_bundled_ublock_origin)
 +
-+android_assets("assets") {
++android_assets("ublock_origin_assets") {
 +  sources = [ "ublock_origin.crx" ]
 +  disable_compression = true
 +}
