@@ -342,8 +342,8 @@ def renderers(d): return {p['id'] for p in d.call('SystemInfo.getProcessInfo')['
 
 def test_hold(d):
     """uBlockの準備を途中で止め、待っているページが、止める理由に合わせてすぐ進むか、待ち続けるかを見る。"""
-    act = manage(d)
     for name, what, blocked in (('何もしない', None, None), ('読み直す', 'reload', True), ('オフにする', 'off', False), ('削除する', 'remove', False)):
+        d = connect(); act = manage(d)      # 裏に回って長く経ったタブは止められ、返事が来ないので、毎回開き直す
         act('off'); time.sleep(3); old = renderers(d); act('on'); new = wait(lambda: renderers(d) - old, 5, 0) or ()
         for p in new: sh(f'kill -STOP {p}')
         n = f'hold-{what}'; path = f'/t.html?name={n}'; print(f'{name}: 止めたプロセス {new}', flush=True); t0 = time.time()
@@ -357,7 +357,7 @@ def test_hold(d):
         elif blocked: check('待つ間に読み直しても、uBlockが効いてから進む', held and good(r), detail)
         else: check(f'待つ間に{name}と、すぐ進む', held and at and at - t1 < 5, detail)
         time.sleep(3)
-    print('残っている拡張機能:', act('list'), flush=True); time.sleep(3)
+    print('残っている拡張機能:', manage(connect())('list'), flush=True); time.sleep(3)
     for i in range(2):
         n = f'gone{i}'; sh(f'am force-stop {P}'); time.sleep(2); t0 = time.time(); view(f'{BASE}/t.html?name={n}'); page(n, 60); at = times.get(f'/t.html?name={n}', t0 + 99) - t0
         check(f'削除した後の起動では待たない {i + 1}回目', at < 12, f'{at:.1f}秒')
