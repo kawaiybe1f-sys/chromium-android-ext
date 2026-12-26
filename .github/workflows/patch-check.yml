@@ -43,6 +43,7 @@ jobs:
       - run: scripts/stage.sh clean
       - env:
           CR_PATCHES: ${{ inputs.patches && format('{0}/patches', github.workspace) || '' }}
+          CR_UBLOCK: "1"
         run: scripts/stage.sh fetch
       - name: gn gen とコンパイル
         env:

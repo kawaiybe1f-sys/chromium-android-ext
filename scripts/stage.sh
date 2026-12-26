@@ -137,6 +137,16 @@ apply_patches() {
     git -C "$SRC" apply "$f"; echo "適用: ${f##*/}"
     git -C "$SRC" apply --numstat "$f" | cut -f3 >> "$ROOT/state/patched.list"
   done
+  fetch_ublock
+}
+
+# uBlock Origin は公式の配布先から決めた版を取り、SHA-256を確かめて同梱する。このリポジトリには置かない。
+# CR_UBLOCK=1 のときだけ取る。取らなければ、uBlock Originなしのアプリになる。
+fetch_ublock() {
+  local dir=third_party/ublock_origin
+  [[ "${CR_UBLOCK:-0}" == 1 && -f "$SRC/$dir/fetch.py" ]] || return 0
+  python3 "$SRC/$dir/fetch.py"
+  printf '%s\n' "$dir/ublock_origin.crx" "$dir/LICENSE" >> "$ROOT/state/patched.list"
 }
 
 # 全部を同じ日時にすると、パッチで変えたファイルが作り直されない。
