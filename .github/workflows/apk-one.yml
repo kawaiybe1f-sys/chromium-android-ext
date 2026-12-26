@@ -5,6 +5,7 @@ on:
     inputs:
       state_key: { description: 完成したビルドの途中経過のキャッシュの名前, required: true }
       profile: { description: 設定の組（build-args）, type: choice, options: [debug, debug-arm], default: debug }
+      patches_commit: { description: "当てるpatches/のコミット（空なら今のmain）", default: "" }
       max_cc: { description: "作るC/C++の上限。超えたら数えるだけで終わる", default: "2500" }
 
 permissions:
@@ -22,6 +23,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+      - if: inputs.patches_commit != ''
+        env: { SHA: "${{ inputs.patches_commit }}" }
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "コミットは40桁で書く"; exit 1; }
+          git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$SHA"; rm -rf patches; git checkout -q FETCH_HEAD -- patches; ls patches
       - run: mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/; sha256sum /tmp/all-patches/*; scripts/stage.sh clean
       - uses: actions/cache/restore@v5
         with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
