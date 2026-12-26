@@ -21,8 +21,8 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../chrome/browser/pdf/PdfUtilsUnitTest.java  |  30 ++++--
  third_party/androidx/customizations.gni       |   9 ++
  .../androidx/local_modifications/pdf/BUILD.gn |  16 +++
- .../pdf/adapter/PdfRendererCompatAdapter.java | 100 ++++++++++++++++++
- 8 files changed, 166 insertions(+), 10 deletions(-)
+ .../pdf/adapter/PdfRendererCompatAdapter.java | 101 ++++++++++++++++++
+ 8 files changed, 167 insertions(+), 10 deletions(-)
  create mode 100644 third_party/androidx/local_modifications/pdf/BUILD.gn
  create mode 100644 third_party/androidx/local_modifications/pdf/java/androidx/pdf/adapter/PdfRendererCompatAdapter.java
 
@@ -260,10 +260,10 @@ index 0000000000..80454b9725
 +}
 diff --git a/third_party/androidx/local_modifications/pdf/java/androidx/pdf/adapter/PdfRendererCompatAdapter.java b/third_party/androidx/local_modifications/pdf/java/androidx/pdf/adapter/PdfRendererCompatAdapter.java
 new file mode 100644
-index 0000000000..bb9fa6c703
+index 0000000000..22388f84a3
 --- /dev/null
 +++ b/third_party/androidx/local_modifications/pdf/java/androidx/pdf/adapter/PdfRendererCompatAdapter.java
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,101 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -291,7 +291,7 @@ index 0000000000..bb9fa6c703
 +    private final PdfRenderer mRenderer;
 +
 +    // Only used while holding mPageSlot.
-+    private PdfPage mOpenPage;
++    private PdfPageCompatAdapter mOpenPage;
 +    private boolean mIsClosed;
 +
 +    public PdfRendererCompatAdapter(ParcelFileDescriptor pfd) throws IOException {
@@ -334,8 +334,9 @@ index 0000000000..bb9fa6c703
 +    public void releasePage(PdfPage page, int pageNum) {
 +        // Null if the page wasn't opened, or if the client no longer needs cached data.
 +        if (page == null) return;
++        assert page == mOpenPage;
 +        try {
-+            page.close();
++            mOpenPage.close();
 +        } finally {
 +            mOpenPage = null;
 +            mPageSlot.release();
