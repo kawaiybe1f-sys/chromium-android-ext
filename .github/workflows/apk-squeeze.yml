@@ -37,7 +37,7 @@ jobs:
         run: mkdir keep; cp out/lib+dex.apk keep/ChromePublic-small.apk
       - if: inputs.keep
         uses: actions/upload-artifact@v7
-        with: { name: ChromePublic-small-arm64, path: keep, retention-days: 3, compression-level: 0 }
+        with: { name: ChromePublic-small, path: keep, retention-days: 3, compression-level: 0 }
       - name: 仮想のスマホで比べる
         if: inputs.emulator
         timeout-minutes: 35
