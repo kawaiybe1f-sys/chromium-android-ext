@@ -141,11 +141,12 @@ apply_patches() {
 }
 
 # uBlock Origin は公式の配布先から決めた版を取り、SHA-256を確かめて同梱する。このリポジトリには置かない。
-# CR_UBLOCK=1 のときだけ取る。取らなければ、uBlock Originなしのアプリになる。
+# 取れないときや、中身が決めた版と違うときは、ここで止める。
+# パッチ0014があるときだけ動く。CR_UBLOCK=0 を付けると取らず、uBlock Originなしのアプリになる。
 fetch_ublock() {
   local dir=third_party/ublock_origin
-  [[ "${CR_UBLOCK:-0}" == 1 && -f "$SRC/$dir/fetch.py" ]] || return 0
-  python3 "$SRC/$dir/fetch.py"
+  [[ "${CR_UBLOCK:-1}" == 1 && -f "$SRC/$dir/fetch.py" ]] || return 0
+  python3 "$SRC/$dir/fetch.py" || { echo "uBlock Originを用意できないため止める" >&2; exit 1; }
   printf '%s\n' "$dir/ublock_origin.crx" "$dir/LICENSE" >> "$ROOT/state/patched.list"
 }
 
