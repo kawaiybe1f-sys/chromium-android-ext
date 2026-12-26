@@ -314,8 +314,15 @@ def test_trace(d):
     except ValueError: ev = json.loads(raw.rstrip().rstrip(',') + ']}')
     ev = [e for e in (ev['traceEvents'] if isinstance(ev, dict) else ev) if e.get('ph') in 'XBbnIi']; ev.sort(key=lambda e: e['ts']); t0 = ev[0]['ts']; print(len(ev), '件')
     from collections import Counter; print(Counter(e['name'] for e in ev).most_common(60))
-    keep = re.compile(r'Throttle|WebRequestProxying|InProgress|NavigationURLLoaderImpl|NavigationRequest|Extension(?:Host|Registr)|EventRouter|Dispatch|Loaded|Unload|Reload')
-    for e in [e for e in ev if keep.search(e['name'])][:400]: print(f"  {(e['ts'] - t0) / 1e6:8.3f} {e.get('pid')} {e['ph']} {e['name']} {json.dumps(e.get('args', {}), ensure_ascii=False)[:200]}")
+    skip = re.compile(r'ProcessInternal.loop|AddThrottle|ScriptInjection|ContentScriptInjection|InProgressRequest|ActiveProcesses|SendRequest|ExtensionFunctionDispatcher')
+    rest = [e for e in ev if e['ts'] - t0 > 8e5 and not skip.search(e['name']) and not ('NavigationThrottle::Will' in e['name'] and e['args'].get('result') == 0 and 'Extension' not in str(e['args']))]
+    for e in rest[:900]:
+        a = json.dumps(e.get('args', {}), ensure_ascii=False); u = re.findall(r'"(?:url|navigation_id|throttle|result|frame_tree_node_id|extension_id)": [^,}]+', a); print(f"  {(e['ts'] - t0) / 1e6:8.3f} {e.get('pid')} {e['ph']} {e['name']} {' '.join(dict.fromkeys(u))[:230]}")
+    print('終わらない通信:'); ids = {}
+    for e in ev:
+        if 'InProgressRequest' in e['name']: ids.setdefault(json.dumps(e['args'].get('request_id', e['args']), sort_keys=True)[:200], []).append((round((e['ts'] - t0) / 1e6, 3), e['name'].split('::')[-1]))
+    for k, v in ids.items():
+        if not any('~' in n for _, n in v): print('  ', k, v[:12])
 
 
 def test_first(d):
