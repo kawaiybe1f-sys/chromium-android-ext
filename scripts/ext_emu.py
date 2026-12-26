@@ -232,7 +232,7 @@ def test_window(d):
 def cold(name, key, start, reps=3):
     """完全に終了してから、start(ページのURL)で開く。"""
     for i in range(reps):
-        n = f'{key}{i}'; view('about:blank'); time.sleep(5); sh(f'am force-stop {P}'); time.sleep(2); t0 = time.time(); start(f'{BASE}/t.html?name={n}')
+        n = f'{key}{i}'; view('about:blank'); time.sleep(5); sh('input keyevent HOME'); time.sleep(3); sh(f'am force-stop {P}'); time.sleep(2); t0 = time.time(); start(f'{BASE}/t.html?name={n}')
         r = page(n, 90); check(f'完全終了の後の最初の読み込み（{name}） {i + 1}回目', good(r), f'{r} {time.time() - t0:.1f}秒')
 
 
