@@ -25,6 +25,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../browser/extensions/api/tabs/tabs_api.cc   |   7 +
  .../browser/extensions/ublock_origin_gate.cc  |   4 +-
  .../browser/api/execute_code_function.cc      |   6 +
+ extensions/common/BUILD.gn                    |   1 +
  extensions/common/ublock_origin.h             |  16 ++
  extensions/renderer/BUILD.gn                  |   2 +
  extensions/renderer/dispatcher.cc             |   6 +
@@ -36,7 +37,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../blink/public/web/web_document_loader.h    |   4 +
  .../renderer/core/loader/document_loader.cc   |   4 +
  .../renderer/core/loader/document_loader.h    |   1 +
- 14 files changed, 332 insertions(+), 6 deletions(-)
+ 15 files changed, 333 insertions(+), 6 deletions(-)
  create mode 100644 extensions/renderer/ublock_scriptlets.cc
  create mode 100644 extensions/renderer/ublock_scriptlets.h
 
@@ -111,6 +112,18 @@ index 8385e540b5..3eb4d05705 100644
  
    mojom::RunLocation run_at = ConvertRunLocation(details_->run_at);
  
+diff --git a/extensions/common/BUILD.gn b/extensions/common/BUILD.gn
+index 4fa27c7a3d..edb940a96b 100644
+--- a/extensions/common/BUILD.gn
++++ b/extensions/common/BUILD.gn
+@@ -64,6 +64,7 @@ source_set("constants_impl") {
+     "//base",
+     "//build:chromeos_buildflags",
+     "//extensions/common:export_impl",
++    "//url",
+   ]
+ 
+   deps = [ "//build:chromecast_buildflags" ]
 diff --git a/extensions/common/ublock_origin.h b/extensions/common/ublock_origin.h
 index 8f25f6ea53..6fcd4a10d5 100644
 --- a/extensions/common/ublock_origin.h
