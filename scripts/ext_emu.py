@@ -215,6 +215,20 @@ def test_incognito(d):
         sh('input keyevent BACK'); time.sleep(2)
 
 
+def test_reopen(d):
+    """シークレットのタブを全部閉じ、開き直しても、落ちずに効くか。"""
+    for i in range(3):
+        before = crashes(); tab = incognito_tab(d, d.targets()); ts = d.targets()
+        if not tab: return check('シークレットのタブを開き直せる', False)
+        ctx = next(t.get('browserContextId') for t in ts if t['targetId'] == tab['targetId'])
+        n = f'reopen{i}'; d.navigate(tab['targetId'], f'{BASE}/t.html?name={n}'); t0 = time.time(); r = page(n, 60)
+        check(f'シークレットを開き直した最初の読み込み {i + 1}回目', good(r), f'{r} {time.time() - t0:.1f}秒')
+        for t in d.targets():
+            if t['type'] == 'page' and t.get('browserContextId') == ctx: d.call('Target.closeTarget', {'targetId': t['targetId']})
+        gone = wait(lambda: not [t for t in d.targets() if t.get('browserContextId') == ctx], 20)
+        check(f'シークレットを閉じると、裏のページも終わり、落ちない {i + 1}回目', gone and crashes() == before, [t['url'][:60] for t in d.targets() if t.get('browserContextId') == ctx])
+
+
 def test_window(d):
     for inc in ('false', 'true'):
         before = crashes(); t = dashboard(d)
@@ -336,7 +350,7 @@ def test_names(d):
 def main():
     threading.Thread(target=ThreadingHTTPServer(('127.0.0.1', PORT), Server).serve_forever, daemon=True).start()
     adb('reverse', f'tcp:{PORT}', f'tcp:{PORT}'); view('about:blank'); time.sleep(10)
-    which = sys.argv[2:] or ['setup', 'normal', 'press', 'incognito', 'window', 'media', 'names', 'cold', 'typed']
+    which = sys.argv[2:] or ['setup', 'normal', 'press', 'incognito', 'reopen', 'window', 'media', 'names', 'cold', 'typed']
     for w in which:
         print(f'=== {w}', flush=True)
         try: adb('forward', '--remove-all'); d = connect(); globals()['test_' + w](d)
