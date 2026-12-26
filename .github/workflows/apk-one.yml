@@ -47,12 +47,17 @@ jobs:
           (( rc == 0 )) || exit $rc; ls -l out/Stock/apks/ChromePublic.apk
           v=third_party/ublock_origin/version.json; if [[ -f $v ]]; then python3 "$GITHUB_WORKSPACE/scripts/ublock-in-apk.py" out/Stock/apks/ChromePublic.apk $v; fi
           python3 -I "$GITHUB_WORKSPACE/scripts/patch_in_apk.py" check out/Stock /tmp/keep "$(ls -d third_party/android_sdk/public/build-tools/*/dexdump | tail -1)" /tmp/all-patches || true
+          if [[ -f third_party/androidx/local_modifications/pdf/BUILD.gn ]]; then echo "PDFの部品の差し替え:"; python3 -I "$GITHUB_WORKSPACE/scripts/class_in_apk.py" out/Stock /tmp/keep "$(ls -d third_party/android_sdk/public/build-tools/*/dexdump | tail -1)" androidx.pdf.adapter.PdfRendererCompatAdapter 'Semaphore;.acquireUninterruptibly' isPdfTextSupported isPlatformSupported || true; fi
           $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n2.log 2>&1 || true; echo "作った後に残る工程:"; python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | head -4
           mkdir -p /tmp/art; cp out/Stock/apks/ChromePublic.apk "/tmp/art/ChromePublic${LABEL:+-$LABEL}.apk"; sha256sum /tmp/art/*
+          mkdir -p /tmp/map; gzip -c out/Stock/apks/ChromePublic.apk.mapping > /tmp/map/mapping.txt.gz || true
           echo "done=1" >> "$GITHUB_OUTPUT"
       - if: steps.b.outputs.done
         uses: actions/upload-artifact@v7
         with: { name: "ChromePublic-one-${{ inputs.profile == 'debug-arm' && 'arm' || 'arm64' }}${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: /tmp/art/*.apk, retention-days: 3, if-no-files-found: error }
+      - if: steps.b.outputs.done     # 難読化した名前を元に戻す対応表（落ちたときの調査用）
+        uses: actions/upload-artifact@v7
+        with: { name: "mapping-${{ github.run_id }}", path: /tmp/map, retention-days: 3 }
       - if: steps.b.outputs.done
         run: scripts/stage.sh pack /cr/pack
       - if: steps.b.outputs.done

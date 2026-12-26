@@ -9,6 +9,7 @@ sha = lambda b: hashlib.sha256(b).hexdigest()[:16]
 find = lambda pat: sorted(glob.glob(f"{out}/{pat}", recursive=True))
 if mode == "keep":
     os.makedirs(keep, exist_ok=True); shutil.copy(apk, keep + "/old.apk")
+    if os.path.exists(apk + ".mapping"): shutil.copy(apk + ".mapping", keep + "/old.mapping")
     for p in OBJS:
         for f in find(p): shutil.copy(f, keep + "/" + os.path.basename(f))
     sys.exit()
@@ -37,7 +38,7 @@ def uses(p):
     with zipfile.ZipFile(p) as z: [z.extract(n, d) for n in z.namelist() if re.fullmatch(r"classes\d*\.dex", n)]
     for f in sorted(os.listdir(d)):
         me = None
-        for l in subprocess.Popen([dexdump, "-d", f"{d}/{f}"], stdout=subprocess.PIPE, text=True, errors="replace").stdout:
+        for l in subprocess.Popen([dexdump, "-d", f"{d}/{f}"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace").stdout:
             m = re.search(r"\|\[[0-9a-f]+\] (\S+?)\.([^.:]+):", l)
             if m: me = (m[1], m[2])
             if "DevTools" in l and "const-string" in l: pass
@@ -50,7 +51,7 @@ for f in j[:40]:
     with zipfile.ZipFile(f) as z:
         c = [n for n in z.namelist() if n.endswith("tabbed_mode/TabbedAppMenuPropertiesDelegate.class")]
         if c:
-            t = z.extract(c[0], keep + "/cls"); s = subprocess.run(["javap", "-p", "-c", t], capture_output=True, text=True).stdout; me = ""; hit = []
+            t = z.extract(c[0], keep + "/cls"); s = subprocess.run([next(iter(glob.glob("third_party/jdk/current/bin/javap")), "javap"), "-p", "-c", t], capture_output=True, text=True).stdout; me = ""; hit = []
             for l in s.splitlines():
                 if re.match(r"  \S.*\(.*\);?$", l): me = re.search(r"(\w+)\(", l)[1]
                 if "buildDevToolsItem" in l: hit.append(me)
