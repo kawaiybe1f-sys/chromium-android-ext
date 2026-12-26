@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 16:29:34 +0000
-Subject: [PATCH 27/28] Name the menu item that darkens one site for what it
+Subject: [PATCH 27/29] Name the menu item that darkens one site for what it
  does
 
 "Dark theme" next to "Night mode" did not tell which one is for the

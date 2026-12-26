@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 18:46:29 +0000
+Subject: [PATCH 29/29] Start the background pages of extensions in Incognito
+ on Android
+
+A split mode extension runs separately in Incognito, and its background
+page starts with the first Incognito window. ChromeProcessManagerDelegate
+does that, but Android had no such delegate, so these extensions did not
+run in Incognito at all. Use the same delegate as other platforms. It also
+closes the pages before their profile goes away.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ chrome/browser/extensions/BUILD.gn                         | 4 ++--
+ .../browser/extensions/chrome_extensions_browser_client.h  | 2 +-
+ .../extensions/chrome_extensions_browser_client_android.cc | 7 ++++++-
+ .../browser/extensions/chrome_process_manager_delegate.cc  | 2 +-
+ 4 files changed, 10 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
+index caa3adc646..850e460c7f 100644
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -301,6 +301,8 @@ source_set("extensions") {
+     "chrome_extensions_browser_interface_binders.cc",
+     "chrome_extensions_browser_interface_binders.h",
+     "chrome_kiosk_delegate.h",
++    "chrome_process_manager_delegate.cc",
++    "chrome_process_manager_delegate.h",
+     "chrome_url_request_util.cc",
+     "chrome_url_request_util.h",
+     "chrome_zipfile_installer.cc",
+@@ -889,8 +891,6 @@ source_set("extensions") {
+       "app_tab_helper.h",
+       "chrome_app_sorting.cc",
+       "chrome_app_sorting.h",
+-      "chrome_process_manager_delegate.cc",
+-      "chrome_process_manager_delegate.h",
+       "device_permissions_dialog_controller.cc",
+       "device_permissions_dialog_controller.h",
+       "extension_disabled_ui_desktop.cc",
+diff --git a/chrome/browser/extensions/chrome_extensions_browser_client.h b/chrome/browser/extensions/chrome_extensions_browser_client.h
+index d71c2cd862..2263386861 100644
+--- a/chrome/browser/extensions/chrome_extensions_browser_client.h
++++ b/chrome/browser/extensions/chrome_extensions_browser_client.h
+@@ -399,7 +399,7 @@ class ChromeExtensionsBrowserClient : public ExtensionsBrowserClient {
+       base::ListValue args,
+       const std::string& extra);
+ 
+-  // Support for ProcessManager. May be null on some platforms (e.g. Android).
++  // Support for ProcessManager.
+   std::unique_ptr<ChromeProcessManagerDelegate> process_manager_delegate_;
+ 
+   // May be null on some platforms (e.g. Android).
+diff --git a/chrome/browser/extensions/chrome_extensions_browser_client_android.cc b/chrome/browser/extensions/chrome_extensions_browser_client_android.cc
+index 7a02669ad4..c3d78d0c51 100644
+--- a/chrome/browser/extensions/chrome_extensions_browser_client_android.cc
++++ b/chrome/browser/extensions/chrome_extensions_browser_client_android.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ #include <utility>
+ 
++#include "chrome/browser/extensions/chrome_process_manager_delegate.h"
+ #include "chrome/browser/extensions/error_console/error_console.h"
+ #include "chrome/browser/extensions/user_script_listener.h"
+ #include "chrome/browser/ui/webui/devtools/devtools_ui.h"
+@@ -65,6 +66,9 @@ using content::BrowserThread;
+ namespace extensions {
+ 
+ void ChromeExtensionsBrowserClient::Init() {
++  // Starts the background pages of split mode extensions along with Incognito.
++  process_manager_delegate_ = std::make_unique<ChromeProcessManagerDelegate>();
++
+   // Must occur after g_browser_process is initialized.
+   user_script_listener_ = std::make_unique<UserScriptListener>();
+   // Full safe browsing is not supported so use a stub delegate.
+@@ -74,11 +78,12 @@ void ChromeExtensionsBrowserClient::Init() {
+ void ChromeExtensionsBrowserClient::StartTearDown() {
+   TearDownServiceWorkerStartupDeferral();
+   user_script_listener_->StartTearDown();
++  process_manager_delegate_->StartTearDown();
+ }
+ 
+ ProcessManagerDelegate*
+ ChromeExtensionsBrowserClient::GetProcessManagerDelegate() const {
+-  return nullptr;
++  return process_manager_delegate_.get();
+ }
+ 
+ mojo::PendingRemote<network::mojom::URLLoaderFactory>
+diff --git a/chrome/browser/extensions/chrome_process_manager_delegate.cc b/chrome/browser/extensions/chrome_process_manager_delegate.cc
+index c58f0c25c3..4d5861ab01 100644
+--- a/chrome/browser/extensions/chrome_process_manager_delegate.cc
++++ b/chrome/browser/extensions/chrome_process_manager_delegate.cc
+@@ -14,7 +14,6 @@
+ #include "chrome/browser/profiles/profile_manager.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+-#include "components/user_manager/user_manager.h"
+ #include "extensions/browser/extensions_browser_client.h"
+ #include "extensions/browser/process_manager.h"
+ #include "extensions/browser/process_manager_factory.h"
+@@ -25,6 +24,7 @@
+ #include "ash/constants/ash_switches.h"
+ #include "chrome/browser/extensions/component_extensions_allowlist/allowlist.h"
+ #include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
++#include "components/user_manager/user_manager.h"
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
