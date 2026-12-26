@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 17:24:26 +0000
-Subject: [PATCH 07/14] Fit chrome://extensions to phone screens
+Subject: [PATCH 07/15] Fit chrome://extensions to phone screens
 
 Kiwi Browser also set the viewport of this page. The cards use the
 whole width and the developer buttons scroll sideways.

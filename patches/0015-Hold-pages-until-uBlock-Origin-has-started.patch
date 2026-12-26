@@ -1,0 +1,598 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 06:03:38 +0000
+Subject: [PATCH 15/15] Hold pages until uBlock Origin has started
+
+The tabs that were open last time load as the browser starts, before
+uBlock Origin has read its filters, so ads and scripts of the first
+pages got through. Hold http(s) navigations in every frame until it
+listens to webRequest.onHeadersReceived, which it does once its filters
+are in place. The hold ends if the extension is turned off, removed or
+fails to install, and after 15 seconds in any case. The first
+installation and Incognito are covered.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ ...ent_browser_client_navigation_throttles.cc |   3 +
+ chrome/browser/extensions/BUILD.gn            |   4 +
+ .../bundled_ublock_origin_loader.cc           |  10 ++
+ .../extensions/external_provider_manager.cc   |   7 +
+ ...browser_context_keyed_service_factories.cc |   2 +
+ .../browser/extensions/ublock_origin_gate.cc  | 165 ++++++++++++++++++
+ .../browser/extensions/ublock_origin_gate.h   |  96 ++++++++++
+ .../extensions/ublock_origin_gate_factory.cc  |  59 +++++++
+ .../extensions/ublock_origin_gate_factory.h   |  45 +++++
+ extensions/common/BUILD.gn                    |   1 +
+ extensions/common/ublock_origin.h             |  25 +++
+ 11 files changed, 417 insertions(+)
+ create mode 100644 chrome/browser/extensions/ublock_origin_gate.cc
+ create mode 100644 chrome/browser/extensions/ublock_origin_gate.h
+ create mode 100644 chrome/browser/extensions/ublock_origin_gate_factory.cc
+ create mode 100644 chrome/browser/extensions/ublock_origin_gate_factory.h
+ create mode 100644 extensions/common/ublock_origin.h
+
+diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
+index ef7b24c09e..b0979a1fa9 100644
+--- a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
++++ b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
+@@ -183,6 +183,7 @@
+ #include "chrome/browser/agents/agent_navigation_throttle.h"
+ #include "chrome/browser/enterprise/incognito/incognito_navigation_throttle.h"
+ #include "chrome/browser/extensions/chrome_content_browser_client_extensions_part.h"
++#include "chrome/browser/extensions/ublock_origin_gate.h"
+ #include "chrome/browser/extensions/user_script_listener.h"
+ #include "extensions/browser/extension_navigation_throttle.h"
+ #include "extensions/browser/extensions_browser_client.h"
+@@ -379,6 +380,8 @@ void CreateAndAddChromeThrottlesForNavigation(
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   if (!extensions::ChromeContentBrowserClientExtensionsPart::
+           AreExtensionsDisabledForProfile(profile)) {
++    extensions::UblockOriginGate::MaybeCreateAndAddThrottle(registry);
++
+     registry.AddThrottle(
+         std::make_unique<extensions::ExtensionNavigationThrottle>(registry));
+ 
+diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
+index a431dd6356..caa3adc646 100644
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -502,6 +502,10 @@ source_set("extensions") {
+     "updater/chrome_update_client_config.h",
+     "updater/extension_update_client_command_line_config_policy.cc",
+     "updater/extension_update_client_command_line_config_policy.h",
++    "ublock_origin_gate.cc",
++    "ublock_origin_gate.h",
++    "ublock_origin_gate_factory.cc",
++    "ublock_origin_gate_factory.h",
+     "updater/extension_updater.cc",
+     "updater/extension_updater.h",
+     "updater/extension_updater_factory.cc",
+diff --git a/chrome/browser/extensions/bundled_ublock_origin_loader.cc b/chrome/browser/extensions/bundled_ublock_origin_loader.cc
+index bfe62cff17..f419cb5d83 100644
+--- a/chrome/browser/extensions/bundled_ublock_origin_loader.cc
++++ b/chrome/browser/extensions/bundled_ublock_origin_loader.cc
+@@ -23,6 +23,7 @@
+ #include "base/version.h"
+ #include "chrome/browser/extensions/bundled_ublock_origin_buildflags.h"
+ #include "chrome/browser/extensions/external_provider_impl.h"
++#include "chrome/browser/extensions/ublock_origin_gate.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "components/pref_registry/pref_registry_syncable.h"
+ #include "components/prefs/pref_service.h"
+@@ -32,9 +33,11 @@
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/manifest_constants.h"
+ #include "extensions/common/mojom/manifest.mojom-shared.h"
++#include "extensions/common/ublock_origin.h"
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ static_assert(BUILDFLAG(ENABLE_BUNDLED_UBLOCK_ORIGIN));
++static_assert(extensions::IsUblockOrigin(BUILDFLAG(UBLOCK_ORIGIN_ID)));
+ 
+ namespace extensions {
+ 
+@@ -138,6 +141,10 @@ void BundledUblockOriginLoader::StartLoading() {
+   }
+ 
+   // Pages wait for the first installation, so do not leave it for later.
++  UblockOriginGate* gate = UblockOriginGate::Get(profile_);
++  if (gate && !installed) {
++    gate->OnInstallStarted();
++  }
+   base::ThreadPool::PostTaskAndReplyWithResult(
+       FROM_HERE,
+       {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+@@ -158,6 +165,9 @@ void BundledUblockOriginLoader::OnPackageReady(const base::FilePath& crx_path) {
+   if (path.empty()) {
+     if (!ExtensionPrefs::Get(profile_)->GetInstalledExtensionInfo(
+             BUILDFLAG(UBLOCK_ORIGIN_ID))) {
++      if (UblockOriginGate* gate = UblockOriginGate::Get(profile_)) {
++        gate->OnInstallFailed();
++      }
+       LoadFinished(base::DictValue());
+       return;
+     }
+diff --git a/chrome/browser/extensions/external_provider_manager.cc b/chrome/browser/extensions/external_provider_manager.cc
+index 37812fef16..5dbf300bfb 100644
+--- a/chrome/browser/extensions/external_provider_manager.cc
++++ b/chrome/browser/extensions/external_provider_manager.cc
+@@ -25,6 +25,7 @@
+ #include "chrome/browser/extensions/forced_extensions/install_stage_tracker_factory.h"
+ #include "chrome/browser/extensions/installed_loader.h"
+ #include "chrome/browser/extensions/low_trust_policy_install_block_manager.h"
++#include "chrome/browser/extensions/ublock_origin_gate.h"
+ #include "chrome/browser/extensions/updater/extension_updater.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/common/extensions/extension_constants.h"
+@@ -47,6 +48,7 @@
+ #include "extensions/common/constants.h"
+ #include "extensions/common/extension.h"
+ #include "extensions/common/manifest.h"
++#include "extensions/common/ublock_origin.h"
+ #include "extensions/common/verifier_formats.h"
+ #include "url/gurl.h"
+ 
+@@ -513,6 +515,11 @@ void ExternalProviderManager::InstallationFromExternalFileFinished(
+     // pending extension manager. For successful installations this is done
+     // in OnExtensionInstalled handler.
+     pending_extension_manager_->Remove(extension_id);
++    if (IsUblockOrigin(extension_id)) {
++      if (UblockOriginGate* gate = UblockOriginGate::Get(context_)) {
++        gate->OnInstallFailed();
++      }
++    }
+   }
+ }
+ 
+diff --git a/chrome/browser/extensions/keyed_services/chrome_browser_context_keyed_service_factories.cc b/chrome/browser/extensions/keyed_services/chrome_browser_context_keyed_service_factories.cc
+index 78d6005af0..040d84854a 100644
+--- a/chrome/browser/extensions/keyed_services/chrome_browser_context_keyed_service_factories.cc
++++ b/chrome/browser/extensions/keyed_services/chrome_browser_context_keyed_service_factories.cc
+@@ -29,6 +29,7 @@
+ #include "chrome/browser/extensions/install_verifier_factory.h"
+ #include "chrome/browser/extensions/menu_manager_factory.h"
+ #include "chrome/browser/extensions/shared_module_service_factory.h"
++#include "chrome/browser/extensions/ublock_origin_gate_factory.h"
+ #include "chrome/browser/extensions/sync/account_extension_tracker.h"
+ #include "chrome/browser/extensions/sync/extension_sync_service_factory.h"
+ #include "chrome/browser/extensions/updater/extension_updater_factory.h"
+@@ -81,6 +82,7 @@ void EnsureChromeBrowserContextKeyedServiceFactoriesBuilt() {
+   extensions::MenuManagerFactory::GetInstance();
+   extensions::PermissionsUpdater::EnsureAssociatedFactoryBuilt();
+   extensions::SharedModuleServiceFactory::GetInstance();
++  extensions::UblockOriginGateFactory::GetInstance();
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+ #if BUILDFLAG(ENABLE_PLUGINS)
+diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
+new file mode 100644
+index 0000000000..c20e92ccfb
+--- /dev/null
++++ b/chrome/browser/extensions/ublock_origin_gate.cc
+@@ -0,0 +1,165 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/extensions/ublock_origin_gate.h"
++
++#include <memory>
++#include <utility>
++
++#include "base/logging.h"
++#include "chrome/browser/extensions/ublock_origin_gate_factory.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/navigation_throttle.h"
++#include "content/public/browser/navigation_throttle_registry.h"
++#include "content/public/browser/web_contents.h"
++#include "extensions/browser/extension_util.h"
++#include "extensions/common/extension.h"
++#include "extensions/common/ublock_origin.h"
++#include "url/gurl.h"
++
++namespace extensions {
++
++namespace {
++
++constexpr char kReadyEvent[] = "webRequest.onHeadersReceived";
++
++}  // namespace
++
++class UblockOriginGate::Throttle : public content::NavigationThrottle {
++ public:
++  explicit Throttle(content::NavigationThrottleRegistry& registry)
++      : NavigationThrottle(registry) {}
++  Throttle(const Throttle&) = delete;
++  Throttle& operator=(const Throttle&) = delete;
++
++  void Release() {
++    released_ = true;
++    if (deferring_) {
++      deferring_ = false;
++      Resume();
++    }
++  }
++
++  // content::NavigationThrottle:
++  ThrottleCheckResult WillStartRequest() override {
++    if (released_) {
++      return PROCEED;
++    }
++    deferring_ = true;
++    return DEFER;
++  }
++
++  const char* GetNameForLogging() override {
++    return "UblockOriginGate::Throttle";
++  }
++
++  base::WeakPtr<Throttle> AsWeakPtr() { return weak_factory_.GetWeakPtr(); }
++
++ private:
++  bool released_ = false;
++  bool deferring_ = false;
++  base::WeakPtrFactory<Throttle> weak_factory_{this};
++};
++
++UblockOriginGate::UblockOriginGate(content::BrowserContext* context)
++    : context_(context) {
++  ExtensionRegistry* registry = ExtensionRegistry::Get(context);
++  registry_observation_.Observe(registry);
++  EventRouter::Get(context)->RegisterObserver(this, kReadyEvent);
++  // An Incognito profile starts after the extensions have been loaded.
++  for (const scoped_refptr<const Extension>& extension :
++       registry->enabled_extensions()) {
++    if (RunsHere(*extension)) {
++      Close();
++    }
++  }
++}
++
++UblockOriginGate::~UblockOriginGate() = default;
++
++// static
++UblockOriginGate* UblockOriginGate::Get(content::BrowserContext* context) {
++  return UblockOriginGateFactory::GetForBrowserContext(context);
++}
++
++// static
++void UblockOriginGate::MaybeCreateAndAddThrottle(
++    content::NavigationThrottleRegistry& registry) {
++  content::NavigationHandle& handle = registry.GetNavigationHandle();
++  if (!handle.GetURL().SchemeIsHTTPOrHTTPS()) {
++    return;
++  }
++  UblockOriginGate* gate = Get(handle.GetWebContents()->GetBrowserContext());
++  if (!gate || !gate->timer_.IsRunning()) {
++    return;
++  }
++  auto throttle = std::make_unique<Throttle>(registry);
++  gate->throttles_.push_back(throttle->AsWeakPtr());
++  registry.AddThrottle(std::move(throttle));
++}
++
++void UblockOriginGate::OnInstallStarted() {
++  Close();
++}
++
++void UblockOriginGate::OnInstallFailed() {
++  Open();
++}
++
++void UblockOriginGate::Shutdown() {
++  registry_observation_.Reset();
++  EventRouter::Get(context_)->UnregisterObserver(this);
++  timer_.Stop();
++  throttles_.clear();
++}
++
++void UblockOriginGate::OnExtensionLoaded(content::BrowserContext* context,
++                                         const Extension* extension) {
++  if (RunsHere(*extension)) {
++    Close();
++  }
++}
++
++void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
++                                           const Extension* extension,
++                                           UnloadedExtensionReason reason) {
++  if (IsUblockOrigin(extension->id())) {
++    Open();
++  }
++}
++
++void UblockOriginGate::OnListenerAdded(const EventListenerInfo& details) {
++  if (IsUblockOrigin(details.extension_id) && !details.is_lazy &&
++      details.browser_context == context_) {
++    Open();
++  }
++}
++
++bool UblockOriginGate::RunsHere(const Extension& extension) const {
++  return IsUblockOrigin(extension.id()) &&
++         (!context_->IsOffTheRecord() ||
++          util::IsIncognitoEnabled(&extension, context_));
++}
++
++void UblockOriginGate::Close() {
++  timer_.Start(FROM_HERE, kTimeout, this, &UblockOriginGate::OnTimeout);
++}
++
++void UblockOriginGate::Open() {
++  timer_.Stop();
++  for (base::WeakPtr<Throttle>& throttle : std::exchange(throttles_, {})) {
++    if (throttle) {
++      throttle->Release();
++    }
++  }
++}
++
++void UblockOriginGate::OnTimeout() {
++  LOG(WARNING) << "uBlock Origin is taking long to start. Loading pages "
++                  "without waiting for it.";
++  Open();
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/extensions/ublock_origin_gate.h b/chrome/browser/extensions/ublock_origin_gate.h
+new file mode 100644
+index 0000000000..a1f562498e
+--- /dev/null
++++ b/chrome/browser/extensions/ublock_origin_gate.h
+@@ -0,0 +1,96 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXTENSIONS_UBLOCK_ORIGIN_GATE_H_
++#define CHROME_BROWSER_EXTENSIONS_UBLOCK_ORIGIN_GATE_H_
++
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/scoped_observation.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "components/keyed_service/core/keyed_service.h"
++#include "extensions/browser/event_router.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_registry_observer.h"
++#include "extensions/browser/unloaded_extension_reason.h"
++#include "extensions/buildflags/buildflags.h"
++
++static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
++
++namespace content {
++class BrowserContext;
++class NavigationThrottleRegistry;
++}  // namespace content
++
++namespace extensions {
++
++class Extension;
++
++// Holds the pages of a profile while uBlock Origin is starting.
++//
++// Background pages start at the same time as the tabs that were open last time,
++// so the first pages would load before uBlock Origin has its filters. It starts
++// to listen to webRequest.onHeadersReceived when it has them, which tells when
++// to let go. A page is never held for good: the hold ends when the extension is
++// disabled, removed or fails to install, and after `kTimeout` in any case.
++//
++// An Incognito profile has a gate of its own, since uBlock Origin runs there
++// separately, and only if the user allowed it to.
++class UblockOriginGate : public KeyedService,
++                         public ExtensionRegistryObserver,
++                         public EventRouter::Observer {
++ public:
++  static constexpr base::TimeDelta kTimeout = base::Seconds(15);
++
++  explicit UblockOriginGate(content::BrowserContext* context);
++  UblockOriginGate(const UblockOriginGate&) = delete;
++  UblockOriginGate& operator=(const UblockOriginGate&) = delete;
++  ~UblockOriginGate() override;
++
++  static UblockOriginGate* Get(content::BrowserContext* context);
++
++  // Holds the navigation if uBlock Origin is still starting.
++  static void MaybeCreateAndAddThrottle(
++      content::NavigationThrottleRegistry& registry);
++
++  // The first installation counts as a part of the start.
++  void OnInstallStarted();
++  void OnInstallFailed();
++
++  // KeyedService:
++  void Shutdown() override;
++
++  // ExtensionRegistryObserver:
++  void OnExtensionLoaded(content::BrowserContext* context,
++                         const Extension* extension) override;
++  void OnExtensionUnloaded(content::BrowserContext* context,
++                           const Extension* extension,
++                           UnloadedExtensionReason reason) override;
++
++  // EventRouter::Observer:
++  void OnListenerAdded(const EventListenerInfo& details) override;
++
++ private:
++  class Throttle;
++
++  bool RunsHere(const Extension& extension) const;
++  void Close();
++  void Open();
++  void OnTimeout();
++
++  const raw_ptr<content::BrowserContext> context_;
++  base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
++      registry_observation_{this};
++
++  // Runs while pages are held.
++  base::OneShotTimer timer_;
++  std::vector<base::WeakPtr<Throttle>> throttles_;
++};
++
++}  // namespace extensions
++
++#endif  // CHROME_BROWSER_EXTENSIONS_UBLOCK_ORIGIN_GATE_H_
+diff --git a/chrome/browser/extensions/ublock_origin_gate_factory.cc b/chrome/browser/extensions/ublock_origin_gate_factory.cc
+new file mode 100644
+index 0000000000..240d41224a
+--- /dev/null
++++ b/chrome/browser/extensions/ublock_origin_gate_factory.cc
+@@ -0,0 +1,59 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/extensions/ublock_origin_gate_factory.h"
++
++#include "chrome/browser/extensions/chrome_content_browser_client_extensions_part.h"
++#include "chrome/browser/extensions/ublock_origin_gate.h"
++#include "chrome/browser/profiles/profile.h"
++#include "extensions/browser/event_router_factory.h"
++#include "extensions/browser/extension_prefs_factory.h"
++#include "extensions/browser/extension_registry_factory.h"
++
++namespace extensions {
++
++// static
++UblockOriginGate* UblockOriginGateFactory::GetForBrowserContext(
++    content::BrowserContext* context) {
++  return static_cast<UblockOriginGate*>(
++      GetInstance()->GetServiceForBrowserContext(context, /*create=*/true));
++}
++
++// static
++UblockOriginGateFactory* UblockOriginGateFactory::GetInstance() {
++  static base::NoDestructor<UblockOriginGateFactory> instance;
++  return instance.get();
++}
++
++UblockOriginGateFactory::UblockOriginGateFactory()
++    : ProfileKeyedServiceFactory(
++          "UblockOriginGate",
++          ProfileSelections::BuildForRegularAndIncognito()) {
++  DependsOn(EventRouterFactory::GetInstance());
++  DependsOn(ExtensionPrefsFactory::GetInstance());
++  DependsOn(ExtensionRegistryFactory::GetInstance());
++}
++
++UblockOriginGateFactory::~UblockOriginGateFactory() = default;
++
++std::unique_ptr<KeyedService>
++UblockOriginGateFactory::BuildServiceInstanceForBrowserContext(
++    content::BrowserContext* context) const {
++  if (ChromeContentBrowserClientExtensionsPart::AreExtensionsDisabledForProfile(
++          Profile::FromBrowserContext(context))) {
++    return nullptr;
++  }
++  return std::make_unique<UblockOriginGate>(context);
++}
++
++bool UblockOriginGateFactory::ServiceIsCreatedWithBrowserContext() const {
++  // The gate has to be there before the extensions are loaded.
++  return true;
++}
++
++bool UblockOriginGateFactory::ServiceIsNULLWhileTesting() const {
++  return true;
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/extensions/ublock_origin_gate_factory.h b/chrome/browser/extensions/ublock_origin_gate_factory.h
+new file mode 100644
+index 0000000000..e77dc796c0
+--- /dev/null
++++ b/chrome/browser/extensions/ublock_origin_gate_factory.h
+@@ -0,0 +1,45 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXTENSIONS_UBLOCK_ORIGIN_GATE_FACTORY_H_
++#define CHROME_BROWSER_EXTENSIONS_UBLOCK_ORIGIN_GATE_FACTORY_H_
++
++#include <memory>
++
++#include "base/no_destructor.h"
++#include "chrome/browser/profiles/profile_keyed_service_factory.h"
++#include "extensions/buildflags/buildflags.h"
++
++static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
++
++namespace extensions {
++
++class UblockOriginGate;
++
++class UblockOriginGateFactory : public ProfileKeyedServiceFactory {
++ public:
++  UblockOriginGateFactory(const UblockOriginGateFactory&) = delete;
++  UblockOriginGateFactory& operator=(const UblockOriginGateFactory&) = delete;
++
++  // Null for profiles that have no extensions.
++  static UblockOriginGate* GetForBrowserContext(
++      content::BrowserContext* context);
++  static UblockOriginGateFactory* GetInstance();
++
++ private:
++  friend base::NoDestructor<UblockOriginGateFactory>;
++
++  UblockOriginGateFactory();
++  ~UblockOriginGateFactory() override;
++
++  // ProfileKeyedServiceFactory:
++  std::unique_ptr<KeyedService> BuildServiceInstanceForBrowserContext(
++      content::BrowserContext* context) const override;
++  bool ServiceIsCreatedWithBrowserContext() const override;
++  bool ServiceIsNULLWhileTesting() const override;
++};
++
++}  // namespace extensions
++
++#endif  // CHROME_BROWSER_EXTENSIONS_UBLOCK_ORIGIN_GATE_FACTORY_H_
+diff --git a/extensions/common/BUILD.gn b/extensions/common/BUILD.gn
+index fb6132c9e8..4fa27c7a3d 100644
+--- a/extensions/common/BUILD.gn
++++ b/extensions/common/BUILD.gn
+@@ -57,6 +57,7 @@ source_set("constants_impl") {
+     "constants.cc",
+     "constants.h",
+     "logging_constants.h",
++    "ublock_origin.h",
+   ]
+ 
+   public_deps = [
+diff --git a/extensions/common/ublock_origin.h b/extensions/common/ublock_origin.h
+new file mode 100644
+index 0000000000..8f25f6ea53
+--- /dev/null
++++ b/extensions/common/ublock_origin.h
+@@ -0,0 +1,25 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef EXTENSIONS_COMMON_UBLOCK_ORIGIN_H_
++#define EXTENSIONS_COMMON_UBLOCK_ORIGIN_H_
++
++#include <array>
++#include <string_view>
++
++namespace extensions {
++
++// The development build signed by its author, and the one in the web store.
++inline constexpr std::array<std::string_view, 2> kUblockOriginIds = {
++    "fkgkibajhfbepljeaefdnfnegdcjomkh",
++    "cjpalhdlnbpafiamejdnhcphjbkeiagm",
++};
++
++constexpr bool IsUblockOrigin(std::string_view id) {
++  return id == kUblockOriginIds[0] || id == kUblockOriginIds[1];
++}
++
++}  // namespace extensions
++
++#endif  // EXTENSIONS_COMMON_UBLOCK_ORIGIN_H_
