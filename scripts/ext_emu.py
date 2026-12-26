@@ -396,7 +396,7 @@ def test_press(d):
             sh(f'input swipe {w // 2} {py} {w // 2} {py} 2500'); time.sleep(1); seen = d.eval(t['targetId'], 'seen.join()')
             if 'pointerdown' in seen: break
             print('  指がページに届いていない', flush=True); time.sleep(2)
-         shot('press-' + ('video' if menu else 'over'))
+        shot('press-' + ('video' if menu else 'over'))
         check(f'{name}の長押しで{"メニューが出る" if menu else "指が切られない"}', 'pointerdown' in seen and ('pointercancel' in seen) == menu, seen)
         sh('input keyevent BACK') if 'pointercancel' in seen else None; time.sleep(2)
 
