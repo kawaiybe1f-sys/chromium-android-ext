@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 06:07:40 +0000
-Subject: [PATCH 16/20] Let uBlock Origin run its scriptlets before the scripts
+Subject: [PATCH 16/21] Let uBlock Origin run its scriptlets before the scripts
  of a page
 
 In Manifest V2, uBlock Origin injects its scriptlets when it hears of

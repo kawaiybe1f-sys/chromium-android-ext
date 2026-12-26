@@ -1,0 +1,589 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 13:20:54 +0000
+Subject: [PATCH 21/21] Run uBlock Origin scriptlets in frames without an
+ address
+
+A page can create an iframe and take the pristine functions of its window
+in the same task. uBlock Origin only hears of the frame later, and asks for
+its scriptlets too late. A popup without an address, or one inside of a
+cross-site frame, didn't get them at all, since they are chosen by the
+address of the document.
+
+Run the scriptlets of the parent or the opener in such a document as soon
+as it exists, before the page gets hold of it. Tell them the address of the
+page that created it. This covers empty frames and popups, srcdoc, blob:,
+data: and javascript: documents, and frames nested in them. If the creator
+is in another process, hold the document until uBlock Origin has had its
+turn, as for other pages.
+
+Also don't hold a document that replaced another one without a navigation,
+like the result of a javascript: URL. It waited for the timeout.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../browser/extensions/api/tabs/tabs_api.cc   |   7 +
+ .../browser/extensions/ublock_origin_gate.cc  |   4 +-
+ .../browser/api/execute_code_function.cc      |   6 +
+ extensions/common/ublock_origin.h             |  16 ++
+ extensions/renderer/BUILD.gn                  |   2 +
+ extensions/renderer/dispatcher.cc             |   6 +
+ extensions/renderer/extension_frame_helper.cc |  19 +-
+ extensions/renderer/extension_frame_helper.h  |   7 +
+ .../renderer/programmatic_script_injector.cc  |   7 +-
+ extensions/renderer/ublock_scriptlets.cc      | 176 ++++++++++++++++++
+ extensions/renderer/ublock_scriptlets.h       |  79 ++++++++
+ .../blink/public/web/web_document_loader.h    |   4 +
+ .../renderer/core/loader/document_loader.cc   |   4 +
+ .../renderer/core/loader/document_loader.h    |   1 +
+ 14 files changed, 332 insertions(+), 6 deletions(-)
+ create mode 100644 extensions/renderer/ublock_scriptlets.cc
+ create mode 100644 extensions/renderer/ublock_scriptlets.h
+
+diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
+index c0ca0f2368..76016ac549 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -71,6 +71,7 @@
+ #include "extensions/common/manifest_handlers/incognito_info.h"
+ #include "extensions/common/mojom/api_permission_id.mojom-shared.h"
+ #include "extensions/common/permissions/permissions_data.h"
++#include "extensions/common/ublock_origin.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "services/metrics/public/cpp/ukm_recorder.h"
+ #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
+@@ -2952,6 +2953,12 @@ bool ExecuteCodeInTabFunction::CanExecuteScriptOnPage(std::string* error) {
+   // programmatic content scripts at about:-URLs for allowed origins.
+   GURL effective_document_url(render_frame_host->GetLastCommittedURL());
+   bool is_about_url = effective_document_url.SchemeIs(url::kAboutScheme);
++  if (IsUblockOrigin(extension()->id()) &&
++      TakesAddressFromCreator(effective_document_url) &&
++      details_->match_about_blank.value_or(false)) {
++    // The renderer checks the origin of the page that created the document.
++    return true;
++  }
+   if (is_about_url && details_->match_about_blank &&
+       *details_->match_about_blank) {
+     effective_document_url =
+diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
+index 8b136d5f4f..844db5a03e 100644
+--- a/chrome/browser/extensions/ublock_origin_gate.cc
++++ b/chrome/browser/extensions/ublock_origin_gate.cc
+@@ -114,7 +114,7 @@ void UblockOriginGate::DispatchCommit(content::NavigationHandle* handle,
+                                       base::FunctionRef<void()> dispatch) {
+   UblockOriginGate* gate = Get(handle->GetWebContents()->GetBrowserContext());
+   if (!gate || handle->IsSameDocument() ||
+-      !handle->GetURL().SchemeIsHTTPOrHTTPS()) {
++      !WaitsForUblockOrigin(handle->GetURL())) {
+     dispatch();
+     return;
+   }
+@@ -138,7 +138,7 @@ void UblockOriginGate::DispatchCommit(content::NavigationHandle* handle,
+ void UblockOriginGate::ReleaseDocument(content::RenderFrameHost* frame) {
+   const ExtensionSet& extensions =
+       ExtensionRegistry::Get(frame->GetBrowserContext())->enabled_extensions();
+-  if (!frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
++  if (!WaitsForUblockOrigin(frame->GetLastCommittedURL()) ||
+       std::ranges::none_of(kUblockOriginIds, [&](std::string_view id) {
+         return extensions.Contains(ExtensionId(id));
+       })) {
+diff --git a/extensions/browser/api/execute_code_function.cc b/extensions/browser/api/execute_code_function.cc
+index 8385e540b5..3eb4d05705 100644
+--- a/extensions/browser/api/execute_code_function.cc
++++ b/extensions/browser/api/execute_code_function.cc
+@@ -20,6 +20,7 @@
+ #include "extensions/common/extension_resource.h"
+ #include "extensions/common/mojom/css_origin.mojom-shared.h"
+ #include "extensions/common/mojom/run_location.mojom-shared.h"
++#include "extensions/common/ublock_origin.h"
+ #include "extensions/common/utils/content_script_utils.h"
+ #include "extensions/common/utils/extension_types_utils.h"
+ 
+@@ -97,6 +98,11 @@ bool ExecuteCodeFunction::Execute(const std::string& code_string,
+           ? mojom::MatchOriginAsFallbackBehavior::
+                 kMatchForAboutSchemeAndClimbTree
+           : mojom::MatchOriginAsFallbackBehavior::kNever;
++  if (details_->match_about_blank.value_or(false) && extension() &&
++      IsUblockOrigin(extension()->id())) {
++    // Reach blob:, data: and sandboxed documents too.
++    match_about_blank = mojom::MatchOriginAsFallbackBehavior::kAlways;
++  }
+ 
+   mojom::RunLocation run_at = ConvertRunLocation(details_->run_at);
+ 
+diff --git a/extensions/common/ublock_origin.h b/extensions/common/ublock_origin.h
+index 8f25f6ea53..6fcd4a10d5 100644
+--- a/extensions/common/ublock_origin.h
++++ b/extensions/common/ublock_origin.h
+@@ -8,6 +8,9 @@
+ #include <array>
+ #include <string_view>
+ 
++#include "url/gurl.h"
++#include "url/url_constants.h"
++
+ namespace extensions {
+ 
+ // The development build signed by its author, and the one in the web store.
+@@ -20,6 +23,19 @@ constexpr bool IsUblockOrigin(std::string_view id) {
+   return id == kUblockOriginIds[0] || id == kUblockOriginIds[1];
+ }
+ 
++// Whether a document at `url` belongs to the page that created it, since the
++// address says nothing about where it comes from.
++inline bool TakesAddressFromCreator(const GURL& url) {
++  return url.SchemeIs(url::kAboutScheme) || url.SchemeIs(url::kBlobScheme) ||
++         url.SchemeIs(url::kDataScheme) || url.SchemeIs(url::kJavaScriptScheme);
++}
++
++// Whether uBlock Origin may inject its scriptlets into a document at `url` as it
++// is committed, so that the document waits for them.
++inline bool WaitsForUblockOrigin(const GURL& url) {
++  return url.SchemeIsHTTPOrHTTPS() || TakesAddressFromCreator(url);
++}
++
+ }  // namespace extensions
+ 
+ #endif  // EXTENSIONS_COMMON_UBLOCK_ORIGIN_H_
+diff --git a/extensions/renderer/BUILD.gn b/extensions/renderer/BUILD.gn
+index bda1c012b4..f2bf514068 100644
+--- a/extensions/renderer/BUILD.gn
++++ b/extensions/renderer/BUILD.gn
+@@ -217,6 +217,8 @@ source_set("renderer") {
+     "test_features_native_handler.cc",
+     "test_features_native_handler.h",
+     "trace_util.h",
++    "ublock_scriptlets.cc",
++    "ublock_scriptlets.h",
+     "user_gestures_native_handler.cc",
+     "user_gestures_native_handler.h",
+     "user_script_injector.cc",
+diff --git a/extensions/renderer/dispatcher.cc b/extensions/renderer/dispatcher.cc
+index 5bd1450ff0..1bca158db9 100644
+--- a/extensions/renderer/dispatcher.cc
++++ b/extensions/renderer/dispatcher.cc
+@@ -901,6 +901,12 @@ void Dispatcher::RunScriptsAtDocumentStart(content::RenderFrame* render_frame) {
+   if (!frame_helper)
+     return;  // The frame is invisible to extensions.
+ 
++  base::WeakPtr<ExtensionFrameHelper> weak_frame_helper =
++      frame_helper->GetWeakPtr();
++  frame_helper->ublock_scriptlets().Run();
++  if (!weak_frame_helper) {
++    return;
++  }
+   frame_helper->RunScriptsAtDocumentStart();
+   // |frame_helper| and |render_frame| might be dead by now.
+ }
+diff --git a/extensions/renderer/extension_frame_helper.cc b/extensions/renderer/extension_frame_helper.cc
+index a8e2ce69a6..92e778a057 100644
+--- a/extensions/renderer/extension_frame_helper.cc
++++ b/extensions/renderer/extension_frame_helper.cc
+@@ -147,7 +147,8 @@ ExtensionFrameHelper::ExtensionFrameHelper(content::RenderFrame* render_frame,
+                                            Dispatcher* extension_dispatcher)
+     : content::RenderFrameObserver(render_frame),
+       content::RenderFrameObserverTracker<ExtensionFrameHelper>(render_frame),
+-      extension_dispatcher_(extension_dispatcher) {
++      extension_dispatcher_(extension_dispatcher),
++      ublock_scriptlets_(*render_frame) {
+   g_frame_helpers.Get().insert(this);
+   if (render_frame->GetWebFrame()
+           ->GetDocumentLoader()
+@@ -301,6 +302,7 @@ void ExtensionFrameHelper::DidCreateDocumentElement() {
+ 
+ void ExtensionFrameHelper::DidCreateNewDocument() {
+   did_create_current_document_element_ = false;
++  ublock_scriptlets_.OnNewDocument();
+   active_user_script_worlds_.clear();
+ }
+ 
+@@ -400,9 +402,22 @@ void ExtensionFrameHelper::ReadyToCommitNavigation(
+   // of the view may not have arrived yet for the first document of a frame.
+   held_document_ = nullptr;
+   held_document_timer_.Stop();
++  if (!document_loader->IsDocumentReplacement()) {
++    ublock_scriptlets_.OnCommit();
++  }
++  const GURL document_url(document_loader->GetUrl());
++  // Scriptlets for a document without an address are taken from its creator, but
++  // that isn't possible if the creator is in another process.
++  // uBlock Origin doesn't hear of a document replacement, see
++  // UblockScriptlets::Run() for that.
++  const bool may_need_scriptlets =
++      !document_loader->IsDocumentReplacement() &&
++      (document_url.SchemeIsHTTPOrHTTPS() ||
++       (WaitsForUblockOrigin(document_url) && web_frame->Parent() &&
++        web_frame->Parent()->IsWebRemoteFrame()));
+   if ((view_type_ == mojom::ViewType::kTabContents ||
+        view_type_ == mojom::ViewType::kInvalid) &&
+-      GURL(document_loader->GetUrl()).SchemeIsHTTPOrHTTPS() &&
++      may_need_scriptlets &&
+       std::ranges::any_of(kUblockOriginIds, [](std::string_view id) {
+         return RendererExtensionRegistry::Get()->Contains(ExtensionId(id));
+       })) {
+diff --git a/extensions/renderer/extension_frame_helper.h b/extensions/renderer/extension_frame_helper.h
+index 7c382e5253..6b3f39fad6 100644
+--- a/extensions/renderer/extension_frame_helper.h
++++ b/extensions/renderer/extension_frame_helper.h
+@@ -22,6 +22,7 @@
+ #include "extensions/common/mojom/frame.mojom.h"
+ #include "extensions/common/mojom/renderer_host.mojom.h"
+ #include "extensions/common/mojom/view_type.mojom.h"
++#include "extensions/renderer/ublock_scriptlets.h"
+ #include "mojo/public/cpp/bindings/associated_receiver.h"
+ #include "mojo/public/cpp/bindings/associated_remote.h"
+ #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
+@@ -110,6 +111,10 @@ class ExtensionFrameHelper
+ 
+   mojom::ViewType view_type() const { return view_type_; }
+   int tab_id() const { return tab_id_; }
++  UblockScriptlets& ublock_scriptlets() { return ublock_scriptlets_; }
++  base::WeakPtr<ExtensionFrameHelper> GetWeakPtr() {
++    return weak_ptr_factory_.GetWeakPtr();
++  }
+   int browser_window_id() const { return browser_window_id_; }
+   bool did_create_current_document_element() const {
+     return did_create_current_document_element_;
+@@ -252,6 +257,8 @@ class ExtensionFrameHelper
+   RAW_PTR_EXCLUSION const void* held_document_ = nullptr;
+   base::OneShotTimer held_document_timer_;
+ 
++  UblockScriptlets ublock_scriptlets_;
++
+   bool did_create_script_context_ = false;
+   // Whether we are currently initializing the main world script context.
+   bool is_initializing_main_world_script_context_ = false;
+diff --git a/extensions/renderer/programmatic_script_injector.cc b/extensions/renderer/programmatic_script_injector.cc
+index 50cfbc9a13..e2acc2198b 100644
+--- a/extensions/renderer/programmatic_script_injector.cc
++++ b/extensions/renderer/programmatic_script_injector.cc
+@@ -15,6 +15,7 @@
+ #include "extensions/common/mojom/host_id.mojom.h"
+ #include "extensions/common/permissions/api_permission.h"
+ #include "extensions/common/permissions/permissions_data.h"
++#include "extensions/renderer/extension_frame_helper.h"
+ #include "extensions/renderer/injection_host.h"
+ #include "extensions/renderer/renderer_extension_registry.h"
+ #include "extensions/renderer/script_context.h"
+@@ -135,8 +136,10 @@ std::vector<blink::WebScriptSource> ProgrammaticScriptInjector::GetJsSources(
+   std::vector<blink::WebScriptSource> sources;
+   sources.reserve(js_injection->sources.size());
+   for (const auto& source : js_injection->sources) {
+-    sources.emplace_back(blink::WebString::FromUtf8(source->code),
+-                         source->script_url);
++    sources.emplace_back(
++        blink::WebString::FromUtf8(frame_helper->ublock_scriptlets().OnInject(
++            params_->host_id->id, source->code)),
++        source->script_url);
+   }
+ 
+   return sources;
+diff --git a/extensions/renderer/ublock_scriptlets.cc b/extensions/renderer/ublock_scriptlets.cc
+new file mode 100644
+index 0000000000..a2e687281b
+--- /dev/null
++++ b/extensions/renderer/ublock_scriptlets.cc
+@@ -0,0 +1,176 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "extensions/renderer/ublock_scriptlets.h"
++
++#include <memory>
++#include <optional>
++#include <string_view>
++
++#include "base/strings/strcat.h"
++#include "base/strings/string_util.h"
++#include "content/public/renderer/render_frame.h"
++#include "extensions/common/mojom/execution_world.mojom-shared.h"
++#include "extensions/common/mojom/match_origin_as_fallback.mojom-shared.h"
++#include "extensions/common/ublock_origin.h"
++#include "extensions/renderer/extension_frame_helper.h"
++#include "extensions/renderer/extension_injection_host.h"
++#include "extensions/renderer/injection_host.h"
++#include "extensions/renderer/isolated_world_manager.h"
++#include "extensions/renderer/script_context.h"
++#include "third_party/blink/public/platform/web_string.h"
++#include "third_party/blink/public/platform/web_url.h"
++#include "third_party/blink/public/web/web_document.h"
++#include "third_party/blink/public/web/web_frame.h"
++#include "third_party/blink/public/web/web_local_frame.h"
++#include "third_party/blink/public/web/web_script_source.h"
++
++namespace extensions {
++
++namespace {
++
++// The function around the scriptlets, see js/vapi-scripting.js in uBlock Origin.
++// It does nothing the second time in the same window. Should another version
++// name it differently, its scriptlets merely come later, as in Chrome.
++constexpr std::string_view kWrapper = "uBO_isolatedWorldWrapper";
++
++// How the scriptlets look up the page they are in. In a document without an
++// address, no host matches, or the one of the topmost page does.
++constexpr std::string_view kLocation = "const docloc = document.location;";
++
++bool HasNoAddress(const GURL& url) {
++  return url.is_empty() || TakesAddressFromCreator(url);
++}
++
++GURL StripUrl(const GURL& url) {
++  GURL::Replacements replacements;
++  replacements.ClearUsername();
++  replacements.ClearPassword();
++  replacements.ClearQuery();
++  replacements.ClearRef();
++  return url.ReplaceComponents(replacements);
++}
++
++}  // namespace
++
++UblockScriptlets::UblockScriptlets(content::RenderFrame& render_frame)
++    : render_frame_(render_frame) {}
++
++UblockScriptlets::~UblockScriptlets() = default;
++
++std::string UblockScriptlets::OnInject(const ExtensionId& extension_id,
++                                       const std::string& code) {
++  if (!IsUblockOrigin(extension_id) || !code.contains(kWrapper)) {
++    return code;
++  }
++  if (!code_.empty()) {
++    // The document already has them, and `code` won't do anything.
++    return code;
++  }
++
++  blink::WebLocalFrame* frame = render_frame_->GetWebFrame();
++  const GURL url(frame->GetDocument().Url());
++  const bool has_no_address = HasNoAddress(url);
++  // The creator is in another process if the scriptlets weren't inherited.
++  const GURL page_url =
++      has_no_address ? ScriptContext::GetEffectiveDocumentURLForInjection(
++                           frame, url,
++                           mojom::MatchOriginAsFallbackBehavior::kAlways)
++                     : url;
++  if (!page_url.SchemeIsHTTPOrHTTPS()) {
++    return code;
++  }
++  code_ = code;
++  extension_id_ = extension_id;
++  url_ = StripUrl(page_url);
++  has_run_ = true;
++  if (has_no_address) {
++    code_ = GetCodeForAddresslessDocument();
++  }
++  return code_;
++}
++
++void UblockScriptlets::OnCommit() {
++  code_.clear();
++  extension_id_.clear();
++  url_ = GURL();
++}
++
++void UblockScriptlets::OnNewDocument() {
++  has_run_ = false;
++}
++
++void UblockScriptlets::Run() {
++  blink::WebLocalFrame* frame = render_frame_->GetWebFrame();
++  if (has_run_ || frame->IsProvisional()) {
++    return;
++  }
++  if (code_.empty()) {
++    InheritFromCreator();
++  }
++  if (code_.empty()) {
++    return;
++  }
++  std::unique_ptr<const InjectionHost> host =
++      ExtensionInjectionHost::Create(extension_id_);
++  if (!host) {
++    // uBlock Origin was turned off.
++    return;
++  }
++  has_run_ = true;
++  const int world_id =
++      IsolatedWorldManager::GetInstance().GetOrCreateIsolatedWorldForHost(
++          *host, mojom::ExecutionWorld::kIsolated, /*world_id=*/std::nullopt);
++  frame->ExecuteScriptInIsolatedWorld(
++      world_id, blink::WebScriptSource(blink::WebString::FromUtf8(code_)),
++      blink::BackForwardCacheAware::kPossiblyDisallow);
++  // `this` may be deleted by now.
++}
++
++void UblockScriptlets::InheritFromCreator() {
++  blink::WebLocalFrame* frame = render_frame_->GetWebFrame();
++  if (!HasNoAddress(GURL(frame->GetDocument().Url()))) {
++    return;
++  }
++  blink::WebFrame* creator_frame =
++      frame->Parent() ? frame->Parent() : frame->Opener();
++  if (!creator_frame || !creator_frame->IsWebLocalFrame()) {
++    return;
++  }
++  content::RenderFrame* creator_render_frame =
++      content::RenderFrame::FromWebFrame(creator_frame->ToWebLocalFrame());
++  ExtensionFrameHelper* helper =
++      creator_render_frame ? ExtensionFrameHelper::Get(creator_render_frame)
++                           : nullptr;
++  if (!helper) {
++    return;
++  }
++  const UblockScriptlets& creator = helper->ublock_scriptlets();
++  if (creator.code_.empty()) {
++    return;
++  }
++  extension_id_ = creator.extension_id_;
++  url_ = creator.url_;
++  code_ = creator.GetCodeForAddresslessDocument();
++}
++
++std::string UblockScriptlets::GetCodeForAddresslessDocument() const {
++  // Say where the document comes from. A part of the code is in a string literal,
++  // so there must be no quotes. A canonical URL has none of these characters in
++  // its path, but make sure of it.
++  std::string url = url_.spec();
++  base::ReplaceChars(url, "`", "%60", &url);
++  base::ReplaceChars(url, "{", "%7B", &url);
++  base::ReplaceChars(url, "\"", "%22", &url);
++  base::ReplaceChars(url, "\\", "%5C", &url);
++  std::string code = code_;
++  base::ReplaceSubstringsAfterOffset(
++      &code, 0, kLocation,
++      base::StrCat({"const docloc = Object.assign(new URL(`", url,
++                    "`), { ancestorOrigins: "
++                    "document.location.ancestorOrigins });"}));
++  return code;
++}
++
++}  // namespace extensions
+diff --git a/extensions/renderer/ublock_scriptlets.h b/extensions/renderer/ublock_scriptlets.h
+new file mode 100644
+index 0000000000..db6e1ab420
+--- /dev/null
++++ b/extensions/renderer/ublock_scriptlets.h
+@@ -0,0 +1,79 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef EXTENSIONS_RENDERER_UBLOCK_SCRIPTLETS_H_
++#define EXTENSIONS_RENDERER_UBLOCK_SCRIPTLETS_H_
++
++#include <string>
++
++#include "base/memory/raw_ref.h"
++#include "extensions/common/extension_id.h"
++#include "url/gurl.h"
++
++namespace content {
++class RenderFrame;
++}
++
++namespace extensions {
++
++// Runs the scriptlets of uBlock Origin in documents that take their origin from
++// another one, like those of an <iframe> without an address, before the page
++// can get hold of their window.
++//
++// uBlock Origin asks for its scriptlets once it hears of a commit. That is too
++// late for the empty document that a frame or a popup starts with: the page that
++// created it can use the pristine functions of its window right away. The
++// scriptlets are chosen by the host of the creator, whose frame already has
++// them, so they are taken from there.
++//
++// One instance belongs to each frame, and is owned by ExtensionFrameHelper.
++class UblockScriptlets {
++ public:
++  explicit UblockScriptlets(content::RenderFrame& render_frame);
++  UblockScriptlets(const UblockScriptlets&) = delete;
++  UblockScriptlets& operator=(const UblockScriptlets&) = delete;
++  ~UblockScriptlets();
++
++  // Called as an extension injects `code` into the current document. Returns the
++  // code to run, which only differs for the scriptlets of uBlock Origin in a
++  // document without an address of its own.
++  std::string OnInject(const ExtensionId& extension_id,
++                       const std::string& code);
++
++  // Called as a navigation is committed.
++  void OnCommit();
++
++  // Called for each new document.
++  void OnNewDocument();
++
++  // Runs the scriptlets in the current document, if it should have them already.
++  // Also does so for a document that replaced one with scriptlets, e.g. the
++  // result of a javascript: URL, since uBlock Origin doesn't hear of it.
++  // May delete the frame, and `this`.
++  void Run();
++
++ private:
++  // Takes over the scriptlets of the parent or the opener, if it is in this
++  // process and has any.
++  void InheritFromCreator();
++
++  // Returns `code_` for a document whose own address says nothing.
++  std::string GetCodeForAddresslessDocument() const;
++
++  const raw_ref<content::RenderFrame> render_frame_;
++
++  // The scriptlets of this frame, and who injects them. Empty if there are none.
++  std::string code_;
++  ExtensionId extension_id_;
++  // The page that `code_` was made for. For a document without an address, this
++  // is the page it takes its origin from.
++  GURL url_;
++
++  // Whether `code_` ran in the current document.
++  bool has_run_ = false;
++};
++
++}  // namespace extensions
++
++#endif  // EXTENSIONS_RENDERER_UBLOCK_SCRIPTLETS_H_
+diff --git a/third_party/blink/public/web/web_document_loader.h b/third_party/blink/public/web/web_document_loader.h
+index b6da61a765..53e5f3c878 100644
+--- a/third_party/blink/public/web/web_document_loader.h
++++ b/third_party/blink/public/web/web_document_loader.h
+@@ -149,6 +149,10 @@ class BLINK_EXPORT WebDocumentLoader {
+   // associated resources.
+   virtual bool IsForDiscard() const = 0;
+ 
++  // Returns whether the document replaces the current one without a navigation,
++  // e.g. the result of a javascript: URL. The browser hears of no commit.
++  virtual bool IsDocumentReplacement() const = 0;
++
+  protected:
+   ~WebDocumentLoader() = default;
+ };
+diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
+index c468ee0eea..55c6fa254c 100644
+--- a/third_party/blink/renderer/core/loader/document_loader.cc
++++ b/third_party/blink/renderer/core/loader/document_loader.cc
+@@ -4276,6 +4276,10 @@ bool DocumentLoader::IsForDiscard() const {
+   return commit_reason_ == CommitReason::kDiscard;
+ }
+ 
++bool DocumentLoader::IsDocumentReplacement() const {
++  return IsJavaScriptURLOrXSLTCommitOrDiscard();
++}
++
+ // static
+ void DocumentLoader::DisableCodeCacheForTesting() {
+   GetDisableCodeCacheForTesting() = true;
+diff --git a/third_party/blink/renderer/core/loader/document_loader.h b/third_party/blink/renderer/core/loader/document_loader.h
+index 8a7c9ff4c2..54910c2404 100644
+--- a/third_party/blink/renderer/core/loader/document_loader.h
++++ b/third_party/blink/renderer/core/loader/document_loader.h
+@@ -216,6 +216,7 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
+           code_cache_host_for_background) override;
+   bool HasLoadedNonInitialEmptyDocument() const override;
+   bool IsForDiscard() const override;
++  bool IsDocumentReplacement() const override;
+ 
+   MHTMLArchive* Archive() const { return archive_.Get(); }
+ 
