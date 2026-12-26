@@ -1,0 +1,552 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 06:07:40 +0000
+Subject: [PATCH 16/16] Let uBlock Origin run its scriptlets before the scripts
+ of a page
+
+In Manifest V2, uBlock Origin injects its scriptlets when it hears of
+webNavigation.onCommitted. The page goes on loading in the meantime, so
+its first inline scripts could win the race. Hold the parser of every
+http(s) document in a tab as it is committed, while uBlock Origin is
+loaded, and let it go once the background page has handled the event.
+The scripts it asked for are ahead of the release in the same pipe, and
+run as soon as the document element exists. A page waits for 1 second at
+the most, and not at all if uBlock Origin doesn't get the event.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../web_navigation_tab_observer.cc            |   8 +-
+ .../chrome_extension_web_contents_observer.cc |  13 +++
+ .../chrome_extension_web_contents_observer.h  |   2 +
+ .../browser/extensions/ublock_origin_gate.cc  | 107 ++++++++++++++++++
+ .../browser/extensions/ublock_origin_gate.h   |  44 ++++++-
+ .../api/messaging/message_service_unittest.cc |   1 +
+ extensions/common/mojom/frame.mojom           |   5 +
+ .../common/mojom/frame_mojom_unittest.cc      |   1 +
+ extensions/renderer/extension_frame_helper.cc |  37 ++++++
+ extensions/renderer/extension_frame_helper.h  |   9 ++
+ .../renderer/core/loader/document_loader.cc   |   7 +-
+ 11 files changed, 229 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.cc b/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.cc
+index 2ac969d9a1..0b6a7879a4 100644
+--- a/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.cc
++++ b/chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.cc
+@@ -11,6 +11,7 @@
+ #include "chrome/browser/extensions/api/web_navigation/web_navigation_api_helpers.h"
+ #include "chrome/browser/extensions/api/web_navigation/web_navigation_event_router.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
++#include "chrome/browser/extensions/ublock_origin_gate.h"
+ #include "chrome/common/extensions/api/web_navigation.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/render_frame_host.h"
+@@ -269,8 +270,10 @@ void WebNavigationTabObserver::HandleCommit(
+     histogram_value = events::WEB_NAVIGATION_ON_COMMITTED;
+     event_name = web_navigation::OnCommitted::kEventName;
+   }
+-  web_navigation_api_helpers::DispatchOnCommitted(histogram_value, event_name,
+-                                                  navigation_handle);
++  UblockOriginGate::DispatchCommit(navigation_handle, [&]() {
++    web_navigation_api_helpers::DispatchOnCommitted(histogram_value, event_name,
++                                                    navigation_handle);
++  });
+ 
+   if (navigation_handle->IsServedFromBackForwardCache()) {
+     web_navigation_api_helpers::DispatchOnCompleted(
+@@ -288,6 +291,7 @@ void WebNavigationTabObserver::HandleError(
+                                     navigation_handle->IsSameDocument(),
+                                     /*is_from_back_forward_cache=*/false,
+                                     /*is_error_page=*/true);
++    UblockOriginGate::ReleaseDocument(navigation_handle->GetRenderFrameHost());
+   }
+ 
+   web_navigation_api_helpers::DispatchOnErrorOccurred(navigation_handle);
+diff --git a/chrome/browser/extensions/chrome_extension_web_contents_observer.cc b/chrome/browser/extensions/chrome_extension_web_contents_observer.cc
+index 7f3c77b0b3..076b8065e7 100644
+--- a/chrome/browser/extensions/chrome_extension_web_contents_observer.cc
++++ b/chrome/browser/extensions/chrome_extension_web_contents_observer.cc
+@@ -12,7 +12,9 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/extensions/chrome_extension_frame_host.h"
++#include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/browser/extensions/extension_util.h"
++#include "chrome/browser/extensions/ublock_origin_gate.h"
+ #include "chrome/browser/extensions/window_controller.h"
+ #include "chrome/common/extensions/webui_origin_access.h"
+ #include "components/version_info/version_info.h"
+@@ -73,6 +75,17 @@ void ChromeExtensionWebContentsObserver::RenderFrameCreated(
+   ExtensionWebContentsObserver::RenderFrameCreated(render_frame_host);
+ }
+ 
++void ChromeExtensionWebContentsObserver::DidFinishNavigation(
++    content::NavigationHandle* navigation_handle) {
++  ExtensionWebContentsObserver::DidFinishNavigation(navigation_handle);
++  // Extensions are not told about pages outside of tabs, such as previews.
++  if (navigation_handle->HasCommitted() &&
++      ExtensionTabUtil::GetTabId(web_contents()) ==
++          extension_misc::kUnknownTabId) {
++    UblockOriginGate::ReleaseDocument(navigation_handle->GetRenderFrameHost());
++  }
++}
++
+ #if !BUILDFLAG(IS_ANDROID)
+ void ChromeExtensionWebContentsObserver::OnExtensionJsError(
+     content::RenderFrameHost* source_frame,
+diff --git a/chrome/browser/extensions/chrome_extension_web_contents_observer.h b/chrome/browser/extensions/chrome_extension_web_contents_observer.h
+index f6a9482268..0c855c445d 100644
+--- a/chrome/browser/extensions/chrome_extension_web_contents_observer.h
++++ b/chrome/browser/extensions/chrome_extension_web_contents_observer.h
+@@ -67,6 +67,8 @@ class ChromeExtensionWebContentsObserver
+ 
+   // content::WebContentsObserver overrides.
+   void RenderFrameCreated(content::RenderFrameHost* render_frame_host) override;
++  void DidFinishNavigation(
++      content::NavigationHandle* navigation_handle) override;
+ 
+   // Reloads an extension if it is on the terminated list.
+   void ReloadIfTerminated(content::RenderFrameHost* render_frame_host);
+diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
+index c20e92ccfb..8b136d5f4f 100644
+--- a/chrome/browser/extensions/ublock_origin_gate.cc
++++ b/chrome/browser/extensions/ublock_origin_gate.cc
+@@ -4,18 +4,27 @@
+ 
+ #include "chrome/browser/extensions/ublock_origin_gate.h"
+ 
++#include <algorithm>
+ #include <memory>
++#include <string_view>
+ #include <utility>
+ 
++#include "base/auto_reset.h"
+ #include "base/logging.h"
+ #include "chrome/browser/extensions/ublock_origin_gate_factory.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/navigation_throttle.h"
+ #include "content/public/browser/navigation_throttle_registry.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "extensions/browser/extension_util.h"
++#include "extensions/browser/extension_web_contents_observer.h"
++#include "extensions/browser/process_manager.h"
+ #include "extensions/common/extension.h"
++#include "extensions/common/extension_id.h"
++#include "extensions/common/extension_set.h"
++#include "extensions/common/mojom/frame.mojom.h"
+ #include "extensions/common/ublock_origin.h"
+ #include "url/gurl.h"
+ 
+@@ -100,6 +109,52 @@ void UblockOriginGate::MaybeCreateAndAddThrottle(
+   registry.AddThrottle(std::move(throttle));
+ }
+ 
++// static
++void UblockOriginGate::DispatchCommit(content::NavigationHandle* handle,
++                                      base::FunctionRef<void()> dispatch) {
++  UblockOriginGate* gate = Get(handle->GetWebContents()->GetBrowserContext());
++  if (!gate || handle->IsSameDocument() ||
++      !handle->GetURL().SchemeIsHTTPOrHTTPS()) {
++    dispatch();
++    return;
++  }
++  gate->commit_event_id_.reset();
++  if (gate->ObserveBackgroundPage()) {
++    base::AutoReset<bool> dispatching(&gate->dispatching_commit_, true);
++    dispatch();
++  } else {
++    dispatch();
++  }
++  content::RenderFrameHost* frame = handle->GetRenderFrameHost();
++  if (gate->commit_event_id_) {
++    gate->held_documents_.insert_or_assign(*gate->commit_event_id_,
++                                           frame->GetWeakDocumentPtr());
++  } else {
++    ReleaseDocument(frame);
++  }
++}
++
++// static
++void UblockOriginGate::ReleaseDocument(content::RenderFrameHost* frame) {
++  const ExtensionSet& extensions =
++      ExtensionRegistry::Get(frame->GetBrowserContext())->enabled_extensions();
++  if (!frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
++      std::ranges::none_of(kUblockOriginIds, [&](std::string_view id) {
++        return extensions.Contains(ExtensionId(id));
++      })) {
++    return;
++  }
++  ExtensionWebContentsObserver* observer =
++      ExtensionWebContentsObserver::GetForWebContents(
++          content::WebContents::FromRenderFrameHost(frame));
++  mojom::LocalFrame* local_frame =
++      observer ? observer->GetLocalFrame(frame) : nullptr;
++  if (local_frame) {
++    // Travels behind the scripts that uBlock Origin has asked to inject.
++    local_frame->ReleaseHeldDocument();
++  }
++}
++
+ void UblockOriginGate::OnInstallStarted() {
+   Close();
+ }
+@@ -111,6 +166,8 @@ void UblockOriginGate::OnInstallFailed() {
+ void UblockOriginGate::Shutdown() {
+   registry_observation_.Reset();
+   EventRouter::Get(context_)->UnregisterObserver(this);
++  host_observation_.Reset();
++  held_documents_.clear();
+   timer_.Stop();
+   throttles_.clear();
+ }
+@@ -130,6 +187,38 @@ void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
+   }
+ }
+ 
++void UblockOriginGate::OnExtensionHostDestroyed(ExtensionHost* host) {
++  host_observation_.Reset();
++  for (const auto& [event_id, document] :
++       std::exchange(held_documents_, {})) {
++    if (content::RenderFrameHost* frame = document.AsRenderFrameHostIfValid()) {
++      ReleaseDocument(frame);
++    }
++  }
++}
++
++void UblockOriginGate::OnBackgroundEventDispatched(
++    const ExtensionHost* host,
++    const std::string& event_name,
++    int event_id) {
++  if (dispatching_commit_) {
++    commit_event_id_ = event_id;
++  }
++}
++
++void UblockOriginGate::OnBackgroundEventAcked(const ExtensionHost* host,
++                                              int event_id) {
++  auto it = held_documents_.find(event_id);
++  if (it == held_documents_.end()) {
++    return;
++  }
++  content::RenderFrameHost* frame = it->second.AsRenderFrameHostIfValid();
++  held_documents_.erase(it);
++  if (frame) {
++    ReleaseDocument(frame);
++  }
++}
++
+ void UblockOriginGate::OnListenerAdded(const EventListenerInfo& details) {
+   if (IsUblockOrigin(details.extension_id) && !details.is_lazy &&
+       details.browser_context == context_) {
+@@ -143,6 +232,24 @@ bool UblockOriginGate::RunsHere(const Extension& extension) const {
+           util::IsIncognitoEnabled(&extension, context_));
+ }
+ 
++bool UblockOriginGate::ObserveBackgroundPage() {
++  if (host_observation_.IsObserving()) {
++    return true;
++  }
++  ProcessManager* process_manager = ProcessManager::Get(context_);
++  for (std::string_view id : kUblockOriginIds) {
++    ExtensionHost* host =
++        process_manager
++            ? process_manager->GetBackgroundHostForExtension(ExtensionId(id))
++            : nullptr;
++    if (host) {
++      host_observation_.Observe(host);
++      return true;
++    }
++  }
++  return false;
++}
++
+ void UblockOriginGate::Close() {
+   timer_.Start(FROM_HERE, kTimeout, this, &UblockOriginGate::OnTimeout);
+ }
+diff --git a/chrome/browser/extensions/ublock_origin_gate.h b/chrome/browser/extensions/ublock_origin_gate.h
+index a1f562498e..26d15ca97c 100644
+--- a/chrome/browser/extensions/ublock_origin_gate.h
++++ b/chrome/browser/extensions/ublock_origin_gate.h
+@@ -5,15 +5,22 @@
+ #ifndef CHROME_BROWSER_EXTENSIONS_UBLOCK_ORIGIN_GATE_H_
+ #define CHROME_BROWSER_EXTENSIONS_UBLOCK_ORIGIN_GATE_H_
+ 
++#include <optional>
++#include <string>
+ #include <vector>
+ 
++#include "base/containers/flat_map.h"
++#include "base/functional/function_ref.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "components/keyed_service/core/keyed_service.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "extensions/browser/event_router.h"
++#include "extensions/browser/extension_host.h"
++#include "extensions/browser/extension_host_observer.h"
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_registry_observer.h"
+ #include "extensions/browser/unloaded_extension_reason.h"
+@@ -23,7 +30,9 @@ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ namespace content {
+ class BrowserContext;
++class NavigationHandle;
+ class NavigationThrottleRegistry;
++class RenderFrameHost;
+ }  // namespace content
+ 
+ namespace extensions {
+@@ -38,10 +47,16 @@ class Extension;
+ // to let go. A page is never held for good: the hold ends when the extension is
+ // disabled, removed or fails to install, and after `kTimeout` in any case.
+ //
++// After that, it lets uBlock Origin go first on each page. The renderer holds the
++// parser of every http(s) document as it is committed, and the gate releases it
++// once uBlock Origin has handled webNavigation.onCommitted, where it injects its
++// scriptlets.
++//
+ // An Incognito profile has a gate of its own, since uBlock Origin runs there
+ // separately, and only if the user allowed it to.
+ class UblockOriginGate : public KeyedService,
+                          public ExtensionRegistryObserver,
++                         public ExtensionHostObserver,
+                          public EventRouter::Observer {
+  public:
+   static constexpr base::TimeDelta kTimeout = base::Seconds(15);
+@@ -57,6 +72,15 @@ class UblockOriginGate : public KeyedService,
+   static void MaybeCreateAndAddThrottle(
+       content::NavigationThrottleRegistry& registry);
+ 
++  // Calls `dispatch`, which sends webNavigation.onCommitted or a similar event
++  // for `handle`, and releases the document once uBlock Origin has handled it.
++  // Releases it right away if uBlock Origin doesn't get the event.
++  static void DispatchCommit(content::NavigationHandle* handle,
++                             base::FunctionRef<void()> dispatch);
++
++  // Releases a document that no extension hears of.
++  static void ReleaseDocument(content::RenderFrameHost* frame);
++
+   // The first installation counts as a part of the start.
+   void OnInstallStarted();
+   void OnInstallFailed();
+@@ -71,6 +95,13 @@ class UblockOriginGate : public KeyedService,
+                            const Extension* extension,
+                            UnloadedExtensionReason reason) override;
+ 
++  // ExtensionHostObserver:
++  void OnExtensionHostDestroyed(ExtensionHost* host) override;
++  void OnBackgroundEventDispatched(const ExtensionHost* host,
++                                   const std::string& event_name,
++                                   int event_id) override;
++  void OnBackgroundEventAcked(const ExtensionHost* host, int event_id) override;
++
+   // EventRouter::Observer:
+   void OnListenerAdded(const EventListenerInfo& details) override;
+ 
+@@ -86,9 +117,20 @@ class UblockOriginGate : public KeyedService,
+   base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
+       registry_observation_{this};
+ 
+-  // Runs while pages are held.
++  // Observes the background page of uBlock Origin. Returns whether there is one.
++  bool ObserveBackgroundPage();
++
++  // Runs while navigations are held.
+   base::OneShotTimer timer_;
+   std::vector<base::WeakPtr<Throttle>> throttles_;
++
++  base::ScopedObservation<ExtensionHost, ExtensionHostObserver>
++      host_observation_{this};
++  // The event sent by the running DispatchCommit(), if any.
++  bool dispatching_commit_ = false;
++  std::optional<int> commit_event_id_;
++  // Documents that uBlock Origin has been told of, by event.
++  base::flat_map<int, content::WeakDocumentPtr> held_documents_;
+ };
+ 
+ }  // namespace extensions
+diff --git a/extensions/browser/api/messaging/message_service_unittest.cc b/extensions/browser/api/messaging/message_service_unittest.cc
+index 5e0f008e2a..824961b7c3 100644
+--- a/extensions/browser/api/messaging/message_service_unittest.cc
++++ b/extensions/browser/api/messaging/message_service_unittest.cc
+@@ -235,6 +235,7 @@ class FakeLocalFrame : public mojom::LocalFrame {
+                                 const std::string& script_id,
+                                 const GURL& url) override {}
+   void UpdateBrowserWindowId(int32_t window_id) override {}
++  void ReleaseHeldDocument() override {}
+   void DispatchOnConnect(
+       const PortId& port_id,
+       mojom::ChannelType channel_type,
+diff --git a/extensions/common/mojom/frame.mojom b/extensions/common/mojom/frame.mojom
+index a709e90184..d993562a8d 100644
+--- a/extensions/common/mojom/frame.mojom
++++ b/extensions/common/mojom/frame.mojom
+@@ -131,6 +131,11 @@ interface LocalFrame {
+   // Tell the render view which browser window it's being attached to.
+   UpdateBrowserWindowId(int32 window_id);
+ 
++  // Lets the parser start on a document that the renderer held as it was
++  // committed, so that uBlock Origin could inject its scripts first. Does
++  // nothing if no document is held.
++  ReleaseHeldDocument();
++
+   // Dispatch the Port.onConnect event for message channels.
+   DispatchOnConnect(
+     extensions.mojom.PortId port_id,
+diff --git a/extensions/common/mojom/frame_mojom_unittest.cc b/extensions/common/mojom/frame_mojom_unittest.cc
+index 9c6c07f394..a0baa4fe6c 100644
+--- a/extensions/common/mojom/frame_mojom_unittest.cc
++++ b/extensions/common/mojom/frame_mojom_unittest.cc
+@@ -51,6 +51,7 @@ class TestFrameImpl : public mojom::LocalFrame, public mojom::LocalFrameHost {
+                                 const std::string& script_id,
+                                 const GURL& url) override {}
+   void UpdateBrowserWindowId(int32_t window_id) override {}
++  void ReleaseHeldDocument() override {}
+   void DispatchOnConnect(
+       const PortId& port_id,
+       mojom::ChannelType channel_type,
+diff --git a/extensions/renderer/extension_frame_helper.cc b/extensions/renderer/extension_frame_helper.cc
+index ae32feaf4a..a8e2ce69a6 100644
+--- a/extensions/renderer/extension_frame_helper.cc
++++ b/extensions/renderer/extension_frame_helper.cc
+@@ -6,12 +6,15 @@
+ 
+ #include <algorithm>
+ #include <set>
++#include <string_view>
++#include <utility>
+ 
+ #include "base/auto_reset.h"
+ #include "base/containers/map_util.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/strings/string_util.h"
++#include "base/time/time.h"
+ #include "base/timer/elapsed_timer.h"
+ #include "base/unguessable_token.h"
+ #include "content/public/renderer/render_frame.h"
+@@ -21,11 +24,13 @@
+ #include "extensions/common/extension_features.h"
+ #include "extensions/common/extension_id.h"
+ #include "extensions/common/manifest_handlers/background_info.h"
++#include "extensions/common/ublock_origin.h"
+ #include "extensions/renderer/api/messaging/native_renderer_messaging_service.h"
+ #include "extensions/renderer/console.h"
+ #include "extensions/renderer/dispatcher.h"
+ #include "extensions/renderer/ipc_message_sender.h"
+ #include "extensions/renderer/native_extension_bindings_system.h"
++#include "extensions/renderer/renderer_extension_registry.h"
+ #include "extensions/renderer/renderer_frame_context_data.h"
+ #include "extensions/renderer/script_context.h"
+ #include "extensions/renderer/script_context_set.h"
+@@ -52,6 +57,9 @@ namespace extensions {
+ 
+ namespace {
+ 
++// How long a page may wait for uBlock Origin after it has been committed.
++constexpr base::TimeDelta kHeldDocumentTimeout = base::Seconds(1);
++
+ base::LazyInstance<std::set<const ExtensionFrameHelper*>>::DestructorAtExit
+     g_frame_helpers = LAZY_INSTANCE_INITIALIZER;
+ 
+@@ -386,6 +394,24 @@ void ExtensionFrameHelper::ReadyToCommitNavigation(
+     document_loader->BlockParser();
+   }
+ 
++  // uBlock Origin injects its scriptlets when it hears that a page has been
++  // committed. The scripts of the page could run in the meantime, so hold the
++  // parser until the browser says that uBlock Origin has had its turn. The type
++  // of the view may not have arrived yet for the first document of a frame.
++  held_document_ = nullptr;
++  held_document_timer_.Stop();
++  if ((view_type_ == mojom::ViewType::kTabContents ||
++       view_type_ == mojom::ViewType::kInvalid) &&
++      GURL(document_loader->GetUrl()).SchemeIsHTTPOrHTTPS() &&
++      std::ranges::any_of(kUblockOriginIds, [](std::string_view id) {
++        return RendererExtensionRegistry::Get()->Contains(ExtensionId(id));
++      })) {
++    document_loader->BlockParser();
++    held_document_ = document_loader;
++    held_document_timer_.Start(FROM_HERE, kHeldDocumentTimeout, this,
++                               &ExtensionFrameHelper::ReleaseHeldDocument);
++  }
++
+   if (base::FeatureList::IsEnabled(
+           extensions_features::kExtensionsBackgroundCompilation)) {
+     // There might be old script streamers still pending from a previous load.
+@@ -612,6 +638,17 @@ void ExtensionFrameHelper::UpdateBrowserWindowId(int32_t window_id) {
+   browser_window_id_ = window_id;
+ }
+ 
++void ExtensionFrameHelper::ReleaseHeldDocument() {
++  held_document_timer_.Stop();
++  const void* held_document = std::exchange(held_document_, nullptr);
++  blink::WebDocumentLoader* document_loader =
++      render_frame()->GetWebFrame()->GetDocumentLoader();
++  if (held_document && held_document == document_loader) {
++    // Runs scripts of the page, which may delete `this`.
++    document_loader->ResumeParser();
++  }
++}
++
+ void ExtensionFrameHelper::DispatchOnConnect(
+     const PortId& port_id,
+     extensions::mojom::ChannelType channel_type,
+diff --git a/extensions/renderer/extension_frame_helper.h b/extensions/renderer/extension_frame_helper.h
+index b74b195e3d..7c382e5253 100644
+--- a/extensions/renderer/extension_frame_helper.h
++++ b/extensions/renderer/extension_frame_helper.h
+@@ -10,7 +10,9 @@
+ 
+ #include "base/functional/callback_forward.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/raw_ptr_exclusion.h"
+ #include "base/memory/weak_ptr.h"
++#include "base/timer/timer.h"
+ #include "base/values.h"
+ #include "content/public/renderer/render_frame_observer.h"
+ #include "content/public/renderer/render_frame_observer_tracker.h"
+@@ -130,6 +132,7 @@ class ExtensionFrameHelper
+                                 const std::string& script_id,
+                                 const GURL& url) override;
+   void UpdateBrowserWindowId(int32_t window_id) override;
++  void ReleaseHeldDocument() override;
+   void DispatchOnConnect(
+       const PortId& port_id,
+       extensions::mojom::ChannelType channel_type,
+@@ -243,6 +246,12 @@ class ExtensionFrameHelper
+   // navigation happens, it is either the initial one or a reload.
+   bool has_started_first_navigation_ = false;
+ 
++  // The loader of the document that waits for ReleaseHeldDocument(), if any.
++  // It belongs to the garbage collector of Blink, so it is only compared, never
++  // dereferenced. The timer keeps a page from being stuck.
++  RAW_PTR_EXCLUSION const void* held_document_ = nullptr;
++  base::OneShotTimer held_document_timer_;
++
+   bool did_create_script_context_ = false;
+   // Whether we are currently initializing the main world script context.
+   bool is_initializing_main_world_script_context_ = false;
+diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
+index d5eef25b73..c468ee0eea 100644
+--- a/third_party/blink/renderer/core/loader/document_loader.cc
++++ b/third_party/blink/renderer/core/loader/document_loader.cc
+@@ -3745,8 +3745,11 @@ void DocumentLoader::ResumeParser() {
+ 
+   if (finish_loading_when_parser_resumed_) {
+     finish_loading_when_parser_resumed_ = false;
+-    parser_->Finish();
+-    parser_.Clear();
++    // The scripts of the page may have replaced the document by now.
++    if (parser_) {
++      parser_->Finish();
++      parser_.Clear();
++    }
+   }
+ }
+ 
