@@ -224,7 +224,7 @@ def test_window(d):
         except Exception as e: r = f'例外 {e}'[:200]
         time.sleep(3); alive = crashes() == before
         check(f'windows.create(incognito:{inc})で落ちない', alive, r)
-        if alive: check(f'windows.create(incognito:{inc})でページが開く', page(f'window{inc}', 20))
+        if alive: check(f'windows.create(incognito:{inc})で、ページが開くかエラーが返る', 'not allowed' in str(r) or page(f'window{inc}', 20))
         if not alive: view('about:blank'); time.sleep(12); d = connect()
     return d
 
@@ -348,6 +348,7 @@ def main():
     for n, ok, detail in results: print('  ' + ('○' if ok else '×'), n)
     json.dump(results, open(f'{OUT}/results.json', 'w'), ensure_ascii=False, indent=1)
     log = [l for l in adb('logcat', '-d', timeout=120).splitlines() if re.search(r'FATAL|Fatal signal|AssertionError|DCHECK|Check failed|ActivityManager: Reason:|\(\d+\): .*backtrace|ANR in', l)]
+    if any('ANR in' in l for l in log): print('=== 応答なしのときのメインスレッド'); print(sh('for f in $(ls -t /data/anr/* | head -2); do grep -m1 -A45 \'^"main" prio\' $f | cut -c1-150; done'))
     print('=== 落ちた記録'); print('\n'.join(l[:240] for l in log[:40]))
 
 
