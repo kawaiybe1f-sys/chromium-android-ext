@@ -1,0 +1,537 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 16:31:23 +0000
+Subject: [PATCH 28/28] Let the user keep websites from loading images, videos
+ and web fonts
+
+An app menu item, off by default, for saving mobile data. The renderer
+fails the requests of websites for images, videos, sounds and fonts before
+they reach the network, whatever makes them. Media elements don't start to
+load, so that players that fetch a stream by script have nothing to feed.
+Pages of the browser, extensions and files of the device are not affected,
+and neither is an image or a video that the user opens in a tab.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ chrome/android/chrome_java_resources.gni      |  2 +
+ .../res/values-ja/media_blocking_strings.xml  | 10 ++
+ chrome/android/java/res/values/ids.xml        |  2 +
+ .../res/values/media_blocking_strings.xml     | 10 ++
+ .../chrome/browser/app/ChromeActivity.java    | 13 +++
+ .../AppMenuPropertiesDelegateImpl.java        | 19 ++++
+ .../TabbedAppMenuPropertiesDelegate.java      |  6 ++
+ .../preferences/browser_prefs_android.cc      |  2 +
+ .../browser/chrome_content_browser_client.cc  |  4 +-
+ chrome/browser/profiles/renderer_updater.cc   | 19 +++-
+ chrome/browser/profiles/renderer_updater.h    |  3 +
+ chrome/common/pref_names.h                    |  6 ++
+ chrome/common/renderer_configuration.mojom    |  3 +
+ chrome/renderer/BUILD.gn                      |  2 +
+ .../chrome_content_renderer_client.cc         |  6 ++
+ chrome/renderer/media_blocking.cc             | 97 +++++++++++++++++++
+ chrome/renderer/media_blocking.h              | 40 ++++++++
+ .../url_loader_throttle_provider_impl.cc      | 13 ++-
+ 18 files changed, 253 insertions(+), 4 deletions(-)
+ create mode 100644 chrome/android/java/res/values-ja/media_blocking_strings.xml
+ create mode 100644 chrome/android/java/res/values/media_blocking_strings.xml
+ create mode 100644 chrome/renderer/media_blocking.cc
+ create mode 100644 chrome/renderer/media_blocking.h
+
+diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
+index fdd09e27bb..6d41be7277 100644
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -565,6 +565,7 @@ chrome_java_resources = [
+   "java/res/transition/settings_search_lens_fade.xml",
+   "java/res/values-h600dp/dimens.xml",
+   "java/res/values-hdpi/dimens.xml",
++  "java/res/values-ja/media_blocking_strings.xml",
+   "java/res/values-land/styles.xml",
+   "java/res/values-large/drawables.xml",
+   "java/res/values-ldrtl/drawables.xml",
+@@ -586,6 +587,7 @@ chrome_java_resources = [
+   "java/res/values/dimens.xml",
+   "java/res/values/drawables.xml",
+   "java/res/values/ids.xml",
++  "java/res/values/media_blocking_strings.xml",
+   "java/res/values/strings.xml",
+   "java/res/values/styles.xml",
+   "java/res/values/values.xml",
+diff --git a/chrome/android/java/res/values-ja/media_blocking_strings.xml b/chrome/android/java/res/values-ja/media_blocking_strings.xml
+new file mode 100644
+index 0000000000..c55fa1e67b
+--- /dev/null
++++ b/chrome/android/java/res/values-ja/media_blocking_strings.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<resources>
++    <string name="menu_block_media">画像や動画を読み込まない</string>
++</resources>
+diff --git a/chrome/android/java/res/values/ids.xml b/chrome/android/java/res/values/ids.xml
+index bfcf36ee95..9a1ad1c954 100644
+--- a/chrome/android/java/res/values/ids.xml
++++ b/chrome/android/java/res/values/ids.xml
+@@ -216,6 +216,8 @@ found in the LICENSE file.
+     <item type="id" name="bookmark_bar_state_only_ntp_menu_id" />
+     <item type="id" name="bookmark_folder_menu_id" />
+     <item type="id" name="bookmark_menu_id" />
++    <item type="id" name="block_media_check_id" />
++    <item type="id" name="block_media_menu_id" />
+     <item type="id" name="bookmark_this_page_id" />
+     <item type="id" name="bookmark_this_page_menu_id" />
+     <item type="id" name="bookmarks_header_menu_id" />
+diff --git a/chrome/android/java/res/values/media_blocking_strings.xml b/chrome/android/java/res/values/media_blocking_strings.xml
+new file mode 100644
+index 0000000000..44790c4b92
+--- /dev/null
++++ b/chrome/android/java/res/values/media_blocking_strings.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Chromium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<resources>
++    <string name="menu_block_media">Block images and videos</string>
++</resources>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+index 4e2af8f6c7..74af305253 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+@@ -184,6 +184,7 @@ import org.chromium.chrome.browser.partnercustomizations.PartnerBrowserCustomiza
+ import org.chromium.chrome.browser.pdf.PdfPage;
+ import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+ import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
++import org.chromium.chrome.browser.preferences.Pref;
+ import org.chromium.chrome.browser.price_tracking.PriceDropNotificationManagerFactory;
+ import org.chromium.chrome.browser.printing.PrintingDelegate;
+ import org.chromium.chrome.browser.profiles.Profile;
+@@ -3427,6 +3428,18 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+             return true;
+         }
+ 
++        if (id == R.id.block_media_menu_id || id == R.id.block_media_check_id) {
++            PrefService prefs = UserPrefs.get(currentProfile.getOriginalProfile());
++            prefs.setBoolean(Pref.BLOCK_MEDIA, !prefs.getBoolean(Pref.BLOCK_MEDIA));
++            // Stops a video that is playing, or gets what was left out. Other tabs follow the
++            // setting for whatever they load from now on.
++            Tab currentTab = getActivityTab();
++            if (currentTab != null && UrlUtilities.isHttpOrHttps(currentTab.getUrl())) {
++                currentTab.reload();
++            }
++            return true;
++        }
++
+         if (id == R.id.night_mode_menu_id || id == R.id.night_mode_check_id) {
+             NightModeSwitcher.toggle(this, currentProfile.getOriginalProfile());
+             // The theme change recreates the activity, but not the pages.
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
+index cb7a604d3e..ac7137ad0e 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
+@@ -1159,6 +1159,25 @@ public abstract class AppMenuPropertiesDelegateImpl implements AppMenuProperties
+         return currentTab != null && !isNativePage && isFlagEnabled && isFeatureEnabled;
+     }
+ 
++    /** Construct the ListItem that keeps websites from loading images, videos and web fonts. */
++    protected ListItem buildBlockMediaItem(boolean showIcon) {
++        Profile profile = assumeNonNull(mTabModelSelector.getCurrentModel().getProfile());
++        return new ListItem(
++                AppMenuItemType.TITLE_BUTTON,
++                AppMenuItemUtils.buildModelForMenuItemWithCheckbox(
++                        mContext,
++                        mAppMenuItemTheme,
++                        R.id.block_media_menu_id,
++                        R.string.menu_block_media,
++                        showIcon
++                                ? org.chromium.components.browser_ui.styles.R.drawable
++                                        .ic_photo_library_fill_24dp
++                                : 0,
++                        R.id.block_media_check_id,
++                        UserPrefs.get(profile.getOriginalProfile()).getBoolean(Pref.BLOCK_MEDIA),
++                        isMenuIconAtStart()));
++    }
++
+     /** Construct the ListItem that turns night mode on and off. */
+     protected ListItem buildNightModeItem(boolean showIcon) {
+         Profile profile = assumeNonNull(mTabModelSelector.getCurrentModel().getProfile());
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+index 7a7087de63..344db50d1f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+@@ -544,6 +544,9 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+                         currentTab, isNativePage, shouldShowIconBeforeItem);
+         if (rdsListItem != null) modelList.add(rdsListItem);
+ 
++        // Images, videos and web fonts
++        modelList.add(buildBlockMediaItem(shouldShowIconBeforeItem));
++
+         // Night mode
+         modelList.add(buildNightModeItem(shouldShowIconBeforeItem));
+ 
+@@ -751,6 +754,9 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+                         currentTab, isNativePage, shouldShowIconBeforeItem);
+         if (rdsListItem != null) modelList.add(rdsListItem);
+ 
++        // Images, videos and web fonts
++        modelList.add(buildBlockMediaItem(shouldShowIconBeforeItem));
++
+         // Night mode
+         modelList.add(buildNightModeItem(shouldShowIconBeforeItem));
+ 
+diff --git a/chrome/browser/android/preferences/browser_prefs_android.cc b/chrome/browser/android/preferences/browser_prefs_android.cc
+index a6ce46d55b..744a72cf1c 100644
+--- a/chrome/browser/android/preferences/browser_prefs_android.cc
++++ b/chrome/browser/android/preferences/browser_prefs_android.cc
+@@ -16,6 +16,7 @@
+ #include "chrome/browser/notifications/notification_platform_bridge_android.h"
+ #include "chrome/browser/readaloud/android/prefs.h"
+ #include "chrome/browser/webauthn/android/cable_module_android.h"
++#include "chrome/common/pref_names.h"
+ #include "components/bookmarks/common/bookmark_bar_visibility_state.h"
+ #include "components/bookmarks/common/bookmark_pref_names.h"
+ #include "components/commerce/core/pref_names.h"
+@@ -135,6 +136,7 @@ void RegisterUserProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+                               -1);
+   registry->RegisterInt64Pref(safety_check::prefs::kSafetyCheckLastRunTimestamp,
+                               0);
++  registry->RegisterBooleanPref(::prefs::kBlockMedia, false);
+   registry->RegisterIntegerPref(prefs::kNightModeStyle, 0);
+   registry->RegisterIntegerPref(prefs::kNightModeThemeToRestore, -1);
+   registry->RegisterStringPref(prefs::kSettingsSearchRecentEntries,
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 888a98a5dc..bf97d95800 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -6472,7 +6472,9 @@ std::unique_ptr<blink::URLLoaderThrottle> CreateGoogleURLLoaderThrottle(
+               policy::policy_prefs::kForceGoogleSafeSearch),
+           profile->GetPrefs()->GetInteger(
+               policy::policy_prefs::kForceYouTubeRestrict),
+-          profile->GetPrefs()->GetString(prefs::kAllowedDomainsForApps)
++          profile->GetPrefs()->GetString(prefs::kAllowedDomainsForApps),
++          // Only the requests of pages, which renderers make, are for media.
++          /*block_media=*/false
+ #if BUILDFLAG(ENABLE_REQUEST_HEADER_INTEGRITY) && !BUILDFLAG(IS_ANDROID)
+               ,
+           // Only the copy pushed to renderers carries this; the throttle
+diff --git a/chrome/browser/profiles/renderer_updater.cc b/chrome/browser/profiles/renderer_updater.cc
+index f4d3bfc146..e0f2a17b3a 100644
+--- a/chrome/browser/profiles/renderer_updater.cc
++++ b/chrome/browser/profiles/renderer_updater.cc
+@@ -108,6 +108,15 @@ RendererUpdater::RendererUpdater(Profile* profile)
+       base::BindRepeating(&RendererUpdater::UpdateAllRenderers,
+                           base::Unretained(this)));
+ 
++#if BUILDFLAG(IS_ANDROID)
++  // One switch for regular and Incognito tabs.
++  block_media_registrar_.Init(original_profile_->GetPrefs());
++  block_media_registrar_.Add(
++      prefs::kBlockMedia,
++      base::BindRepeating(&RendererUpdater::UpdateAllRenderers,
++                          base::Unretained(this)));
++#endif
++
+ #if BUILDFLAG(ENABLE_REQUEST_HEADER_INTEGRITY) && !BUILDFLAG(IS_ANDROID)
+   if (auto* platform_runtime_host =
+           g_browser_process->GetFeatures()->platform_runtime_host()) {
+@@ -134,6 +143,9 @@ RendererUpdater::~RendererUpdater() {
+ 
+ void RendererUpdater::Shutdown() {
+   pref_change_registrar_.RemoveAll();
++#if BUILDFLAG(IS_ANDROID)
++  block_media_registrar_.RemoveAll();
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   oauth2_login_manager_->RemoveObserver(this);
+   oauth2_login_manager_ = nullptr;
+@@ -297,7 +309,12 @@ chrome::mojom::DynamicParamsPtr RendererUpdater::CreateRendererDynamicParams()
+       GetBoundSessionThrottlerParams(),
+ #endif
+       force_google_safesearch_.GetValue(), force_youtube_restrict_.GetValue(),
+-      allowed_domains_for_apps_.GetValue()
++      allowed_domains_for_apps_.GetValue(),
++#if BUILDFLAG(IS_ANDROID)
++      original_profile_->GetPrefs()->GetBoolean(prefs::kBlockMedia)
++#else
++      /*block_media=*/false
++#endif
+ #if BUILDFLAG(ENABLE_REQUEST_HEADER_INTEGRITY) && !BUILDFLAG(IS_ANDROID)
+           ,
+       GetPlatformRuntimeHeaders()
+diff --git a/chrome/browser/profiles/renderer_updater.h b/chrome/browser/profiles/renderer_updater.h
+index 81dc76076f..5a367eb374 100644
+--- a/chrome/browser/profiles/renderer_updater.h
++++ b/chrome/browser/profiles/renderer_updater.h
+@@ -119,6 +119,9 @@ class RendererUpdater : public KeyedService
+ #endif
+ 
+   PrefChangeRegistrar pref_change_registrar_;
++#if BUILDFLAG(IS_ANDROID)
++  PrefChangeRegistrar block_media_registrar_;
++#endif
+ 
+   // Prefs that we sync to the renderers.
+   BooleanPrefMember force_google_safesearch_;
+diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
+index b7c86748ba..108a4bdaf7 100644
+--- a/chrome/common/pref_names.h
++++ b/chrome/common/pref_names.h
+@@ -582,6 +582,12 @@ inline constexpr char kVoiceTypingPressAndHoldHotkey[] =
+ inline constexpr char kVoiceTypingOnDeviceEnabled[] =
+     "browser.voice_typing_on_device_enabled";
+ 
++#if BUILDFLAG(IS_ANDROID)
++// Boolean that keeps websites from loading images, videos, sounds and web fonts
++// to save data.
++inline constexpr char kBlockMedia[] = "block_media";
++#endif  // BUILDFLAG(IS_ANDROID)
++
+ // Comma separated list of domain names (e.g. "google.com,school.edu").
+ // When this pref is set, the user will be able to access Google Apps
+ // only using an account that belongs to one of the domains from this pref.
+diff --git a/chrome/common/renderer_configuration.mojom b/chrome/common/renderer_configuration.mojom
+index 7549602cd1..4a12d6f32b 100644
+--- a/chrome/common/renderer_configuration.mojom
++++ b/chrome/common/renderer_configuration.mojom
+@@ -34,6 +34,9 @@ struct DynamicParams {
+   int32 youtube_restrict = 0;
+   string allowed_domains_for_apps;
+ 
++  // Whether websites may not load images, videos, sounds and web fonts.
++  bool block_media = false;
++
+   // Request headers produced by the Platform Runtime library. Empty until the
+   // browser has a value.
+   //
+diff --git a/chrome/renderer/BUILD.gn b/chrome/renderer/BUILD.gn
+index ddcbcc16c9..1107b3a7d2 100644
+--- a/chrome/renderer/BUILD.gn
++++ b/chrome/renderer/BUILD.gn
+@@ -87,6 +87,8 @@ static_library("renderer") {
+     "media/media_feeds.h",
+     "media/webrtc_logging_agent_impl.cc",
+     "media/webrtc_logging_agent_impl.h",
++    "media_blocking.cc",
++    "media_blocking.h",
+     "net/net_error_helper.cc",
+     "net/net_error_helper.h",
+     "net/net_error_helper_core.cc",
+diff --git a/chrome/renderer/chrome_content_renderer_client.cc b/chrome/renderer/chrome_content_renderer_client.cc
+index e845b26bfa..07ae0be5fe 100644
+--- a/chrome/renderer/chrome_content_renderer_client.cc
++++ b/chrome/renderer/chrome_content_renderer_client.cc
+@@ -62,6 +62,7 @@
+ #include "chrome/renderer/loadtimes_bindings.h"
+ #include "chrome/renderer/media/flash_embed_rewrite.h"
+ #include "chrome/renderer/media/webrtc_logging_agent_impl.h"
++#include "chrome/renderer/media_blocking.h"
+ #include "chrome/renderer/net/net_error_helper.h"
+ #include "chrome/renderer/plugins/non_loadable_plugin_placeholder.h"
+ #include "chrome/renderer/plugins/pdf_plugin_placeholder.h"
+@@ -1103,6 +1104,11 @@ bool ChromeContentRendererClient::DeferMediaLoad(
+     content::RenderFrame* render_frame,
+     bool has_played_media_before,
+     base::OnceClosure closure) {
++  if (chrome_observer_->GetDynamicParams()->block_media &&
++      media_blocking::BlocksMediaElements(render_frame->GetWebFrame())) {
++    // The page loads again once the user turns the setting off.
++    return true;
++  }
+   return prerender::DeferMediaLoad(render_frame, has_played_media_before,
+                                    std::move(closure));
+ }
+diff --git a/chrome/renderer/media_blocking.cc b/chrome/renderer/media_blocking.cc
+new file mode 100644
+index 0000000000..c1d8371436
+--- /dev/null
++++ b/chrome/renderer/media_blocking.cc
+@@ -0,0 +1,97 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/renderer/media_blocking.h"
++
++#include <string>
++
++#include "base/strings/string_util.h"
++#include "content/public/renderer/render_thread.h"
++#include "net/base/net_errors.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/mojom/fetch_api.mojom-shared.h"
++#include "third_party/blink/public/common/loader/url_loader_throttle.h"
++#include "third_party/blink/public/platform/web_security_origin.h"
++#include "third_party/blink/public/platform/web_url_response.h"
++#include "third_party/blink/public/web/web_document.h"
++#include "third_party/blink/public/web/web_document_loader.h"
++#include "third_party/blink/public/web/web_local_frame.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++#include "url/url_constants.h"
++
++namespace media_blocking {
++
++namespace {
++
++class Throttle : public blink::URLLoaderThrottle {
++ public:
++  // blink::URLLoaderThrottle:
++  void WillStartRequest(network::ResourceRequest* request,
++                        bool* defer) override {
++    delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT, "MediaBlocking");
++  }
++
++  const char* NameForLoggingWillStartRequest() override {
++    return "MediaBlockingThrottle";
++  }
++};
++
++bool IsMedia(network::mojom::RequestDestination destination) {
++  switch (destination) {
++    case network::mojom::RequestDestination::kAudio:
++    case network::mojom::RequestDestination::kFont:
++    case network::mojom::RequestDestination::kImage:
++    case network::mojom::RequestDestination::kVideo:
++      return true;
++    default:
++      return false;
++  }
++}
++
++// Sandboxed frames and the like count for the website that they come from.
++bool IsWebsite(const url::Origin& origin) {
++  const std::string& scheme =
++      origin.GetTupleOrPrecursorTupleIfOpaque().scheme();
++  return scheme == url::kHttpScheme || scheme == url::kHttpsScheme;
++}
++
++// Returns whether `frame` is a tab that shows nothing but a video or a sound,
++// which the user asked for by opening it.
++bool IsMediaDocument(blink::WebLocalFrame* frame) {
++  if (!frame->IsOutermostMainFrame() || !frame->GetDocumentLoader()) {
++    return false;
++  }
++  const std::string type =
++      frame->GetDocumentLoader()->GetWebResponse().MimeType().Utf8();
++  return base::StartsWith(type, "video/") || base::StartsWith(type, "audio/");
++}
++
++}  // namespace
++
++std::unique_ptr<blink::URLLoaderThrottle> MaybeCreateThrottle(
++    base::optional_ref<const blink::LocalFrameToken> frame_token,
++    const network::ResourceRequest& request) {
++  if (!IsMedia(request.destination) || !request.url.SchemeIsHTTPOrHTTPS() ||
++      !request.request_initiator || !IsWebsite(*request.request_initiator)) {
++    return nullptr;
++  }
++  // Frames only exist on the main thread, where the elements of a media
++  // document load too.
++  if (frame_token.has_value() && content::RenderThread::IsMainThread()) {
++    blink::WebLocalFrame* frame =
++        blink::WebLocalFrame::FromFrameToken(frame_token.value());
++    if (frame && IsMediaDocument(frame)) {
++      return nullptr;
++    }
++  }
++  return std::make_unique<Throttle>();
++}
++
++bool BlocksMediaElements(blink::WebLocalFrame* frame) {
++  return IsWebsite(url::Origin(frame->GetSecurityOrigin())) &&
++         !IsMediaDocument(frame);
++}
++
++}  // namespace media_blocking
+diff --git a/chrome/renderer/media_blocking.h b/chrome/renderer/media_blocking.h
+new file mode 100644
+index 0000000000..ecc757e1bb
+--- /dev/null
++++ b/chrome/renderer/media_blocking.h
+@@ -0,0 +1,40 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_RENDERER_MEDIA_BLOCKING_H_
++#define CHROME_RENDERER_MEDIA_BLOCKING_H_
++
++#include <memory>
++
++#include "base/types/optional_ref.h"
++#include "third_party/blink/public/common/tokens/tokens.h"
++
++namespace blink {
++class URLLoaderThrottle;
++class WebLocalFrame;
++}  // namespace blink
++
++namespace network {
++struct ResourceRequest;
++}
++
++// Keeps websites from loading images, videos, sounds and web fonts while the
++// user has turned that off to save data. Pages of the browser, of extensions
++// and of the device are left alone.
++namespace media_blocking {
++
++// Returns a throttle that fails `request` before it reaches the cache or the
++// network, or null if the request isn't for media. This covers everything that
++// Blink loads by itself, including CSS backgrounds and preloads.
++std::unique_ptr<blink::URLLoaderThrottle> MaybeCreateThrottle(
++    base::optional_ref<const blink::LocalFrameToken> frame_token,
++    const network::ResourceRequest& request);
++
++// Returns whether media elements in `frame` may not load. Streams that a script
++// feeds from its own requests don't start without their element.
++bool BlocksMediaElements(blink::WebLocalFrame* frame);
++
++}  // namespace media_blocking
++
++#endif  // CHROME_RENDERER_MEDIA_BLOCKING_H_
+diff --git a/chrome/renderer/url_loader_throttle_provider_impl.cc b/chrome/renderer/url_loader_throttle_provider_impl.cc
+index 8b42463a89..a0a64702b1 100644
+--- a/chrome/renderer/url_loader_throttle_provider_impl.cc
++++ b/chrome/renderer/url_loader_throttle_provider_impl.cc
+@@ -19,6 +19,7 @@
+ #include "chrome/renderer/chrome_content_renderer_client.h"
+ #include "chrome/renderer/chrome_render_frame_observer.h"
+ #include "chrome/renderer/chrome_render_thread_observer.h"
++#include "chrome/renderer/media_blocking.h"
+ #include "components/no_state_prefetch/renderer/no_state_prefetch_helper.h"
+ #include "components/safe_browsing/core/common/features.h"
+ #include "components/signin/public/base/signin_buildflags.h"
+@@ -246,6 +247,15 @@ URLLoaderThrottleProviderImpl::CreateThrottles(
+   }
+ #endif
+ 
++  chrome::mojom::DynamicParamsPtr dynamic_params =
++      chrome_content_renderer_client_->GetChromeObserver()->GetDynamicParams();
++  if (dynamic_params->block_media) {
++    if (auto throttle =
++            media_blocking::MaybeCreateThrottle(local_frame_token, request)) {
++      throttles.push_back(std::move(throttle));
++    }
++  }
++
+   throttles.emplace_back(std::make_unique<GoogleURLLoaderThrottle>(
+ #if BUILDFLAG(IS_ANDROID)
+       client_data_header,
+@@ -254,8 +264,7 @@ URLLoaderThrottleProviderImpl::CreateThrottles(
+       chrome_content_renderer_client_->GetChromeObserver()
+           ->CreateBoundSessionRequestThrottledHandler(),
+ #endif
+-      chrome_content_renderer_client_->GetChromeObserver()
+-          ->GetDynamicParams()));
++      std::move(dynamic_params)));
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+   throttles.emplace_back(std::make_unique<AshMergeSessionLoaderThrottle>(

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 16:22:44 +0000
-Subject: [PATCH 25/26] Show the extensions menu for the Incognito tabs of
+Subject: [PATCH 25/28] Show the extensions menu for the Incognito tabs of
  phones
 
 The phone toolbar is shared by regular and Incognito tabs. Give it a

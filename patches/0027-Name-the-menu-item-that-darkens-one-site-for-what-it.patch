@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 16:29:34 +0000
+Subject: [PATCH 27/28] Name the menu item that darkens one site for what it
+ does
+
+"Dark theme" next to "Night mode" did not tell which one is for the
+current site only.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../browser/app/appmenu/AppMenuPropertiesDelegateImpl.java      | 2 +-
+ .../night_mode/java/res/values-ja/night_mode_strings.xml        | 1 +
+ .../android/night_mode/java/res/values/night_mode_strings.xml   | 1 +
+ 3 files changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
+index 45f5fb6128..cb7a604d3e 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
+@@ -1188,7 +1188,7 @@ public abstract class AppMenuPropertiesDelegateImpl implements AppMenuProperties
+                         mContext,
+                         mAppMenuItemTheme,
+                         R.id.auto_dark_web_contents_id,
+-                        R.string.menu_auto_dark_web_contents,
++                        org.chromium.chrome.browser.night_mode.R.string.menu_darken_this_site,
+                         showIcon ? R.drawable.ic_brightness_medium_24dp : 0,
+                         R.id.auto_dark_web_contents_check_id,
+                         isEnabled,
+diff --git a/chrome/browser/ui/android/night_mode/java/res/values-ja/night_mode_strings.xml b/chrome/browser/ui/android/night_mode/java/res/values-ja/night_mode_strings.xml
+index 20535687ef..85dc142c1c 100644
+--- a/chrome/browser/ui/android/night_mode/java/res/values-ja/night_mode_strings.xml
++++ b/chrome/browser/ui/android/night_mode/java/res/values-ja/night_mode_strings.xml
+@@ -6,6 +6,7 @@ found in the LICENSE file.
+ -->
+ 
+ <resources>
++    <string name="menu_darken_this_site">このサイトを暗くする</string>
+     <string name="menu_night_mode">夜間モード</string>
+     <string name="night_mode_style_title">暗くしたサイトの見た目</string>
+     <string name="night_mode_style_default">標準</string>
+diff --git a/chrome/browser/ui/android/night_mode/java/res/values/night_mode_strings.xml b/chrome/browser/ui/android/night_mode/java/res/values/night_mode_strings.xml
+index 68d19371fe..f50aad4ea4 100644
+--- a/chrome/browser/ui/android/night_mode/java/res/values/night_mode_strings.xml
++++ b/chrome/browser/ui/android/night_mode/java/res/values/night_mode_strings.xml
+@@ -6,6 +6,7 @@ found in the LICENSE file.
+ -->
+ 
+ <resources>
++    <string name="menu_darken_this_site">Darken this site</string>
+     <string name="menu_night_mode">Night mode</string>
+     <string name="night_mode_style_title">Look of darkened sites</string>
+     <string name="night_mode_style_default">Default</string>
