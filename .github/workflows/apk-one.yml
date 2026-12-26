@@ -42,12 +42,14 @@ jobs:
           python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | tee /tmp/c; c=$(sed -n 's/^C\/C++ //p' /tmp/c)
           if (( c > MAX )); then echo "::notice::C/C++が最大${c}個なので、分散で作る"; exit 0; fi
           python3 -I "$GITHUB_WORKSPACE/scripts/patch_in_apk.py" keep out/Stock /tmp/keep || true
+          python3 -I "$GITHUB_WORKSPACE/scripts/marks_in_apk.py" keep out/Stock /tmp/keep /tmp/all-patches || true
           t=$(date +%s); rc=0; timeout --signal=INT --kill-after=300 14400 env --default-signal=INT $s ninja -C out/Stock -offline chrome_public_apk > /tmp/b.log 2>&1 || rc=$?
           echo "$(( $(date +%s) - t ))秒、終了コード $rc"; tr '\r' '\n' < /tmp/b.log | grep -aE -A15 'FAILED|error:' | head -80 | cut -c1-400; python3 -I "$GITHUB_WORKSPACE/scripts/dist.py" stats out/Stock/siso_metrics.json | head -8 || true
           (( rc == 0 )) || exit $rc; ls -l out/Stock/apks/ChromePublic.apk
           v=third_party/ublock_origin/version.json; if [[ -f $v ]]; then python3 "$GITHUB_WORKSPACE/scripts/ublock-in-apk.py" out/Stock/apks/ChromePublic.apk $v; fi
           python3 -I "$GITHUB_WORKSPACE/scripts/patch_in_apk.py" check out/Stock /tmp/keep "$(ls -d third_party/android_sdk/public/build-tools/*/dexdump | tail -1)" /tmp/all-patches || true
           if [[ -f third_party/androidx/local_modifications/pdf/BUILD.gn ]]; then echo "PDFの部品の差し替え:"; python3 -I "$GITHUB_WORKSPACE/scripts/class_in_apk.py" out/Stock /tmp/keep "$(ls -d third_party/android_sdk/public/build-tools/*/dexdump | tail -1)" androidx.pdf.adapter.PdfRendererCompatAdapter 'Semaphore;.acquireUninterruptibly' isPdfTextSupported isPlatformSupported || true; fi
+          echo "パッチごとの目印:"; python3 -I "$GITHUB_WORKSPACE/scripts/marks_in_apk.py" check out/Stock /tmp/keep /tmp/all-patches || true
           $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n2.log 2>&1 || true; echo "作った後に残る工程:"; python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | head -4
           mkdir -p /tmp/art; cp out/Stock/apks/ChromePublic.apk "/tmp/art/ChromePublic${LABEL:+-$LABEL}.apk"; sha256sum /tmp/art/*
           mkdir -p /tmp/map; gzip -c out/Stock/apks/ChromePublic.apk.mapping > /tmp/map/mapping.txt.gz || true

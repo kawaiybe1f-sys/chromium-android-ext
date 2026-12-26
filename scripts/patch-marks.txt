@@ -1,0 +1,15 @@
+# パッチごとの目印。種類: sym=本体の部品の関数名（部分をすべて含む）、str=本体の部品の文字列、map=Javaのメソッド名（難読化の対応表）
+0014 str ublock_origin.crx
+0020 sym devtools_tab FindTabModel
+0020 sym devtools_tab OpenUrlInOtherTab
+0020 sym DevToolsWindow UpdateInspectedPageVisibility
+0020 map openUrlInOtherTab
+0020 map maybeOpenNextToDevTools
+0020 map isDevToolsTab
+0021 sym UblockScriptlets 3Run
+0021 sym UblockScriptlets OnInject
+0021 sym DocumentLoader IsDocumentReplacement
+0021 str uBO_isolatedWorldWrapper
+0021 str const docloc = document.location;
+0022 sym BundledUblockOriginLoader MaybeAllowInIncognito
+0022 sym BundledUblockOriginLoaderC2
