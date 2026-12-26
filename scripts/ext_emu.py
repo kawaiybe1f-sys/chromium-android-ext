@@ -350,8 +350,13 @@ def test_hold(d):
         act('off'); time.sleep(3); old = renderers(d); act('on'); new = wait(lambda: renderers(d) - old, 5, 0) or ()
         for p in new: sh(f'kill -STOP {p}')
         n = f'hold-{what}'; path = f'/t.html?name={n}'; print(f'{name}: 止めたプロセス {new}', flush=True); t0 = time.time()
-        sh(f"am start -n {P}/{MAIN} -a android.intent.action.VIEW -d '{BASE}{path}'"); time.sleep(4); held = path not in times; t1 = time.time()
-        if what:      # 操作が届いてから、止めたプロセスを動かす。止めたままだと、終了もできない
+        sh(f"am start -n {P}/{MAIN} -a android.intent.action.VIEW -d '{BASE}{path}'"); time.sleep(2 if what == 'remove' else 4); held = path not in times; t1 = time.time()
+        if what == 'remove':      # 確かめる画面が出るので、別の口で頼み、出たボタンを押す
+            threading.Thread(target=lambda: wait(lambda: act('remove'), 1), daemon=True).start()
+            at = wait(lambda: bounds(ui(), 'text="(?:Remove|REMOVE)"'), 10, 0); print('  確かめる画面のボタン:', at, flush=True); t1 = time.time()
+            if at: sh(f'input tap {at[0]} {at[1]}')
+            time.sleep(.7); [sh(f'kill -CONT {p}') for p in new]
+        elif what:      # 操作が届いてから、止めたプロセスを動かす。止めたままだと、終了もできない
             go = threading.Timer(.7, lambda: [sh(f'kill -CONT {p}') for p in new]); go.start(); print('  操作の結果:', act(what), flush=True); go.join()
         wait(lambda: path in times, 25, .2); at = times.get(path); r = page(n, 20) if at else None
         for p in new: sh(f'kill -CONT {p}')
