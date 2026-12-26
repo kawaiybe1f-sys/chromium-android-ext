@@ -11,7 +11,7 @@ UBO = 'fkgkibajhfbepljeaefdnfnegdcjomkh'
 OUT = sys.argv[1]; os.makedirs(OUT, exist_ok=True)
 PORT, BASE = 8000, 'http://localhost:8000'
 FILTERS = 'localhost##+js(set, __ubt, true)\n/ubtblocked.js\nlocalhost##.ubtad\n'
-requests, reports, results = [], {}, []
+requests, reports, results, times = [], {}, [], {}
 
 PAGE = '''<!DOCTYPE html><meta charset="utf-8"><title>%(name)s</title>
 <script>window.early = window.__ubt === true;</script>
@@ -21,6 +21,10 @@ PAGE = '''<!DOCTYPE html><meta charset="utf-8"><title>%(name)s</title>
 <script>setTimeout(() => fetch('/report?name=%(name)s&early=' + early + '&late=' + (window.__ubt === true) +
   '&inner=' + window.inner + '&net=' + (window.blockedRan !== true) +
   '&cosmetic=' + (getComputedStyle(document.querySelector('.ubtad')).display === 'none')), 2500)</script>'''
+
+# 入れた直後の最初のページ。まだ自分のフィルターを入れられないので、uBlockが最初から持つEasyListの規則に合うURLを使う。
+FIRST = '''<!DOCTYPE html><meta charset="utf-8"><title>%(name)s</title><script src="/pogoadkit.js?%(name)s"></script>
+<script>setTimeout(() => fetch('/report?name=%(name)s&net=' + (window.blockedRan !== true)), 2500)</script>'''
 
 # 動画の上に透明な要素を重ね、長押しが途中で切られないかを見る。
 VIDEO = '''<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -53,13 +57,14 @@ PNG = bytes.fromhex('89504e470d0a1a0a0000000d4948445200000001000000010806000000'
 class Server(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path); q = dict(urllib.parse.parse_qsl(u.query))
-        requests.append(self.path); kind, body = 'text/html; charset=utf-8', ''
+        requests.append(self.path); times.setdefault(self.path, time.time()); kind, body = 'text/html; charset=utf-8', ''
         if u.path == '/t.html': body = PAGE % {'name': q.get('name', 'x')}
+        elif u.path == '/first.html': body = FIRST % {'name': q.get('name', 'x')}
         elif u.path == '/video.html': body = VIDEO % ()
         elif u.path == '/heavy.html': body = HEAVY % {'k': q.get('k', 'x')}
         elif u.path.startswith('/m/'): kind = {'png': 'image/png', 'webp': 'image/webp', 'mp4': 'video/mp4', 'mp3': 'audio/mpeg', 'woff2': 'font/woff2',
                                                'json': 'application/json', 'webm': 'video/webm'}[u.path.rsplit('.', 1)[1]]; body = PNG
-        elif u.path == '/ubtblocked.js': kind, body = 'text/javascript', 'window.blockedRan = true;'
+        elif u.path in ('/ubtblocked.js', '/pogoadkit.js'): kind, body = 'text/javascript', 'window.blockedRan = true;'
         elif u.path == '/report': reports.setdefault(q.pop('name'), []).append(q)
         self.send_response(200); self.send_header('Content-Type', kind); self.send_header('Cache-Control', 'no-store')
         self.end_headers(); self.wfile.write(body if isinstance(body, bytes) else body.encode())
@@ -176,7 +181,10 @@ def dump(d, label):
 
 
 def test_setup(d):
-    t = dashboard(d); check('uBlockが同梱されて動く', ready(d, t))
+    time.sleep(15)      # 入れた直後、uBlockは1回だけ自分を読み直し、開いていたページを閉じる
+    t = dashboard(d); ok = ready(d, t)
+    if not ok: t = dashboard(d); ok = ready(d, t)
+    check('uBlockが同梱されて動く', ok)
     print('設定:', d.eval(t, "(async()=>{ await vAPI.messaging.send('dashboard', {what:'writeUserFilters', content:" + json.dumps(FILTERS) +
           ", enabled:true, trusted:true}); await vAPI.messaging.send('dashboard', {what:'reloadAllFilters'});"
           " return new Promise(r => chrome.extension.isAllowedIncognitoAccess(r)); })()"), '（シークレットの許可）', flush=True)
@@ -277,6 +285,93 @@ def restored(name, reps=3):
         r = page(n, 90, have + 1); check(f'完全終了の後に戻ったタブ {i + 1}回目', good(r), r)
 
 
+def manage(d):
+    """拡張機能の管理画面を開き、uBlockを操作する関数を返す。"""
+    t = d.call('Target.createTarget', {'url': 'chrome://extensions'})['targetId']
+    if not wait(lambda: d.eval(t, "!!(chrome.management && chrome.developerPrivate)"), 20): raise RuntimeError('管理画面が開かない')
+    return lambda what: d.eval(t, {
+        'on': f"new Promise(r => chrome.management.setEnabled('{UBO}', true, () => r(chrome.runtime.lastError?.message || 'ok')))",
+        'off': f"new Promise(r => chrome.management.setEnabled('{UBO}', false, () => r(chrome.runtime.lastError?.message || 'ok')))",
+        'reload': f"new Promise(r => chrome.developerPrivate.reload('{UBO}', {{failQuietly: true}}, () => r(chrome.runtime.lastError?.message || 'ok')))",
+        'remove': f"new Promise(r => chrome.management.uninstall('{UBO}', {{showConfirmDialog: false}}, () => r(chrome.runtime.lastError?.message || 'ok')))",
+        'list': "new Promise(r => chrome.management.getAll(l => r(l.map(e => e.name + (e.enabled ? '' : '(オフ)')).join())))"}[what])
+
+
+def stuck(n):
+    """読み込みが始まらないページが、何を待っているかを見る。uBlockを止めると進むなら、uBlockの返事を待っていた。"""
+    view(f'{BASE}/first.html?name={n}-again'); print('  もう一度リンクを開くと:', page(n + '-again', 30), 'はじめのページ:', reports.get(n), flush=True)
+    try:
+        act = manage(connect()); print('  uBlockをオフにする:', act('off'), flush=True)
+        print('  その後の、はじめのページ:', page(n, 20), flush=True)
+    except Exception as e: print('  ', repr(e)[:200], flush=True)
+
+
+def test_trace(d):
+    """入れた直後の最初のページが、どこで止まるかを、Chrome自身の記録で見る。"""
+    f = f'/data/data/{P}/files/startup.json'; cl = '/data/local/tmp/chrome-command-line'; before = sh(f'cat {cl}')
+    flags = f"--trace-startup=navigation,extensions,disabled-by-default-navigation --trace-startup-duration=25 --trace-startup-format=json --trace-startup-file={f}"
+    sh(f"echo '{before} {flags}' > {cl}"); sh(f'pm clear {P}'); time.sleep(2); view(f'{BASE}/first.html?name=trace'); r = page('trace', 45)
+    print('はじめのページ:', r, sh(f'ls -l {f}'), flush=True); sh(f"echo '{before}' > {cl}")
+    adb('pull', f, f'{OUT}/startup.json', timeout=120); raw = open(f'{OUT}/startup.json', errors='replace').read()
+    try: ev = json.loads(raw)
+    except ValueError: ev = json.loads(raw.rstrip().rstrip(',') + ']}')
+    ev = [e for e in (ev['traceEvents'] if isinstance(ev, dict) else ev) if e.get('ph') in 'XBbnIi']; ev.sort(key=lambda e: e['ts']); t0 = ev[0]['ts']; print(len(ev), '件')
+    from collections import Counter; print(Counter(e['name'] for e in ev).most_common(60))
+    skip = re.compile(r'ProcessInternal.loop|AddThrottle|ScriptInjection|ContentScriptInjection|InProgressRequest|ActiveProcesses|SendRequest|ExtensionFunctionDispatcher')
+    rest = [e for e in ev if e['ts'] - t0 > 8e5 and not skip.search(e['name']) and not ('NavigationThrottle::Will' in e['name'] and e['args'].get('result') == 0 and 'Extension' not in str(e['args']))]
+    for e in rest[:900]:
+        a = json.dumps(e.get('args', {}), ensure_ascii=False); u = re.findall(r'"(?:url|navigation_id|throttle|result|frame_tree_node_id|extension_id)": [^,}]+', a); print(f"  {(e['ts'] - t0) / 1e6:8.3f} {e.get('pid')} {e['ph']} {e['name']} {' '.join(dict.fromkeys(u))[:230]}")
+    print('終わらない通信:'); ids = {}
+    for e in ev:
+        if 'InProgressRequest' in e['name']: ids.setdefault(json.dumps(e['args'].get('request_id', e['args']), sort_keys=True)[:200], []).append((round((e['ts'] - t0) / 1e6, 3), e['name'].split('::')[-1]))
+    for k, v in ids.items():
+        if not any('~' in n for _, n in v): print('  ', k, v[:12])
+
+
+def test_first(d):
+    """アプリのデータを消し、入れた直後と同じ状態で、外からのリンクを最初に開く。"""
+    for i in range(2):
+        n = f'first{i}'; sh(f'pm clear {P}'); sh(f'pm grant {P} android.permission.POST_NOTIFICATIONS'); time.sleep(2); t0 = time.time(); view(f'{BASE}/first.html?name={n}')
+        r = page(n, 40); at = times.get(f'/first.html?name={n}', 0) - t0
+        check(f'入れた直後の最初のページ {i + 1}回目', r and r.get('net') == 'true', f'{r} 通信の始まり {at:.1f}秒')
+        if not r: stuck(n)
+    # 比べる物: 2回目の起動では、この規則が効いている。
+    sh(f'pm clear {P}'); view('about:blank'); time.sleep(20); n = 'first-again'; sh(f'am force-stop {P}'); time.sleep(2); view(f'{BASE}/first.html?name={n}'); r = page(n, 90)
+    check('比べる物: 入れた後の2回目の起動', r and r.get('net') == 'true', r)
+
+
+def renderers(d): return {p['id'] for p in d.call('SystemInfo.getProcessInfo')['processInfo'] if p['type'] == 'renderer'}
+
+
+def test_hold(d):
+    """uBlockの準備を途中で止め、待っているページが、止める理由に合わせてすぐ進むか、待ち続けるかを見る。"""
+    for name, what, blocked in (('何もしない', None, None), ('読み直す', 'reload', True), ('オフにする', 'off', False), ('削除する', 'remove', False)):
+        d = connect(); act = manage(d)      # 裏に回って長く経ったタブは止められ、返事が来ないので、毎回開き直す
+        act('off'); time.sleep(3); old = renderers(d); act('on'); new = wait(lambda: renderers(d) - old, 5, 0) or ()
+        for p in new: sh(f'kill -STOP {p}')
+        n = f'hold-{what}'; path = f'/t.html?name={n}'; print(f'{name}: 止めたプロセス {new}', flush=True); t0 = time.time()
+        sh(f"am start -n {P}/{MAIN} -a android.intent.action.VIEW -d '{BASE}{path}'"); time.sleep(2 if what == 'remove' else 4); held = path not in times; t1 = time.time()
+        if what == 'remove':      # 確かめる画面が出るので、別の口で頼み、出たボタンを押す
+            d.call('Target.activateTarget', {'targetId': next(t['targetId'] for t in d.targets() if t['type'] == 'page' and t['url'].startswith('chrome://extensions'))}); time.sleep(1)
+            threading.Thread(target=lambda: wait(lambda: act('remove'), 1), daemon=True).start()
+            at = wait(lambda: bounds(ui(), 'text="(?:Remove|REMOVE)"'), 10, 0); print('  確かめる画面のボタン:', at, flush=True); t1 = time.time()
+            if at: sh(f'input tap {at[0]} {at[1]}')
+            time.sleep(.7); [sh(f'kill -CONT {p}') for p in new]
+        elif what:      # 操作が届いてから、止めたプロセスを動かす。止めたままだと、終了もできない
+            go = threading.Timer(.7, lambda: [sh(f'kill -CONT {p}') for p in new]); go.start(); print('  操作の結果:', act(what), flush=True); go.join()
+        wait(lambda: path in times, 25, .2); at = times.get(path); r = page(n, 20) if at else None
+        for p in new: sh(f'kill -CONT {p}')
+        detail = f'待っていた={held} 操作から{at - t1:.1f}秒、開いてから{at - t0:.1f}秒 {r}' if at else f'待っていた={held} 読み込みが始まらない'
+        if not what: check('準備が終わらないときは、約15秒で進む', held and at and 11 < at - t0 < 20, detail)
+        elif blocked: check('待つ間に読み直しても、uBlockが効いてから進む', held and good(r), detail)
+        else: check(f'待つ間に{name}と、すぐ進む', held and at and at - t1 < 5, detail)
+        time.sleep(3)
+    left = manage(connect())('list'); print('残っている拡張機能:', left, flush=True); check('削除できた（前の項目の前提）', 'uBlock' not in left); time.sleep(3)
+    for i in range(2):
+        n = f'gone{i}'; sh(f'am force-stop {P}'); time.sleep(2); t0 = time.time(); view(f'{BASE}/t.html?name={n}'); page(n, 60); at = times.get(f'/t.html?name={n}', t0 + 99) - t0
+        check(f'削除した後の起動では待たない {i + 1}回目', at < 12, f'{at:.1f}秒')
+
+
 def test_cold(d):
     cold('外からのリンク', 'link', view); restored('a')
 
@@ -285,16 +380,24 @@ def test_typed(d):
     cold('アドレスバー', 'typed', typed)      # input text は英数字しか打てない
 
 
+def test_press3(d):
+    for _ in range(3): test_press(connect())
+
+
 def test_press(d):
-    view(f'{BASE}/video.html'); t = wait(lambda: next((t for t in d.targets() if t['url'].endswith('/video.html')), None), 30)
+    url = f'{BASE}/video.html?{len(results)}'; view(url); t = wait(lambda: next((t for t in d.targets() if t['url'] == url), None), 30)      # 前に開いたタブと取り違えない
     if not t: return check('動画のページが開く', False)
     time.sleep(3); info = d.eval(t['targetId'], "[outerWidth, innerWidth, devicePixelRatio, outerHeight - innerHeight].join()"); print('画面:', info)
     size = re.search(r'(\d+)x(\d+)', sh('wm size')); w = int(size[1]); ratio = float(info.split(',')[2])
     top = re.search(r'control_container"[^>]*bounds="\[\d+,\d+\]\[\d+,(\d+)\]"', ui()); top = int(top[1]) if top else 250
     for name, y, menu in (('重なった要素', 125, False), ('動画そのもの', 375, True)):
         d.eval(t['targetId'], 'seen.length = 0'); py = int(top + y * ratio)
-        sh(f'input swipe {w // 2} {py} {w // 2} {py} 2500'); time.sleep(1); seen = d.eval(t['targetId'], 'seen.join()'); shot('press-' + ('video' if menu else 'over'))
-        check(f'{name}の長押しで{"メニューが出る" if menu else "指が切られない"}', ('pointercancel' in seen) == menu, seen)
+        for _ in range(3):      # 指がページに届かなかった回は数えない
+            sh(f'input swipe {w // 2} {py} {w // 2} {py} 2500'); time.sleep(1); seen = d.eval(t['targetId'], 'seen.join()')
+            if 'pointerdown' in seen: break
+            print('  指がページに届いていない', flush=True); time.sleep(2)
+        shot('press-' + ('video' if menu else 'over'))
+        check(f'{name}の長押しで{"メニューが出る" if menu else "指が切られない"}', 'pointerdown' in seen and ('pointercancel' in seen) == menu, seen)
         sh('input keyevent BACK') if 'pointercancel' in seen else None; time.sleep(2)
 
 

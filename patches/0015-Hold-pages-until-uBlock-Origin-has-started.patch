@@ -18,13 +18,13 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../bundled_ublock_origin_loader.cc           |  10 +
  .../extensions/external_provider_manager.cc   |   7 +
  ...browser_context_keyed_service_factories.cc |   2 +
- .../browser/extensions/ublock_origin_gate.cc  | 176 ++++++++++++++++++
- .../browser/extensions/ublock_origin_gate.h   | 100 ++++++++++
+ .../browser/extensions/ublock_origin_gate.cc  | 199 ++++++++++++++++++
+ .../browser/extensions/ublock_origin_gate.h   | 104 +++++++++
  .../extensions/ublock_origin_gate_factory.cc  |  59 ++++++
- .../extensions/ublock_origin_gate_factory.h   |  45 +++++
+ .../extensions/ublock_origin_gate_factory.h   |  45 ++++
  extensions/common/BUILD.gn                    |   1 +
  extensions/common/ublock_origin.h             |  25 +++
- 11 files changed, 432 insertions(+)
+ 11 files changed, 459 insertions(+)
  create mode 100644 chrome/browser/extensions/ublock_origin_gate.cc
  create mode 100644 chrome/browser/extensions/ublock_origin_gate.h
  create mode 100644 chrome/browser/extensions/ublock_origin_gate_factory.cc
@@ -166,20 +166,23 @@ index 78d6005af0..040d84854a 100644
  #if BUILDFLAG(ENABLE_PLUGINS)
 diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
 new file mode 100644
-index 0000000000..bd59f3a503
+index 0000000000..04d1c244ed
 --- /dev/null
 +++ b/chrome/browser/extensions/ublock_origin_gate.cc
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,199 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "chrome/browser/extensions/ublock_origin_gate.h"
 +
++#include <algorithm>
 +#include <memory>
 +#include <utility>
 +
++#include "base/functional/bind.h"
 +#include "base/logging.h"
++#include "base/task/sequenced_task_runner.h"
 +#include "chrome/browser/extensions/ublock_origin_gate_factory.h"
 +#include "content/public/browser/browser_context.h"
 +#include "content/public/browser/navigation_handle.h"
@@ -188,6 +191,7 @@ index 0000000000..bd59f3a503
 +#include "content/public/browser/web_contents.h"
 +#include "extensions/browser/extension_util.h"
 +#include "extensions/common/extension.h"
++#include "extensions/common/extension_set.h"
 +#include "extensions/common/ublock_origin.h"
 +#include "url/gurl.h"
 +
@@ -290,6 +294,7 @@ index 0000000000..bd59f3a503
 +  EventRouter::Get(context_)->UnregisterObserver(this);
 +  timer_.Stop();
 +  throttles_.clear();
++  weak_factory_.InvalidateWeakPtrs();
 +}
 +
 +void UblockOriginGate::OnExtensionLoaded(content::BrowserContext* context,
@@ -302,8 +307,15 @@ index 0000000000..bd59f3a503
 +void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
 +                                           const Extension* extension,
 +                                           UnloadedExtensionReason reason) {
-+  if (IsUblockOrigin(extension->id())) {
-+    Open();
++  // WebRequestAPI hears of this too, and then drops the network connections of
++  // the profile. A request that started before that would be lost without an
++  // error, and its page would never load. So let go of the pages afterwards. By
++  // then, uBlock Origin may be back: it reloads itself once after it has been
++  // installed.
++  if (IsUblockOrigin(extension->id()) && timer_.IsRunning()) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&UblockOriginGate::OpenUnlessLoaded,
++                                  weak_factory_.GetWeakPtr()));
 +  }
 +}
 +
@@ -339,6 +351,17 @@ index 0000000000..bd59f3a503
 +  }
 +}
 +
++void UblockOriginGate::OpenUnlessLoaded() {
++  const ExtensionSet& extensions =
++      ExtensionRegistry::Get(context_)->enabled_extensions();
++  if (std::ranges::none_of(extensions,
++                           [&](const scoped_refptr<const Extension>& extension) {
++                             return RunsHere(*extension);
++                           })) {
++    Open();
++  }
++}
++
 +void UblockOriginGate::OnTimeout() {
 +  LOG(WARNING) << "uBlock Origin is taking long to start. Loading pages "
 +                  "without waiting for it.";
@@ -348,10 +371,10 @@ index 0000000000..bd59f3a503
 +}  // namespace extensions
 diff --git a/chrome/browser/extensions/ublock_origin_gate.h b/chrome/browser/extensions/ublock_origin_gate.h
 new file mode 100644
-index 0000000000..22d2678b73
+index 0000000000..50f51cf4b7
 --- /dev/null
 +++ b/chrome/browser/extensions/ublock_origin_gate.h
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,104 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -391,7 +414,8 @@ index 0000000000..22d2678b73
 +// to listen to webNavigation.onCommitted and then to
 +// webRequest.onHeadersReceived when it has them, which tells when to let go. A
 +// page is never held for good: the hold ends when the extension is disabled,
-+// removed or fails to install, and after `kTimeout` in any case.
++// removed, or fails to install or to reload, and `kTimeout` after the last start
++// in any case.
 +//
 +// An Incognito profile has a gate of its own, since uBlock Origin runs there
 +// separately, and only if the user allowed it to.
@@ -435,6 +459,7 @@ index 0000000000..22d2678b73
 +  bool RunsHere(const Extension& extension) const;
 +  void Close();
 +  void Open();
++  void OpenUnlessLoaded();
 +  void OnTimeout();
 +
 +  const raw_ptr<content::BrowserContext> context_;
@@ -447,6 +472,8 @@ index 0000000000..22d2678b73
 +  // Runs while pages are held.
 +  base::OneShotTimer timer_;
 +  std::vector<base::WeakPtr<Throttle>> throttles_;
++
++  base::WeakPtrFactory<UblockOriginGate> weak_factory_{this};
 +};
 +
 +}  // namespace extensions
