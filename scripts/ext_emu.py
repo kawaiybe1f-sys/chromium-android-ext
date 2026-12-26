@@ -206,12 +206,12 @@ def test_incognito(d):
             if bg: print('裏のページから見たタブ:', wait(lambda: d.eval(bg['targetId'],
                          "new Promise(r => chrome.tabs.query({}, t => r(JSON.stringify(t.map(x => [x.id, x.incognito, x.url])))))"), 20), flush=True)
             time.sleep(8)
-    sh('uiautomator dump /sdcard/u.xml'); x = sh('cat /sdcard/u.xml')
+    x = ui()
     check('シークレットのツールバーに拡張機能のボタンがある', re.search(r'extensions_menu_button', x))
     m = re.search(r'extensions_menu_button"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
     if m:
         a, b, c, e = map(int, m.groups()); sh(f'input tap {(a + c) // 2} {(b + e) // 2}'); time.sleep(4); shot('incognito-menu')
-        sh('uiautomator dump /sdcard/u.xml'); check('シークレットの拡張機能メニューにuBlockが出る', 'uBlock' in sh('cat /sdcard/u.xml'))
+        check('シークレットの拡張機能メニューにuBlockが出る', 'uBlock' in ui())
         sh('input keyevent BACK'); time.sleep(2)
 
 
@@ -261,7 +261,7 @@ def typed(url):
         if not wait(lambda: 'id/url_bar"' in (bar() or '') and 'focused="true"' in bar(), 8, 0): continue
         sh('input keyevent MOVE_END' + ' DEL' * 90); sh("input text '" + url + "'"); node = bar() or ''
         got = re.search(r'text="([^"]*)"', node); print('  アドレスバーの文字:', got and got[1], flush=True)
-        if got and got[1].startswith(url): sh('input keyevent ENTER'); return
+        if got and got[1].startswith(url): time.sleep(1); sh('input keyevent ENTER'); return
         sh('input keyevent BACK')
     print('  アドレスバーに打てない', re.findall(r'(?:resource-id|text)="([^"]+)"', ui())[:12], flush=True); shot('typed-fail')
 
@@ -286,8 +286,8 @@ def test_press(d):
     view(f'{BASE}/video.html'); t = wait(lambda: next((t for t in d.targets() if t['url'].endswith('/video.html')), None), 30)
     if not t: return check('動画のページが開く', False)
     time.sleep(3); info = d.eval(t['targetId'], "[outerWidth, innerWidth, devicePixelRatio, outerHeight - innerHeight].join()"); print('画面:', info)
-    sh('uiautomator dump /sdcard/u.xml'); size = re.search(r'(\d+)x(\d+)', sh('wm size')); w = int(size[1]); ratio = float(info.split(',')[2])
-    top = re.search(r'control_container"[^>]*bounds="\[\d+,\d+\]\[\d+,(\d+)\]"', sh('cat /sdcard/u.xml')); top = int(top[1]) if top else 250
+    size = re.search(r'(\d+)x(\d+)', sh('wm size')); w = int(size[1]); ratio = float(info.split(',')[2])
+    top = re.search(r'control_container"[^>]*bounds="\[\d+,\d+\]\[\d+,(\d+)\]"', ui()); top = int(top[1]) if top else 250
     for name, y, menu in (('重なった要素', 125, False), ('動画そのもの', 375, True)):
         d.eval(t['targetId'], 'seen.length = 0'); py = int(top + y * ratio)
         sh(f'input swipe {w // 2} {py} {w // 2} {py} 2500'); time.sleep(1); seen = d.eval(t['targetId'], 'seen.join()'); shot('press-' + ('video' if menu else 'over'))
@@ -303,7 +303,13 @@ def bounds(xml, pattern):
     return None
 
 
-def ui(): sh('uiautomator dump /sdcard/u.xml'); return sh('cat /sdcard/u.xml')
+def ui():
+    """画面の部品の一覧。動きのある画面では取れないことがあり、前の物を読まないように消してから取る。"""
+    for _ in range(5):
+        x = sh('rm -f /sdcard/u.xml; uiautomator dump /sdcard/u.xml > /dev/null 2>&1; cat /sdcard/u.xml 2>/dev/null')
+        if x: return x
+        time.sleep(1)
+    return ''
 
 
 def menu_tap(pattern):
