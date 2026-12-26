@@ -17,7 +17,7 @@ PAGE = '''<!DOCTYPE html><meta charset="utf-8"><title>%(name)s</title>
 <script>window.early = window.__ubt === true;</script>
 <script src="/ubtblocked.js?%(name)s"></script>
 <meta name="viewport" content="width=device-width">
-<h1>%(name)s</h1><div class="ubtad">AD</div><iframe srcdoc="<script>parent.inner = window.__ubt === true<\\/script>"></iframe>
+<h1>%(name)s</h1><div class="ubtad">AD</div><iframe srcdoc="<script>parent.inner = window.__ubt === true</script>"></iframe>
 <script>setTimeout(() => fetch('/report?name=%(name)s&early=' + early + '&late=' + (window.__ubt === true) +
   '&inner=' + window.inner + '&net=' + (window.blockedRan !== true) +
   '&cosmetic=' + (getComputedStyle(document.querySelector('.ubtad')).display === 'none')), 2500)</script>'''
