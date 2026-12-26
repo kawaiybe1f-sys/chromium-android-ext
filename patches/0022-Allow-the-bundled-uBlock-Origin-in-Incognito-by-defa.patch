@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 13:22:48 +0000
+Subject: [PATCH 22/22] Allow the bundled uBlock Origin in Incognito by default
+
+The switch on its details page has no value until someone uses it. Turn it
+on in that case, for the copy that ships with the app only. This also
+reaches profiles that have the copy already. A choice of the user stays,
+and other extensions keep their default.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../bundled_ublock_origin_loader.cc           | 21 ++++++++++++++++++-
+ .../extensions/bundled_ublock_origin_loader.h |  6 +++++-
+ 2 files changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/browser/extensions/bundled_ublock_origin_loader.cc b/chrome/browser/extensions/bundled_ublock_origin_loader.cc
+index f419cb5d83..9d65db2307 100644
+--- a/chrome/browser/extensions/bundled_ublock_origin_loader.cc
++++ b/chrome/browser/extensions/bundled_ublock_origin_loader.cc
+@@ -54,6 +54,10 @@ constexpr char kPackageName[] = "ublock_origin.crx";
+ // by the user. From then on, its absence means that the user removed it.
+ constexpr char kSeenPref[] = "extensions.bundled_ublock_origin.seen";
+ 
++// The key in ExtensionPrefs for "Allow in Incognito". It is missing until
++// someone uses the switch, and keeps their choice from then on.
++constexpr char kIncognitoKey[] = "incognito";
++
+ // Copies the package out of the APK, as the installer takes a file path.
+ base::FilePath ExtractPackage(const base::FilePath& directory) {
+   base::MemoryMappedFile::Region region;
+@@ -79,7 +83,11 @@ base::FilePath ExtractPackage(const base::FilePath& directory) {
+ }  // namespace
+ 
+ BundledUblockOriginLoader::BundledUblockOriginLoader(Profile* profile)
+-    : profile_(profile) {}
++    : profile_(profile) {
++  // The providers are created before the extensions are loaded, so uBlock Origin
++  // needs no reload for this.
++  MaybeAllowInIncognito(profile);
++}
+ 
+ BundledUblockOriginLoader::~BundledUblockOriginLoader() = default;
+ 
+@@ -112,6 +120,17 @@ bool BundledUblockOriginLoader::ShouldProvide(Profile* profile) {
+          !extension_prefs->GetInstalledExtensionInfo(kStoreId);
+ }
+ 
++// static
++void BundledUblockOriginLoader::MaybeAllowInIncognito(Profile* profile) {
++  ExtensionPrefs* extension_prefs = ExtensionPrefs::Get(profile);
++  bool allowed = false;
++  if (ShouldProvide(profile) &&
++      !extension_prefs->ReadPrefAsBoolean(BUILDFLAG(UBLOCK_ORIGIN_ID),
++                                          kIncognitoKey, &allowed)) {
++    extension_prefs->SetIsIncognitoEnabled(BUILDFLAG(UBLOCK_ORIGIN_ID), true);
++  }
++}
++
+ void BundledUblockOriginLoader::StartLoading() {
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+   if (!ShouldProvide(profile_)) {
+diff --git a/chrome/browser/extensions/bundled_ublock_origin_loader.h b/chrome/browser/extensions/bundled_ublock_origin_loader.h
+index 7232ab135f..43ec2a03f6 100644
+--- a/chrome/browser/extensions/bundled_ublock_origin_loader.h
++++ b/chrome/browser/extensions/bundled_ublock_origin_loader.h
+@@ -19,7 +19,7 @@ namespace extensions {
+ // Installs the uBlock Origin package that ships inside the APK, and upgrades it
+ // when a newer app brings a newer package. It is not brought back once the user
+ // has removed it, and it stays out of the way of a copy that the user has
+-// installed.
++// installed. It runs in Incognito too, until the user turns that off.
+ class BundledUblockOriginLoader : public ExternalLoader {
+  public:
+   explicit BundledUblockOriginLoader(Profile* profile);
+@@ -39,6 +39,10 @@ class BundledUblockOriginLoader : public ExternalLoader {
+  private:
+   ~BundledUblockOriginLoader() override;
+ 
++  // Allows the bundled package in Incognito, unless the user has decided on it.
++  // Leaves a copy that the user installed alone.
++  static void MaybeAllowInIncognito(Profile* profile);
++
+   // `crx_path` is empty if the package could not be read.
+   void OnPackageReady(const base::FilePath& crx_path);
+ 

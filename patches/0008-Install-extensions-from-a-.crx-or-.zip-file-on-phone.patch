@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 17:32:24 +0000
-Subject: [PATCH 08/21] Install extensions from a .crx or .zip file on phones
+Subject: [PATCH 08/22] Install extensions from a .crx or .zip file on phones
 
 chrome://extensions only takes such files by drag and drop. Add a button
 that opens the file picker and then does the same as a drop, like the
