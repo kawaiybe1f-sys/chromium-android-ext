@@ -181,7 +181,10 @@ def dump(d, label):
 
 
 def test_setup(d):
-    t = dashboard(d); check('uBlockが同梱されて動く', ready(d, t))
+    time.sleep(15)      # 入れた直後、uBlockは1回だけ自分を読み直し、開いていたページを閉じる
+    t = dashboard(d); ok = ready(d, t)
+    if not ok: t = dashboard(d); ok = ready(d, t)
+    check('uBlockが同梱されて動く', ok)
     print('設定:', d.eval(t, "(async()=>{ await vAPI.messaging.send('dashboard', {what:'writeUserFilters', content:" + json.dumps(FILTERS) +
           ", enabled:true, trusted:true}); await vAPI.messaging.send('dashboard', {what:'reloadAllFilters'});"
           " return new Promise(r => chrome.extension.isAllowedIncognitoAccess(r)); })()"), '（シークレットの許可）', flush=True)
