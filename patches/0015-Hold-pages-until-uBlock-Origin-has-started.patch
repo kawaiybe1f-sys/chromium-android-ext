@@ -18,13 +18,13 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../bundled_ublock_origin_loader.cc           |  10 +
  .../extensions/external_provider_manager.cc   |   7 +
  ...browser_context_keyed_service_factories.cc |   2 +
- .../browser/extensions/ublock_origin_gate.cc  | 198 ++++++++++++++++++
+ .../browser/extensions/ublock_origin_gate.cc  | 199 ++++++++++++++++++
  .../browser/extensions/ublock_origin_gate.h   | 104 +++++++++
  .../extensions/ublock_origin_gate_factory.cc  |  59 ++++++
  .../extensions/ublock_origin_gate_factory.h   |  45 ++++
  extensions/common/BUILD.gn                    |   1 +
  extensions/common/ublock_origin.h             |  25 +++
- 11 files changed, 458 insertions(+)
+ 11 files changed, 459 insertions(+)
  create mode 100644 chrome/browser/extensions/ublock_origin_gate.cc
  create mode 100644 chrome/browser/extensions/ublock_origin_gate.h
  create mode 100644 chrome/browser/extensions/ublock_origin_gate_factory.cc
@@ -166,10 +166,10 @@ index 78d6005af0..040d84854a 100644
  #if BUILDFLAG(ENABLE_PLUGINS)
 diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
 new file mode 100644
-index 0000000000..83e170335b
+index 0000000000..04d1c244ed
 --- /dev/null
 +++ b/chrome/browser/extensions/ublock_origin_gate.cc
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,199 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -307,10 +307,11 @@ index 0000000000..83e170335b
 +void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
 +                                           const Extension* extension,
 +                                           UnloadedExtensionReason reason) {
-+  // A request that started now could still be sent to the background page that is
-+  // about to go, and would wait for its answer for good. So let go of the pages
-+  // once everyone has heard of this. By then, uBlock Origin may be back: it
-+  // reloads itself once after it has been installed.
++  // WebRequestAPI hears of this too, and then drops the network connections of
++  // the profile. A request that started before that would be lost without an
++  // error, and its page would never load. So let go of the pages afterwards. By
++  // then, uBlock Origin may be back: it reloads itself once after it has been
++  // installed.
 +  if (IsUblockOrigin(extension->id()) && timer_.IsRunning()) {
 +    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
 +        FROM_HERE, base::BindOnce(&UblockOriginGate::OpenUnlessLoaded,

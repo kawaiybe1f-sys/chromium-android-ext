@@ -107,7 +107,7 @@ index f6a9482268..0c855c445d 100644
    // Reloads an extension if it is on the terminated list.
    void ReloadIfTerminated(content::RenderFrameHost* render_frame_host);
 diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
-index 83e170335b..b21dd620f0 100644
+index 04d1c244ed..fb5391cfa0 100644
 --- a/chrome/browser/extensions/ublock_origin_gate.cc
 +++ b/chrome/browser/extensions/ublock_origin_gate.cc
 @@ -6,8 +6,10 @@
@@ -199,7 +199,7 @@ index 83e170335b..b21dd620f0 100644
    timer_.Stop();
    throttles_.clear();
    weak_factory_.InvalidateWeakPtrs();
-@@ -146,6 +201,38 @@ void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
+@@ -147,6 +202,38 @@ void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
    }
  }
  
@@ -238,7 +238,7 @@ index 83e170335b..b21dd620f0 100644
  void UblockOriginGate::OnListenerAdded(const EventListenerInfo& details) {
    if (!IsUblockOrigin(details.extension_id) || details.is_lazy ||
        details.browser_context != context_) {
-@@ -164,6 +251,24 @@ bool UblockOriginGate::RunsHere(const Extension& extension) const {
+@@ -165,6 +252,24 @@ bool UblockOriginGate::RunsHere(const Extension& extension) const {
            util::IsIncognitoEnabled(&extension, context_));
  }
  

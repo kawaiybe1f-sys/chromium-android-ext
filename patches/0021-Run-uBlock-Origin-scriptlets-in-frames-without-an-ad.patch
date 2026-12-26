@@ -67,7 +67,7 @@ index c0ca0f2368..76016ac549 100644
        *details_->match_about_blank) {
      effective_document_url =
 diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
-index b21dd620f0..d09e44df4f 100644
+index fb5391cfa0..7fb9093232 100644
 --- a/chrome/browser/extensions/ublock_origin_gate.cc
 +++ b/chrome/browser/extensions/ublock_origin_gate.cc
 @@ -121,7 +121,7 @@ void UblockOriginGate::DispatchCommit(content::NavigationHandle* handle,
