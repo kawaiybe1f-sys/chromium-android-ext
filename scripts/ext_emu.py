@@ -303,6 +303,21 @@ def stuck(n):
     except Exception as e: print('  ', repr(e)[:200], flush=True)
 
 
+def test_trace(d):
+    """入れた直後の最初のページが、どこで止まるかを、Chrome自身の記録で見る。"""
+    f = f'/data/data/{P}/files/startup.json'; cl = '/data/local/tmp/chrome-command-line'; before = sh(f'cat {cl}')
+    flags = f"--trace-startup=navigation,extensions,disabled-by-default-navigation --trace-startup-duration=25 --trace-startup-format=json --trace-startup-file={f}"
+    sh(f"echo '{before} {flags}' > {cl}"); sh(f'pm clear {P}'); time.sleep(2); view(f'{BASE}/first.html?name=trace'); r = page('trace', 45)
+    print('はじめのページ:', r, sh(f'ls -l {f}'), flush=True); sh(f"echo '{before}' > {cl}")
+    adb('pull', f, f'{OUT}/startup.json', timeout=120); raw = open(f'{OUT}/startup.json', errors='replace').read()
+    try: ev = json.loads(raw)
+    except ValueError: ev = json.loads(raw.rstrip().rstrip(',') + ']}')
+    ev = [e for e in (ev['traceEvents'] if isinstance(ev, dict) else ev) if e.get('ph') in 'XBbnIi']; ev.sort(key=lambda e: e['ts']); t0 = ev[0]['ts']; print(len(ev), '件')
+    from collections import Counter; print(Counter(e['name'] for e in ev).most_common(60))
+    keep = re.compile(r'Throttle|WebRequestProxying|InProgress|NavigationURLLoaderImpl|NavigationRequest|Extension(?:Host|Registr)|EventRouter|Dispatch|Loaded|Unload|Reload')
+    for e in [e for e in ev if keep.search(e['name'])][:400]: print(f"  {(e['ts'] - t0) / 1e6:8.3f} {e.get('pid')} {e['ph']} {e['name']} {json.dumps(e.get('args', {}), ensure_ascii=False)[:200]}")
+
+
 def test_first(d):
     """アプリのデータを消し、入れた直後と同じ状態で、外からのリンクを最初に開く。"""
     for i in range(2):
@@ -311,7 +326,7 @@ def test_first(d):
         check(f'入れた直後の最初のページ {i + 1}回目', r and r.get('net') == 'true', f'{r} 通信の始まり {at:.1f}秒')
         if not r: stuck(n)
     # 比べる物: 2回目の起動では、この規則が効いている。
-    time.sleep(10); n = 'first-again'; sh(f'am force-stop {P}'); time.sleep(2); view(f'{BASE}/first.html?name={n}'); r = page(n, 90)
+    sh(f'pm clear {P}'); view('about:blank'); time.sleep(20); n = 'first-again'; sh(f'am force-stop {P}'); time.sleep(2); view(f'{BASE}/first.html?name={n}'); r = page(n, 90)
     check('比べる物: 入れた後の2回目の起動', r and r.get('net') == 'true', r)
 
 
