@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<script>window.first = window.uboFirst === true;</script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>埋め込みページでもuBlock Originが先に動くか</title>
+<style>
+  body { font: 16px/1.6 sans-serif; margin: 16px; max-width: 44em; }
+  .ok { color: #0a7d28; } .ng { color: #c5221f; } .no { color: #888; }
+  li { margin: 2px 0; } pre { background: #8882; padding: 8px; white-space: pre-wrap; user-select: all; }
+  button { font: inherit; padding: 8px 12px; margin: 4px 4px 4px 0; } iframe { display: none; }
+</style>
+</head>
+<body>
+<p>先に、uBlock Originの「Myフィルター」へ次の1行を足して適用し、このページを読み直します。</p>
+<pre id="filters"></pre>
+<p id="sum"></p>
+<ol id="list"></ol>
+<button id="open1">空の新しいタブ</button><button id="open2">about:blankの新しいタブ</button><button id="again">読み直す</button><button id="copy">結果をコピー</button>
+<p>「効いた」は、そこで最初に動くスクリプトより先にuBlockが入ったという意味です。uBlockを切ると、全部「効かない」になります。</p>
+<script>
+  const F = 'window.uboFirst === true';
+  const results = new Map();
+  const add = name => { results.set(name, null); draw(); };
+  const put = (name, value) => { if (results.get(name) == null) { results.set(name, value); draw(); } };
+  const draw = () => {
+    const list = document.getElementById('list'); list.textContent = '';
+    for (const [name, v] of results) {
+      const li = document.createElement('li'), b = document.createElement('b');
+      b.textContent = v == null ? '待っています' : v === true ? '効いた' : v === false ? '効かない' : v;
+      b.className = v === true ? 'ok' : v === false ? 'ng' : 'no';
+      li.append(name + ': ', b); list.append(li);
+    }
+    const all = [...results.values()];
+    document.getElementById('sum').textContent = `${all.length}件中、効いた ${all.filter(v => v === true).length}件、効かない ${all.filter(v => v === false).length}件`;
+  };
+  document.getElementById('filters').textContent = `${location.hostname}##+js(set-constant, uboFirst, true)`;
+  addEventListener('message', e => { if (e.data?.ubo) put(e.data.ubo, e.data.ok); });
+  const tell = name => `<script>(parent || opener).postMessage({ubo: ${JSON.stringify(name)}, ok: ${F}}, '*')<\/script>`;
+  const frame = (set, where = document) => {
+    const f = where.createElement('iframe'); set(f); where.body.append(f); return f;
+  };
+  const now = (name, f) => { let v; try { v = f().uboFirst === true; } catch (e) { v = '調べられない'; } put(name, v); };
+  const run = (name, body) => { add(name); try { body(name); } catch (e) { put(name, '調べられない'); } };
+
+  add('このページの最初のスクリプト'); put('このページの最初のスクリプト', first);
+  // 作った直後に、同じ処理の中で調べる
+  run('空のiframe（作った直後）', n => now(n, () => frame(f => {}).contentWindow));
+  run('about:blankのiframe（作った直後）', n => now(n, () => frame(f => f.src = 'about:blank').contentWindow));
+  run('空のiframeの中の空のiframe（作った直後）', n => now(n, () => frame(f => {}, frame(f => {}).contentDocument).contentWindow));
+  run('同じサイトのページのiframe（読み込む前）', n => now(n, () => frame(f => f.src = 'ublock-blocked.js').contentWindow));
+  run('空のiframeにdocument.writeで書いた中身', n => {
+    const d = frame(f => {}).contentDocument; d.open(); d.write(tell(n)); d.close();
+  });
+  run('document.openの直後', n => now(n, () => { const f = frame(f => {}); f.contentDocument.open(); return f.contentWindow; }));
+  run('innerHTMLで入れた空のiframe', n => now(n, () => {
+    const div = document.createElement('div'); div.innerHTML = '<iframe></iframe>'; document.body.append(div);
+    return div.firstChild.contentWindow;
+  }));
+  // 中のスクリプトが、最初に調べる
+  run('srcdocのiframe', n => frame(f => f.srcdoc = tell(n)));
+  run('srcdocの中のsrcdoc', n => frame(f => f.srcdoc = `<iframe srcdoc="${('<script>top.postMessage({ubo:' + JSON.stringify(n) + ',ok:' + F + "},'*')<\/script>").replaceAll('&', '&amp;').replaceAll('"', '&quot;')}"></iframe>`));
+  run('sandboxつきsrcdocのiframe', n => frame(f => { f.sandbox = 'allow-scripts'; f.srcdoc = tell(n); }));
+  run('blob:のiframe', n => frame(f => f.src = URL.createObjectURL(new Blob([tell(n)], {type: 'text/html'}))));
+  run('data:のiframe', n => frame(f => f.src = 'data:text/html,' + encodeURIComponent(tell(n))));
+  run('javascript:のiframe', n => frame(f => f.src = 'javascript:' + encodeURIComponent(JSON.stringify(tell(n)))));
+  run('読み込んだ後にjavascript:で差し替えたiframe', n => {
+    let done = false;
+    frame(f => { f.srcdoc = 'x'; f.onload = () => {
+      if (done) return; done = true; f.src = 'javascript:' + encodeURIComponent(JSON.stringify(tell(n)));
+    }; });
+  });
+  run('読み込んだ後にabout:blankへ戻したiframe', n => {
+    let count = 0;
+    frame(f => { f.srcdoc = 'x'; f.onload = () => {
+      if (++count === 1) { f.removeAttribute('srcdoc'); f.src = 'about:blank'; } else if (count === 2) now(n, () => f.contentWindow);
+    }; });
+  });
+  setTimeout(() => { for (const [n, v] of results) if (v == null) put(n, '返事がない'); }, 5000);
+
+  // 新しいタブは、1回押すごとに1つしか開けないので、ボタンを分ける
+  const tab = (id, name, url) => document.getElementById(id).onclick = () => {
+    const w = open(url); results.delete(name);
+    put(name, w ? w.uboFirst === true : '開けなかった'); w?.close();
+  };
+  tab('open1', 'window.openの空のタブ（開いた直後）', '');
+  tab('open2', 'window.openのabout:blank（開いた直後）', 'about:blank');
+  document.getElementById('again').onclick = () => location.reload();
+  document.getElementById('copy').onclick = () => navigator.clipboard?.writeText(
+      [...results].map(([n, v]) => `${n}: ${v === true ? '効いた' : v === false ? '効かない' : v}`).join('\n'));
+</script>
+</body>
+</html>
