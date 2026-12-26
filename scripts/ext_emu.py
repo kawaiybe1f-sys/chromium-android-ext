@@ -158,7 +158,9 @@ def dashboard(d):
     for i in range(6):      # 入れた直後は、同梱のuBlockの組み込みがまだ済んでいないことがある
         t = d.call('Target.createTarget', {'url': f'chrome-extension://{UBO}/dashboard.html#about.html'})['targetId']
         if wait(lambda: d.eval(t, "typeof vAPI === 'object' && !!vAPI.messaging"), 15): return t
-        print(f'  uBlockのページがまだ開かない（{i + 1}回目）', [x['url'][:70] for x in d.targets() if x['type'] != 'tab'], flush=True); d.call('Target.closeTarget', {'targetId': t})
+        print(f'  uBlockのページがまだ開かない（{i + 1}回目）', [x['url'][:70] for x in d.targets() if x['type'] != 'tab'], flush=True)
+        if any(x['targetId'] == t for x in d.targets()): d.call('Target.closeTarget', {'targetId': t})
+        time.sleep(3)
     raise RuntimeError('uBlockのページが開かない')
 
 
