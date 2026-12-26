@@ -1,0 +1,37 @@
+# 保存した途中経過2つから本体の部品だけを取り出して、直しが入ったかを関数の単位で比べる。
+name: state look
+on:
+  workflow_dispatch:
+    inputs:
+      new_key: { description: 新しい途中経過のキャッシュの名前, required: true }
+      old_key: { description: 前の途中経過のキャッシュの名前, required: true }
+      objs: { description: "調べる .o の名前（空白区切り）", required: true }
+      funcs: { description: "調べる関数の名前（部分をカンマ、関数を空白で区切る）", required: true }
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: { OBJS: "${{ inputs.objs }}", FUNCS: "${{ inputs.funcs }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          sudo mkdir -p /cr; sudo chown "$USER" /cr; mkdir -p ~/x/old ~/x/new
+          cat > ~/x/get.sh <<'E'
+          set -f; p=(); for o in $OBJS; do p+=("./obj/*/$o"); done
+          cat /cr/pack/out.tar.zst.* | zstd -dc -T0 | tar -xf - -C "$1" --wildcards ./libchrome.so ./lib.unstripped/libchrome.so "${p[@]}" || ls -R "$1" | head -30
+          rm -rf /cr/pack
+          E
+      - uses: actions/cache/restore@v5
+        with: { path: /cr/pack, key: "${{ inputs.new_key }}", fail-on-cache-miss: true }
+      - run: bash ~/x/get.sh ~/x/new
+      - uses: actions/cache/restore@v5
+        with: { path: /cr/pack, key: "${{ inputs.old_key }}", fail-on-cache-miss: true }
+      - run: bash ~/x/get.sh ~/x/old
+      - run: |
+          set -f; o=$(command -v llvm-objdump || find /usr/lib -name 'llvm-objdump*' 2>/dev/null | sort -V | tail -1)
+          python3 -I scripts/state_look.py ~/x/old ~/x/new "$o" $FUNCS
