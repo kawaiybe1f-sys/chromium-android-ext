@@ -392,8 +392,12 @@ def test_press(d):
     top = re.search(r'control_container"[^>]*bounds="\[\d+,\d+\]\[\d+,(\d+)\]"', ui()); top = int(top[1]) if top else 250
     for name, y, menu in (('重なった要素', 125, False), ('動画そのもの', 375, True)):
         d.eval(t['targetId'], 'seen.length = 0'); py = int(top + y * ratio)
-        sh(f'input swipe {w // 2} {py} {w // 2} {py} 2500'); time.sleep(1); seen = d.eval(t['targetId'], 'seen.join()'); shot('press-' + ('video' if menu else 'over'))
-        check(f'{name}の長押しで{"メニューが出る" if menu else "指が切られない"}', ('pointercancel' in seen) == menu, seen)
+        for _ in range(3):      # 指がページに届かなかった回は数えない
+            sh(f'input swipe {w // 2} {py} {w // 2} {py} 2500'); time.sleep(1); seen = d.eval(t['targetId'], 'seen.join()')
+            if 'pointerdown' in seen: break
+            print('  指がページに届いていない', flush=True); time.sleep(2)
+         shot('press-' + ('video' if menu else 'over'))
+        check(f'{name}の長押しで{"メニューが出る" if menu else "指が切られない"}', 'pointerdown' in seen and ('pointercancel' in seen) == menu, seen)
         sh('input keyevent BACK') if 'pointercancel' in seen else None; time.sleep(2)
 
 
