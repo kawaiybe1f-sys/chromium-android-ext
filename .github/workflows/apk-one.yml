@@ -41,7 +41,9 @@ jobs:
           if (( c > MAX )); then echo "::notice::C/C++が最大${c}個なので、分散で作る"; exit 0; fi
           t=$(date +%s); rc=0; timeout --signal=INT --kill-after=300 14400 env --default-signal=INT $s ninja -C out/Stock -offline chrome_public_apk > /tmp/b.log 2>&1 || rc=$?
           echo "$(( $(date +%s) - t ))秒、終了コード $rc"; tr '\r' '\n' < /tmp/b.log | grep -aE -A15 'FAILED|error:' | head -80 | cut -c1-400; python3 -I "$GITHUB_WORKSPACE/scripts/dist.py" stats out/Stock/siso_metrics.json | head -8 || true
-          (( rc == 0 )) || exit $rc; ls -l out/Stock/apks/ChromePublic.apk; echo "done=1" >> "$GITHUB_OUTPUT"
+          (( rc == 0 )) || exit $rc; ls -l out/Stock/apks/ChromePublic.apk
+          v=third_party/ublock_origin/version.json; if [[ -f $v ]]; then python3 "$GITHUB_WORKSPACE/scripts/ublock-in-apk.py" out/Stock/apks/ChromePublic.apk $v; fi
+          echo "done=1" >> "$GITHUB_OUTPUT"
       - if: steps.b.outputs.done
         uses: actions/upload-artifact@v7
         with: { name: "ChromePublic-one-${{ inputs.profile == 'debug-arm' && 'arm' || 'arm64' }}", path: /cr/src/out/Stock/apks/ChromePublic.apk, retention-days: 3, if-no-files-found: error }
