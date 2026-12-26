@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 06:03:38 +0000
-Subject: [PATCH 15/22] Hold pages until uBlock Origin has started
+Subject: [PATCH 15/24] Hold pages until uBlock Origin has started
 
 The tabs that were open last time load as the browser starts, before
 uBlock Origin has read its filters, so ads and scripts of the first
@@ -15,16 +15,16 @@ Co-Authored-By: Claude <noreply@anthropic.com>
 ---
  ...ent_browser_client_navigation_throttles.cc |   3 +
  chrome/browser/extensions/BUILD.gn            |   4 +
- .../bundled_ublock_origin_loader.cc           |  10 ++
+ .../bundled_ublock_origin_loader.cc           |  10 +
  .../extensions/external_provider_manager.cc   |   7 +
  ...browser_context_keyed_service_factories.cc |   2 +
- .../browser/extensions/ublock_origin_gate.cc  | 165 ++++++++++++++++++
- .../browser/extensions/ublock_origin_gate.h   |  96 ++++++++++
- .../extensions/ublock_origin_gate_factory.cc  |  59 +++++++
+ .../browser/extensions/ublock_origin_gate.cc  | 176 ++++++++++++++++++
+ .../browser/extensions/ublock_origin_gate.h   | 100 ++++++++++
+ .../extensions/ublock_origin_gate_factory.cc  |  59 ++++++
  .../extensions/ublock_origin_gate_factory.h   |  45 +++++
  extensions/common/BUILD.gn                    |   1 +
  extensions/common/ublock_origin.h             |  25 +++
- 11 files changed, 417 insertions(+)
+ 11 files changed, 432 insertions(+)
  create mode 100644 chrome/browser/extensions/ublock_origin_gate.cc
  create mode 100644 chrome/browser/extensions/ublock_origin_gate.h
  create mode 100644 chrome/browser/extensions/ublock_origin_gate_factory.cc
@@ -166,10 +166,10 @@ index 78d6005af0..040d84854a 100644
  #if BUILDFLAG(ENABLE_PLUGINS)
 diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
 new file mode 100644
-index 0000000000..c20e92ccfb
+index 0000000000..bd59f3a503
 --- /dev/null
 +++ b/chrome/browser/extensions/ublock_origin_gate.cc
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,176 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -195,7 +195,11 @@ index 0000000000..c20e92ccfb
 +
 +namespace {
 +
-+constexpr char kReadyEvent[] = "webRequest.onHeadersReceived";
++// uBlock Origin starts to listen to these in this order once its filters and
++// scriptlets are ready. It also listens to the second one earlier than that, to
++// turn off DNS prefetching.
++constexpr char kNavigationEvent[] = "webNavigation.onCommitted";
++constexpr char kRequestEvent[] = "webRequest.onHeadersReceived";
 +
 +}  // namespace
 +
@@ -239,7 +243,8 @@ index 0000000000..c20e92ccfb
 +    : context_(context) {
 +  ExtensionRegistry* registry = ExtensionRegistry::Get(context);
 +  registry_observation_.Observe(registry);
-+  EventRouter::Get(context)->RegisterObserver(this, kReadyEvent);
++  EventRouter::Get(context)->RegisterObserver(this, kNavigationEvent);
++  EventRouter::Get(context)->RegisterObserver(this, kRequestEvent);
 +  // An Incognito profile starts after the extensions have been loaded.
 +  for (const scoped_refptr<const Extension>& extension :
 +       registry->enabled_extensions()) {
@@ -303,8 +308,13 @@ index 0000000000..c20e92ccfb
 +}
 +
 +void UblockOriginGate::OnListenerAdded(const EventListenerInfo& details) {
-+  if (IsUblockOrigin(details.extension_id) && !details.is_lazy &&
-+      details.browser_context == context_) {
++  if (!IsUblockOrigin(details.extension_id) || details.is_lazy ||
++      details.browser_context != context_) {
++    return;
++  }
++  if (details.event_name == kNavigationEvent) {
++    listens_to_navigations_ = true;
++  } else if (listens_to_navigations_) {
 +    Open();
 +  }
 +}
@@ -316,6 +326,7 @@ index 0000000000..c20e92ccfb
 +}
 +
 +void UblockOriginGate::Close() {
++  listens_to_navigations_ = false;
 +  timer_.Start(FROM_HERE, kTimeout, this, &UblockOriginGate::OnTimeout);
 +}
 +
@@ -337,10 +348,10 @@ index 0000000000..c20e92ccfb
 +}  // namespace extensions
 diff --git a/chrome/browser/extensions/ublock_origin_gate.h b/chrome/browser/extensions/ublock_origin_gate.h
 new file mode 100644
-index 0000000000..a1f562498e
+index 0000000000..22d2678b73
 --- /dev/null
 +++ b/chrome/browser/extensions/ublock_origin_gate.h
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,100 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -377,9 +388,10 @@ index 0000000000..a1f562498e
 +//
 +// Background pages start at the same time as the tabs that were open last time,
 +// so the first pages would load before uBlock Origin has its filters. It starts
-+// to listen to webRequest.onHeadersReceived when it has them, which tells when
-+// to let go. A page is never held for good: the hold ends when the extension is
-+// disabled, removed or fails to install, and after `kTimeout` in any case.
++// to listen to webNavigation.onCommitted and then to
++// webRequest.onHeadersReceived when it has them, which tells when to let go. A
++// page is never held for good: the hold ends when the extension is disabled,
++// removed or fails to install, and after `kTimeout` in any case.
 +//
 +// An Incognito profile has a gate of its own, since uBlock Origin runs there
 +// separately, and only if the user allowed it to.
@@ -428,6 +440,9 @@ index 0000000000..a1f562498e
 +  const raw_ptr<content::BrowserContext> context_;
 +  base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
 +      registry_observation_{this};
++
++  // Whether uBlock Origin has started to listen to navigations since Close().
++  bool listens_to_navigations_ = false;
 +
 +  // Runs while pages are held.
 +  base::OneShotTimer timer_;

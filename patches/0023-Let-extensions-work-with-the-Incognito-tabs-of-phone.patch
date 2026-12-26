@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 16:18:39 +0000
+Subject: [PATCH 23/24] Let extensions work with the Incognito tabs of phones
+
+On phones, regular and Incognito tabs share an Activity, but only the
+profile that is current at start got its extension window. Incognito tabs
+were missing in chrome.tabs, and scripts could not be run in them.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../chrome/browser/app/ChromeActivity.java    | 37 +++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+index e17156485d..4e2af8f6c7 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java
+@@ -244,6 +244,7 @@ import org.chromium.chrome.browser.ui.RootUiCoordinator;
+ import org.chromium.chrome.browser.ui.appmenu.AppMenuBlocker;
+ import org.chromium.chrome.browser.ui.appmenu.AppMenuDelegate;
+ import org.chromium.chrome.browser.ui.appmenu.AppMenuPropertiesDelegate;
++import org.chromium.chrome.browser.ui.browser_window.AndroidBrowserWindowObserver;
+ import org.chromium.chrome.browser.ui.browser_window.BrowserWindowType;
+ import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask;
+ import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTaskFeature;
+@@ -530,6 +531,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+ 
+     private @Nullable TabStateThemeResourceProvider mThemeResourceProvider;
+ 
++    private @Nullable AndroidBrowserWindowObserver mAndroidBrowserWindowObserver;
+     private final OneshotSupplierImpl<ChromeAndroidTask> mChromeAndroidTaskSupplier =
+             new OneshotSupplierImpl<>();
+ 
+@@ -1240,6 +1242,36 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+             Profile profile = tabModelSelector.getCurrentModel().getProfile();
+             assert profile != null;
+             addWindowingFeatures(chromeAndroidTask, profile, activityWindowAndroid);
++            if (supportedProfileType == SupportedProfileType.MIXED) {
++                // Regular and Incognito tabs share this Activity, and each kind has a browser
++                // window of its own. Extensions only see the tabs of a window with these features.
++                for (Profile validProfile :
++                        chromeAndroidTask.getValidProfilesForActivity(activityWindowAndroid)) {
++                    if (!validProfile.equals(profile)) {
++                        addWindowingFeatures(
++                                chromeAndroidTask, validProfile, activityWindowAndroid);
++                    }
++                }
++                mAndroidBrowserWindowObserver =
++                        new AndroidBrowserWindowObserver() {
++                            @Override
++                            public void onBrowserWindowAdded(AndroidBrowserWindowInfo windowInfo) {
++                                if (windowInfo.mActivityWindowAndroid != activityWindowAndroid) {
++                                    return;
++                                }
++                                addWindowingFeatures(
++                                        chromeAndroidTask,
++                                        windowInfo.mProfile,
++                                        activityWindowAndroid);
++                            }
++
++                            // ChromeAndroidTask removes the features along with the window.
++                            @Override
++                            public void onBrowserWindowRemoved(
++                                    AndroidBrowserWindowInfo windowInfo) {}
++                        };
++                chromeAndroidTask.addAndroidBrowserWindowObserver(mAndroidBrowserWindowObserver);
++            }
+ 
+             // 4. Make the ChromeAndroidTask available via OneshotSupplier.
+             mChromeAndroidTaskSupplier.set(chromeAndroidTask);
+@@ -2099,6 +2131,11 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
+         // AsyncInitializationActivity#onCreateInternal), in which case there is nothing to remove.
+         ActivityWindowAndroid activityWindowAndroid = getWindowAndroid();
+         if (activityWindowAndroid != null) {
++            ChromeAndroidTask chromeAndroidTask = mChromeAndroidTaskSupplier.get();
++            if (chromeAndroidTask != null && mAndroidBrowserWindowObserver != null) {
++                chromeAndroidTask.removeAndroidBrowserWindowObserver(mAndroidBrowserWindowObserver);
++                mAndroidBrowserWindowObserver = null;
++            }
+             ChromeAndroidTaskTrackerFactory.getInstance()
+                     .onActivityDestroyStarted(activityWindowAndroid);
+         }

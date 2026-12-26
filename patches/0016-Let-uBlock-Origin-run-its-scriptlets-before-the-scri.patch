@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 06:07:40 +0000
-Subject: [PATCH 16/22] Let uBlock Origin run its scriptlets before the scripts
+Subject: [PATCH 16/24] Let uBlock Origin run its scriptlets before the scripts
  of a page
 
 In Manifest V2, uBlock Origin injects its scriptlets when it hears of
@@ -107,7 +107,7 @@ index f6a9482268..0c855c445d 100644
    // Reloads an extension if it is on the terminated list.
    void ReloadIfTerminated(content::RenderFrameHost* render_frame_host);
 diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
-index c20e92ccfb..8b136d5f4f 100644
+index bd59f3a503..86820845f8 100644
 --- a/chrome/browser/extensions/ublock_origin_gate.cc
 +++ b/chrome/browser/extensions/ublock_origin_gate.cc
 @@ -4,18 +4,27 @@
@@ -138,7 +138,7 @@ index c20e92ccfb..8b136d5f4f 100644
  #include "extensions/common/ublock_origin.h"
  #include "url/gurl.h"
  
-@@ -100,6 +109,52 @@ void UblockOriginGate::MaybeCreateAndAddThrottle(
+@@ -105,6 +114,52 @@ void UblockOriginGate::MaybeCreateAndAddThrottle(
    registry.AddThrottle(std::move(throttle));
  }
  
@@ -191,7 +191,7 @@ index c20e92ccfb..8b136d5f4f 100644
  void UblockOriginGate::OnInstallStarted() {
    Close();
  }
-@@ -111,6 +166,8 @@ void UblockOriginGate::OnInstallFailed() {
+@@ -116,6 +171,8 @@ void UblockOriginGate::OnInstallFailed() {
  void UblockOriginGate::Shutdown() {
    registry_observation_.Reset();
    EventRouter::Get(context_)->UnregisterObserver(this);
@@ -200,7 +200,7 @@ index c20e92ccfb..8b136d5f4f 100644
    timer_.Stop();
    throttles_.clear();
  }
-@@ -130,6 +187,38 @@ void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
+@@ -135,6 +192,38 @@ void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
    }
  }
  
@@ -237,9 +237,9 @@ index c20e92ccfb..8b136d5f4f 100644
 +}
 +
  void UblockOriginGate::OnListenerAdded(const EventListenerInfo& details) {
-   if (IsUblockOrigin(details.extension_id) && !details.is_lazy &&
-       details.browser_context == context_) {
-@@ -143,6 +232,24 @@ bool UblockOriginGate::RunsHere(const Extension& extension) const {
+   if (!IsUblockOrigin(details.extension_id) || details.is_lazy ||
+       details.browser_context != context_) {
+@@ -153,6 +242,24 @@ bool UblockOriginGate::RunsHere(const Extension& extension) const {
            util::IsIncognitoEnabled(&extension, context_));
  }
  
@@ -262,10 +262,10 @@ index c20e92ccfb..8b136d5f4f 100644
 +}
 +
  void UblockOriginGate::Close() {
+   listens_to_navigations_ = false;
    timer_.Start(FROM_HERE, kTimeout, this, &UblockOriginGate::OnTimeout);
- }
 diff --git a/chrome/browser/extensions/ublock_origin_gate.h b/chrome/browser/extensions/ublock_origin_gate.h
-index a1f562498e..26d15ca97c 100644
+index 22d2678b73..d2dfd686bb 100644
 --- a/chrome/browser/extensions/ublock_origin_gate.h
 +++ b/chrome/browser/extensions/ublock_origin_gate.h
 @@ -5,15 +5,22 @@
@@ -301,9 +301,9 @@ index a1f562498e..26d15ca97c 100644
  }  // namespace content
  
  namespace extensions {
-@@ -38,10 +47,16 @@ class Extension;
- // to let go. A page is never held for good: the hold ends when the extension is
- // disabled, removed or fails to install, and after `kTimeout` in any case.
+@@ -39,10 +48,16 @@ class Extension;
+ // page is never held for good: the hold ends when the extension is disabled,
+ // removed or fails to install, and after `kTimeout` in any case.
  //
 +// After that, it lets uBlock Origin go first on each page. The renderer holds the
 +// parser of every http(s) document as it is committed, and the gate releases it
@@ -318,7 +318,7 @@ index a1f562498e..26d15ca97c 100644
                           public EventRouter::Observer {
   public:
    static constexpr base::TimeDelta kTimeout = base::Seconds(15);
-@@ -57,6 +72,15 @@ class UblockOriginGate : public KeyedService,
+@@ -58,6 +73,15 @@ class UblockOriginGate : public KeyedService,
    static void MaybeCreateAndAddThrottle(
        content::NavigationThrottleRegistry& registry);
  
@@ -334,7 +334,7 @@ index a1f562498e..26d15ca97c 100644
    // The first installation counts as a part of the start.
    void OnInstallStarted();
    void OnInstallFailed();
-@@ -71,6 +95,13 @@ class UblockOriginGate : public KeyedService,
+@@ -72,6 +96,13 @@ class UblockOriginGate : public KeyedService,
                             const Extension* extension,
                             UnloadedExtensionReason reason) override;
  
@@ -348,14 +348,17 @@ index a1f562498e..26d15ca97c 100644
    // EventRouter::Observer:
    void OnListenerAdded(const EventListenerInfo& details) override;
  
-@@ -86,9 +117,20 @@ class UblockOriginGate : public KeyedService,
+@@ -87,12 +118,23 @@ class UblockOriginGate : public KeyedService,
    base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
        registry_observation_{this};
  
--  // Runs while pages are held.
 +  // Observes the background page of uBlock Origin. Returns whether there is one.
 +  bool ObserveBackgroundPage();
 +
+   // Whether uBlock Origin has started to listen to navigations since Close().
+   bool listens_to_navigations_ = false;
+ 
+-  // Runs while pages are held.
 +  // Runs while navigations are held.
    base::OneShotTimer timer_;
    std::vector<base::WeakPtr<Throttle>> throttles_;

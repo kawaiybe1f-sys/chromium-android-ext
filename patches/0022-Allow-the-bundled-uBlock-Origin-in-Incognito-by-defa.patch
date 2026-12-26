@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 13:22:48 +0000
-Subject: [PATCH 22/22] Allow the bundled uBlock Origin in Incognito by default
+Subject: [PATCH 22/24] Allow the bundled uBlock Origin in Incognito by default
 
 The switch on its details page has no value until someone uses it. Turn it
 on in that case, for the copy that ships with the app only. This also

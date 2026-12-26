@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 16:18:40 +0000
+Subject: [PATCH 24/24] Open the windows of extensions as tabs where there is
+ one window
+
+chrome.windows.create() crashed or failed on phones that can't open
+another window. Open the pages in new tabs of the current window of the
+same profile, and report an error when there is none.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../browser/multiwindow/MultiWindowUtils.java |  5 +--
+ .../extensions/api/tabs/windows_api.cc        | 37 ++++++++++++++++++-
+ .../browser/extensions/api/tabs/windows_api.h | 13 ++++++-
+ .../BrowserWindowCreatorBridge.java           |  6 ++-
+ 4 files changed, 54 insertions(+), 7 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/multiwindow/MultiWindowUtils.java b/chrome/android/java/src/org/chromium/chrome/browser/multiwindow/MultiWindowUtils.java
+index a48c255027..caea15b7c1 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/multiwindow/MultiWindowUtils.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/multiwindow/MultiWindowUtils.java
+@@ -538,9 +538,8 @@ public class MultiWindowUtils implements ActivityStateListener {
+             return intent;
+         }
+ 
+-        assert !isIncognito : "Opening an incognito window isn't supported";
+-        assert isInMultiWindowMode || isInMultiDisplayMode
+-                : "Current windowing mode doesn't support opening a new window";
++        // An extension can ask for a window at any time, e.g. with chrome.windows.create().
++        if (isIncognito || !(isInMultiWindowMode || isInMultiDisplayMode)) return null;
+ 
+         Class<? extends Activity> targetActivity =
+                 getInstance().getOpenInOtherWindowActivity(sourceActivity);
+diff --git a/chrome/browser/extensions/api/tabs/windows_api.cc b/chrome/browser/extensions/api/tabs/windows_api.cc
+index 5fc027ccd6..46c3e896f5 100644
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -24,6 +24,7 @@
+ #include "chrome/browser/extensions/api/tabs/tabs_util.h"
+ #include "chrome/browser/extensions/api/tabs/windows_util.h"
+ #include "chrome/browser/extensions/browser_extension_window_controller.h"
++#include "chrome/browser/extensions/browser_window_util.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/browser/extensions/open_tab_helper.h"
+ #include "chrome/browser/extensions/window_controller.h"
+@@ -36,6 +37,7 @@
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/browser/web_applications/web_app_helpers.h"
++#include "chrome/common/webui_url_constants.h"
+ #include "components/sessions/core/session_id.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/web_contents.h"
+@@ -716,14 +718,25 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
+   CreateBrowserWindow(
+       std::move(create_params),
+       base::BindOnce(
+-          &WindowsCreateFunction::OnBrowserWindowCreatedAsynchronously, this));
++          &WindowsCreateFunction::OnBrowserWindowCreatedAsynchronously, this,
++          window_profile->GetWeakPtr()));
+   return RespondLater();
+ #endif  // BUILDFLAG(IS_ANDROID)
+ }
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ void WindowsCreateFunction::OnBrowserWindowCreatedAsynchronously(
++    base::WeakPtr<Profile> profile,
+     BrowserWindowInterface* new_window) {
++  if (!new_window && profile && browser_context()) {
++    new_window = browser_window_util::GetLastActiveNormalBrowserWithProfile(
++        *profile, /*include_incognito_or_parent=*/false);
++    uses_existing_window_ = new_window != nullptr;
++    if (uses_existing_window_ && urls_.empty() &&
++        !(create_data_ && create_data_->tab_id)) {
++      urls_.push_back(chrome::ChromeUINewTabURLAsGURL());
++    }
++  }
+   ExtensionFunction::ResponseValue response =
+       OnBrowserWindowCreated(new_window);
+   Respond(std::move(response));
+@@ -749,7 +762,12 @@ ExtensionFunction::ResponseValue WindowsCreateFunction::OnBrowserWindowCreated(
+     // On Android, new windows are created with a single empty tab. As such,
+     // when navigating, we need to navigate that first tab, instead of adding
+     // new ones. Otherwise, we'd end up with one extra tab in the new window.
+-    if (is_first_nav) {
++    if (uses_existing_window_) {
++      if (create_data_ && create_data_->focused && !*create_data_->focused) {
++        navigate_params.disposition =
++            ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
++      }
++    } else if (is_first_nav) {
+       navigate_params.disposition =
+           ui::mojom::WindowOpenDisposition::kCurrentTab;
+     }
+@@ -835,6 +853,21 @@ ExtensionFunction::ResponseValue WindowsCreateFunction::OnBrowserWindowCreated(
+   TabListInterface* tab_list = TabListInterface::From(new_window);
+   CHECK(tab_list);
+ 
++#if BUILDFLAG(IS_ANDROID)
++  if (uses_existing_window_) {
++    // The new tabs are selected already, and the window is on the screen. A tab
++    // to move is where it should be.
++    if (new_window->GetProfile()->IsOffTheRecord() &&
++        !browser_context()->IsOffTheRecord() &&
++        !include_incognito_information()) {
++      return WithArguments(base::Value());
++    }
++    return WithArguments(ExtensionTabUtil::CreateWindowValueForExtension(
++        *new_window, extension(), WindowController::kPopulateTabs,
++        source_context_type()));
++  }
++#endif
++
+ #if !BUILDFLAG(IS_ANDROID)
+   bool moved_tab = false;
+ #endif
+diff --git a/chrome/browser/extensions/api/tabs/windows_api.h b/chrome/browser/extensions/api/tabs/windows_api.h
+index 8d45f7c831..b5b673880b 100644
+--- a/chrome/browser/extensions/api/tabs/windows_api.h
++++ b/chrome/browser/extensions/api/tabs/windows_api.h
+@@ -9,6 +9,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/memory/weak_ptr.h"
+ #include "build/build_config.h"
+ #include "chrome/common/extensions/api/windows.h"
+ #include "extensions/browser/extension_function.h"
+@@ -23,6 +24,7 @@
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ class BrowserWindowInterface;
++class Profile;
+ class SessionID;
+ 
+ namespace gfx {
+@@ -69,7 +71,10 @@ class WindowsCreateFunction : public ExtensionFunction {
+       gfx::Rect& window_bounds);
+ 
+ #if BUILDFLAG(IS_ANDROID)
+-  void OnBrowserWindowCreatedAsynchronously(BrowserWindowInterface* new_window);
++  // `profile` is the one that the window was requested for.
++  void OnBrowserWindowCreatedAsynchronously(
++      base::WeakPtr<Profile> profile,
++      BrowserWindowInterface* new_window);
+ #endif
+ 
+   // Handles post-creation window initialization. `new_window` is the newly-
+@@ -95,6 +100,12 @@ class WindowsCreateFunction : public ExtensionFunction {
+   // Whether to set the calling extension context as the opener of the newly-
+   // created window. Not supported for service worker callers.
+   bool set_self_as_opener_ = false;
++
++#if BUILDFLAG(IS_ANDROID)
++  // Whether the device can't open another window, e.g. a phone, so that the
++  // URLs open in new tabs of the current one.
++  bool uses_existing_window_ = false;
++#endif
+ };
+ class WindowsUpdateFunction : public ExtensionFunction {
+   ~WindowsUpdateFunction() override = default;
+diff --git a/chrome/browser/ui/browser_window/internal/android/java/src/org/chromium/chrome/browser/ui/browser_window/BrowserWindowCreatorBridge.java b/chrome/browser/ui/browser_window/internal/android/java/src/org/chromium/chrome/browser/ui/browser_window/BrowserWindowCreatorBridge.java
+index 718d0f3d83..70e0b24616 100644
+--- a/chrome/browser/ui/browser_window/internal/android/java/src/org/chromium/chrome/browser/ui/browser_window/BrowserWindowCreatorBridge.java
++++ b/chrome/browser/ui/browser_window/internal/android/java/src/org/chromium/chrome/browser/ui/browser_window/BrowserWindowCreatorBridge.java
+@@ -85,6 +85,10 @@ final class BrowserWindowCreatorBridge {
+         var profile = createParams.getProfile();
+         boolean isOffTheRecord = profile.isOffTheRecord();
+         // If incognito mode is disabled, it is disallowed to create an off-the-record window.
+-        return !isOffTheRecord || IncognitoUtils.isIncognitoModeEnabled(profile);
++        if (!isOffTheRecord) return true;
++        if (!IncognitoUtils.isIncognitoModeEnabled(profile)) return false;
++        // On phones, Incognito tabs live in the same Activity as the regular ones.
++        return browserWindowType != BrowserWindowType.NORMAL
++                || IncognitoUtils.shouldOpenIncognitoAsWindow();
+     }
+ }
