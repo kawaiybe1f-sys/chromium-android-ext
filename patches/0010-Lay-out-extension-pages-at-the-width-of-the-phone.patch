@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 21:09:17 +0000
-Subject: [PATCH 10/16] Lay out extension pages at the width of the phone
+Subject: [PATCH 10/18] Lay out extension pages at the width of the phone
 
 Options pages open in a tab and rarely have a viewport meta tag, so they were
 laid out 980 pixels wide. Kiwi Browser added a viewport meta tag to these pages

@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 10:36:34 +0000
+Subject: [PATCH 18/18] Add DevTools to the app menu of phones
+
+The item was only added to the menu with submenus, which phones do not use.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../tabbed_mode/TabbedAppMenuPropertiesDelegate.java | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+index c160d75334..629cd1679f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+@@ -513,6 +513,13 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+             modelList.add(buildReaderModeItem(currentTab, shouldShowIconBeforeItem));
+         }
+ 
++        // Developer tools
++        if (mMoreToolsItemBuilder.shouldShowDevToolsItem(currentTab)) {
++            modelList.add(
++                    mMoreToolsItemBuilder.buildDevToolsItem(
++                            /* showIcon= */ shouldShowIconBeforeItem));
++        }
++
+         // Open with ...
+         if (shouldShowOpenWithItem(currentTab)) {
+             modelList.add(buildOpenWithItem(currentTab, shouldShowIconBeforeItem));
+@@ -725,11 +732,6 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+         // More tools
+         if (mMoreToolsItemBuilder.shouldShowMoreToolsItem(currentTab)) {
+             modelList.add(buildMoreToolsItem(currentTab));
+-        } else if (mMoreToolsItemBuilder.shouldShowDevToolsItem(currentTab)) {
+-            // Phones have no "More tools" submenu, so show the item in the main menu.
+-            modelList.add(
+-                    mMoreToolsItemBuilder.buildDevToolsItem(
+-                            /* showIcon= */ shouldShowIconBeforeItem));
+         }
+ 
+         // Open with ...

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 06:01:16 +0000
-Subject: [PATCH 14/16] Ship uBlock Origin with the app
+Subject: [PATCH 14/18] Ship uBlock Origin with the app
 
 The package signed by its author is downloaded at build time by
 third_party/ublock_origin/fetch.py, checked against a pinned SHA-256,

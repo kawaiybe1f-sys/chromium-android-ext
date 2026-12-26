@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 21:09:16 +0000
-Subject: [PATCH 09/16] Open the Chrome Web Store as a desktop site
+Subject: [PATCH 09/18] Open the Chrome Web Store as a desktop site
 
 The store tells phones that extensions are only for the desktop browser and
 hides the button that adds one. Always use the desktop user agent for the

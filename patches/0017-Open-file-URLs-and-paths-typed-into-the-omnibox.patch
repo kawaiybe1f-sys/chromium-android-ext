@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 10:36:32 +0000
+Subject: [PATCH 17/18] Open file: URLs and paths typed into the omnibox
+
+A typed file: URL could not be the default match on Android, so pressing
+Enter searched for it. Allow it, and treat input that starts with "/" as a
+path, as on Linux and Mac. "~" stays a query because Android apps have no
+home folder.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ components/omnibox/browser/autocomplete_input.cc      |  8 +++++---
+ .../omnibox/browser/autocomplete_input_unittest.cc    | 11 ++++++++---
+ .../omnibox/browser/history_url_provider_unittest.cc  | 10 +++++-----
+ components/omnibox/browser/verbatim_match.cc          |  1 +
+ 4 files changed, 19 insertions(+), 11 deletions(-)
+
+diff --git a/components/omnibox/browser/autocomplete_input.cc b/components/omnibox/browser/autocomplete_input.cc
+index 05484f9882..a464b4d71d 100644
+--- a/components/omnibox/browser/autocomplete_input.cc
++++ b/components/omnibox/browser/autocomplete_input.cc
+@@ -306,9 +306,11 @@ metrics::OmniboxInputType AutocompleteInput::Parse(
+     // On iOS, which cannot display file:/// URLs, treat this case like a query.
+     return metrics::OmniboxInputType::QUERY;
+ #elif BUILDFLAG(IS_ANDROID)
+-    // On Android, a path without a scheme is more likely to be a query.
+-    return parts->scheme.is_nonempty() ? metrics::OmniboxInputType::URL
+-                                       : metrics::OmniboxInputType::QUERY;
++    // Android apps have no home folder, so "~foo" is a query. A path is a URL, as
++    // on other POSIX systems.
++    return parts->scheme.is_nonempty() || text[first_non_white] == '/'
++               ? metrics::OmniboxInputType::URL
++               : metrics::OmniboxInputType::QUERY;
+ #else
+     return metrics::OmniboxInputType::URL;
+ #endif  // BUILDFLAG(IS_IOS)
+diff --git a/components/omnibox/browser/autocomplete_input_unittest.cc b/components/omnibox/browser/autocomplete_input_unittest.cc
+index aa2e208d7d..0b206c4502 100644
+--- a/components/omnibox/browser/autocomplete_input_unittest.cc
++++ b/components/omnibox/browser/autocomplete_input_unittest.cc
+@@ -131,12 +131,17 @@ TEST(AutocompleteInputTest, InputType) {
+ #endif  // BUILDFLAG(IS_WIN)
+ #if BUILDFLAG(IS_IOS)
+       {u"file:///foo", metrics::OmniboxInputType::QUERY},
++      {u"/foo", metrics::OmniboxInputType::QUERY},
+ #else
+       {u"file:///foo", metrics::OmniboxInputType::URL},
+ #endif  // BUILDFLAG(IS_IOS)
+-#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
+-      {u"/foo", metrics::OmniboxInputType::QUERY},
+-#endif  // BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID)
++      {u"file://", metrics::OmniboxInputType::URL},
++      {u"/", metrics::OmniboxInputType::URL},
++      {u"/foo", metrics::OmniboxInputType::URL},
++      {u" /foo/bar baz", metrics::OmniboxInputType::URL},
++      {u"~/foo", metrics::OmniboxInputType::QUERY},
++#endif  // BUILDFLAG(IS_ANDROID)
+       {u"http:foo", metrics::OmniboxInputType::URL},
+       {u"http://foo", metrics::OmniboxInputType::URL},
+       {u"http://foo._", metrics::OmniboxInputType::UNKNOWN},
+diff --git a/components/omnibox/browser/history_url_provider_unittest.cc b/components/omnibox/browser/history_url_provider_unittest.cc
+index d3da6d264e..325ea2be6a 100644
+--- a/components/omnibox/browser/history_url_provider_unittest.cc
++++ b/components/omnibox/browser/history_url_provider_unittest.cc
+@@ -650,9 +650,9 @@ TEST_F(HistoryURLProviderTest,
+ 
+ // Test that file: URLs are handled appropriately on each platform.
+ // url_formatter has per-platform logic for Windows vs POSIX, and
+-// AutocompleteInput has special casing for iOS and Android.
++// AutocompleteInput has special casing for iOS.
+ TEST_F(HistoryURLProviderTest, Files) {
+-#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_IOS)
+   // On iOS, check that file URIs are treated like queries.
+   AutocompleteInput ios_input_1(
+       u"file:///foo", std::u16string::npos, std::string(),
+@@ -666,7 +666,7 @@ TEST_F(HistoryURLProviderTest, Files) {
+   EXPECT_EQ(matches_.size(), 0u);
+ #endif  // BUILDFLAG(IS_IOS)
+ 
+-#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
++#if !BUILDFLAG(IS_IOS)
+   // For everything but iOS, fixing up "file:" should result in an inline
+   // autocomplete offset of just after "file:", not just after "file://".
+   const std::u16string input_1(u"file:");
+@@ -675,14 +675,14 @@ TEST_F(HistoryURLProviderTest, Files) {
+   EXPECT_EQ(u"///C:/foo.txt", matches_.front().inline_autocompletion);
+ #endif  // !BUILDFLAG(IS_IOS)
+ 
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
+   // url_formatter::SegmentURLInternal does URL fixup differently depending on
+   // platform. On all POSIX systems including iOS, /foo --> file:///foo.
+   const std::u16string input_2(u"/foo");
+   const UrlAndLegalDefault fixup_2[] = {{"file:///foo", true}};
+   ASSERT_NO_FATAL_FAILURE(RunTest(input_2, std::string(), false, fixup_2));
+   EXPECT_TRUE(matches_[0].destination_url.SchemeIsFile());
+-#elif BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
++#elif BUILDFLAG(IS_IOS)
+   // However, AutocompleteInput ignores the URL fixup on iOS because it
+   // treates iOS like a query.
+   AutocompleteInput ios_input_2(u"/foo", std::u16string::npos, std::string(),
+diff --git a/components/omnibox/browser/verbatim_match.cc b/components/omnibox/browser/verbatim_match.cc
+index d5d01f536f..63a1de925c 100644
+--- a/components/omnibox/browser/verbatim_match.cc
++++ b/components/omnibox/browser/verbatim_match.cc
+@@ -32,6 +32,7 @@ constexpr auto kAndroidNavigableSchemes =
+         url::kHttpScheme,
+         url::kHttpsScheme,
+         url::kAboutScheme,
++        url::kFileScheme,
+         content::kChromeUIScheme,
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+         // On desktop, extensions are always enabled, `kAndroidNavigableSchemes`
