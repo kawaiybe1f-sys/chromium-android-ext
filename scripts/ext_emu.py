@@ -34,6 +34,21 @@ v1.srcObject = c.captureStream(); v2.srcObject = c.captureStream(); window.seen 
 for (const t of ['pointerdown', 'pointercancel', 'pointerup', 'contextmenu'])
   addEventListener(t, e => seen.push(t + ':' + (e.target.id || e.target.tagName)), true);</script>'''
 
+# 画像、動画、音声、フォントを、いろいろな書き方で読み込む。届いた通信はサーバー側で数える。
+HEAVY = '''<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>%(k)s</title>
+<link rel="preload" as="image" href="/m/preload.png?%(k)s"><link rel="preload" as="font" href="/m/preload.woff2?%(k)s" crossorigin>
+<style>@font-face{font-family:f;src:url(/m/font.woff2?%(k)s)}p{font-family:f,serif}#b{height:20px;background:url(/m/css.png?%(k)s)}</style>
+<p id="text">文字 text</p><div id="b"></div><img src="/m/img.png?%(k)s"><picture><source srcset="/m/picture.webp?%(k)s"><img src="/m/fallback.png?%(k)s"></picture>
+<svg width="20" height="20"><image href="/m/svg.png?%(k)s" width="20" height="20"/></svg><input type="image" src="/m/input.png?%(k)s">
+<video src="/m/video.mp4?%(k)s" poster="/m/poster.png?%(k)s" preload="auto"></video><audio src="/m/audio.mp3?%(k)s" preload="auto"></audio>
+<iframe srcdoc='<img src="/m/srcdoc.png?%(k)s">'></iframe><iframe sandbox="allow-scripts" srcdoc='<img src="/m/sandbox.png?%(k)s">'></iframe>
+<script>new Image().src = '/m/script.png?%(k)s';
+const v = document.createElement('video'), m = new MediaSource(); v.src = URL.createObjectURL(m); document.body.append(v);
+m.addEventListener('sourceopen', () => fetch('/m/mse.webm?%(k)s'));
+fetch('/m/other.json?%(k)s'); setTimeout(() => fetch('/report?name=heavy-%(k)s&width=' + document.getElementById('text').offsetHeight), 6000);</script>'''
+PNG = bytes.fromhex('89504e470d0a1a0a0000000d4948445200000001000000010806000000'
+                    '1f15c4890000000d49444154789c63606060f80f00010401005fe5c34b0000000049454e44ae426082')
+
 
 class Server(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -41,10 +56,13 @@ class Server(BaseHTTPRequestHandler):
         requests.append(self.path); kind, body = 'text/html; charset=utf-8', ''
         if u.path == '/t.html': body = PAGE % {'name': q.get('name', 'x')}
         elif u.path == '/video.html': body = VIDEO % ()
+        elif u.path == '/heavy.html': body = HEAVY % {'k': q.get('k', 'x')}
+        elif u.path.startswith('/m/'): kind = {'png': 'image/png', 'webp': 'image/webp', 'mp4': 'video/mp4', 'mp3': 'audio/mpeg', 'woff2': 'font/woff2',
+                                               'json': 'application/json', 'webm': 'video/webm'}[u.path.rsplit('.', 1)[1]]; body = PNG
         elif u.path == '/ubtblocked.js': kind, body = 'text/javascript', 'window.blockedRan = true;'
         elif u.path == '/report': reports.setdefault(q.pop('name'), []).append(q)
         self.send_response(200); self.send_header('Content-Type', kind); self.send_header('Cache-Control', 'no-store')
-        self.end_headers(); self.wfile.write(body.encode())
+        self.end_headers(); self.wfile.write(body if isinstance(body, bytes) else body.encode())
 
     def log_message(self, *a): pass
 
@@ -247,10 +265,61 @@ def test_press(d):
         sh('input keyevent BACK') if 'pointercancel' in seen else None; time.sleep(2)
 
 
+def bounds(xml, pattern):
+    """画面の部品の一覧から、文字かidが合う部品の中心を返す。"""
+    for node in re.findall(r'<node [^>]*>', xml):
+        if re.search(pattern, node):
+            a, b, c, e = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups()); return (a + c) // 2, (b + e) // 2
+    return None
+
+
+def ui(): sh('uiautomator dump /sdcard/u.xml'); return sh('cat /sdcard/u.xml')
+
+
+def menu_tap(pattern):
+    """右上のメニューを開き、下へ送りながら項目を探して押す。見えた項目の名前も返す。"""
+    at = bounds(ui(), r'id/menu_button"')
+    if not at: return False, []
+    sh(f'input tap {at[0]} {at[1]}'); time.sleep(2); seen = []; w, h = map(int, re.search(r'(\d+)x(\d+)', sh('wm size')).groups())
+    for _ in range(6):
+        x = ui(); seen += [t for t in re.findall(r'text="([^"]+)"', x) if t not in seen]; at = bounds(x, f'text="(?:{pattern})"')
+        if at: sh(f'input tap {at[0]} {at[1]}'); time.sleep(3); return True, seen
+        sh(f'input swipe {w // 2} {h * 3 // 4} {w // 2} {h // 3} 400'); time.sleep(1)
+    sh('input keyevent BACK'); return False, seen
+
+
+BLOCK = '画像や動画を読み込まない|Block images and videos'
+def media(k): return sorted({r.split('?')[0][3:] for r in requests if r.startswith('/m/') and r.endswith('?' + k)})
+
+
+def test_media(d):
+    view(f'{BASE}/heavy.html?k=off'); check('止める前は全部届く', page('heavy-off') and len(media('off')) >= 14, media('off'))
+    view(f'{BASE}/heavy.html?k=switch'); page('heavy-switch'); n = len([r for r in requests if r.startswith('/heavy.html?k=switch')])
+    done, seen = menu_tap(BLOCK); print('メニュー:', seen, flush=True); check('メニューに切り替えがある', done)
+    if not done: shot('menu'); return
+    check('切り替えると今のページを読み直す', wait(lambda: len([r for r in requests if r.startswith('/heavy.html?k=switch')]) > n, 20))
+    view(f'{BASE}/heavy.html?k=on'); r = page('heavy-on'); check('止めた後は、画像、動画、音声、フォントが1つも届かない', r and media('on') == ['other.json'], media('on')); shot('media-on')
+    tab = incognito_tab(d, d.targets())
+    if tab: d.navigate(tab['targetId'], f'{BASE}/heavy.html?k=inc'); r = page('heavy-inc'); check('シークレットでも届かない', r and media('inc') == ['other.json'], media('inc'))
+    view(f'{BASE}/m/direct.png?direct'); time.sleep(3); check('画像のURLを直接開くと届く', media('direct') == ['direct.png'], media('direct'))
+    n = len(requests); view(f'{BASE}/m/direct.mp4?video'); time.sleep(6); check('動画のURLを直接開くと再生のための通信も届く', len([r for r in requests[n:] if 'direct.mp4' in r]) >= 2, requests[n:])
+    t = d.call('Target.createTarget', {'url': f'chrome-extension://{UBO}/dashboard.html'})['targetId']; time.sleep(4)
+    check('拡張機能のページの画像は出る', d.eval(t, "new Promise(r => { const i = new Image(); i.onload = () => r(true); i.onerror = () => r(false); i.src = '/img/icon_64.png'; })")); d.call('Target.closeTarget', {'targetId': t})
+    view(f'{BASE}/heavy.html?k=again'); page('heavy-again'); done, _ = menu_tap(BLOCK); time.sleep(8)
+    check('もう一度押すと元に戻る', done and len(media('again')) >= 14, media('again'))
+
+
+def test_names(d):
+    """夜間モードにして、このサイトだけの切り替えの名前を見る。"""
+    view(f'{BASE}/t.html?name=names'); page('names'); done, _ = menu_tap('夜間モード|Night mode'); time.sleep(4); check('夜間モードを切り替えられる', done)
+    found, seen = menu_tap('このサイトを暗くする|Darken this site'); check('このサイトだけの切り替えの名前', found and not {'Dark theme', 'ダークモード'} & set(seen), seen)
+    menu_tap('夜間モード|Night mode')
+
+
 def main():
     threading.Thread(target=ThreadingHTTPServer(('127.0.0.1', PORT), Server).serve_forever, daemon=True).start()
     adb('reverse', f'tcp:{PORT}', f'tcp:{PORT}'); view('about:blank'); time.sleep(10); d = connect()
-    which = sys.argv[2:] or ['setup', 'normal', 'press', 'incognito', 'window', 'cold']
+    which = sys.argv[2:] or ['setup', 'normal', 'press', 'incognito', 'window', 'media', 'names', 'cold']
     for w in which:
         print(f'=== {w}', flush=True)
         try: d = globals()['test_' + w](d) or d
