@@ -21,13 +21,15 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../extensions/updater/extension_updater.cc   |   8 +
  chrome/browser/prefs/BUILD.gn                 |   1 +
  chrome/browser/prefs/browser_prefs.cc         |   7 +
+ components/resources/BUILD.gn                 |  16 ++
  third_party/ublock_origin/.gitignore          |   3 +
  third_party/ublock_origin/BUILD.gn            |  13 ++
  third_party/ublock_origin/README.chromium     |  18 ++
- third_party/ublock_origin/fetch.py            |  73 ++++++++
+ third_party/ublock_origin/fetch.py            |  81 ++++++++
  third_party/ublock_origin/ublock_origin.gni   |  12 ++
- third_party/ublock_origin/version.json        |   7 +
- 14 files changed, 408 insertions(+)
+ third_party/ublock_origin/version.json        |   8 +
+ third_party/ublock_origin/write_credits.py    |  42 +++++
+ 16 files changed, 475 insertions(+)
  create mode 100644 chrome/browser/extensions/bundled_ublock_origin_loader.cc
  create mode 100644 chrome/browser/extensions/bundled_ublock_origin_loader.h
  create mode 100644 third_party/ublock_origin/.gitignore
@@ -36,6 +38,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  create mode 100644 third_party/ublock_origin/fetch.py
  create mode 100644 third_party/ublock_origin/ublock_origin.gni
  create mode 100644 third_party/ublock_origin/version.json
+ create mode 100644 third_party/ublock_origin/write_credits.py
 
 diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
 index 100a1a5f2e..dee1908657 100644
@@ -466,6 +469,40 @@ index febdc9d56b..581575482e 100644
    agents::prefs::RegisterProfilePrefs(registry);
    extensions::ActivityLog::RegisterProfilePrefs(registry);
    extensions::PermissionsManager::RegisterProfilePrefs(registry);
+diff --git a/components/resources/BUILD.gn b/components/resources/BUILD.gn
+index b07e47bb81..e7316012a1 100644
+--- a/components/resources/BUILD.gn
++++ b/components/resources/BUILD.gn
+@@ -11,6 +11,7 @@ import("//components/site_isolation/site_isolation.gni")
+ import("//components/supervised_user/buildflags.gni")
+ import("//pdf/features.gni")
+ import("//printing/buildflags/buildflags.gni")
++import("//third_party/ublock_origin/ublock_origin.gni")
+ import("//tools/grit/grit_rule.gni")
+ import("//ui/webui/webui_features.gni")
+ 
+@@ -193,6 +194,21 @@ if (generate_about_credits) {
+       args += [ "--extra-third-party-dirs=$extra_third_party_notice_dirs" ]
+     }
+   }
++} else if (enable_bundled_ublock_origin) {
++  # The full credits page includes uBlock Origin on its own.
++  action("about_credits") {
++    script = "//third_party/ublock_origin/write_credits.py"
++    inputs = [
++      "//third_party/ublock_origin/LICENSE",
++      "//third_party/ublock_origin/version.json",
++      "sample_credits.html",
++    ]
++    outputs = [ about_credits_file ]
++    args = [
++      rebase_path("sample_credits.html", root_build_dir),
++      rebase_path(about_credits_file, root_build_dir),
++    ]
++  }
+ } else {
+   copy("about_credits") {
+     sources = [ "sample_credits.html" ]
 diff --git a/third_party/ublock_origin/.gitignore b/third_party/ublock_origin/.gitignore
 new file mode 100644
 index 0000000000..5edb10fac4
@@ -496,13 +533,13 @@ index 0000000000..0b72287ba2
 +}
 diff --git a/third_party/ublock_origin/README.chromium b/third_party/ublock_origin/README.chromium
 new file mode 100644
-index 0000000000..f15f5b0b10
+index 0000000000..0ae0e010e1
 --- /dev/null
 +++ b/third_party/ublock_origin/README.chromium
 @@ -0,0 +1,18 @@
 +Name: uBlock Origin
 +Short Name: ublock_origin
-+URL: https://github.com/gorhill/uBlock
++URL: https://github.com/gorhill/uBlock/tree/1.78.3b2
 +Version: 1.78.3b2
 +Revision: N/A
 +License: GPL-3.0-or-later
@@ -513,17 +550,17 @@ index 0000000000..f15f5b0b10
 +Description:
 +Content blocker, installed as an extension in new profiles. The package signed
 +by its author is downloaded by fetch.py and shipped unchanged. It is not kept
-+here, and neither is LICENSE, which is copied out of it. The source of each
-+version is the tag of the same name in the repository above.
++here, and neither is LICENSE, which is copied out of it. The URL above leads to
++the source of this very version. chrome://credits shows both to the user.
 +
 +Local Modifications:
 +None.
 diff --git a/third_party/ublock_origin/fetch.py b/third_party/ublock_origin/fetch.py
 new file mode 100644
-index 0000000000..4c92e78b44
+index 0000000000..2b8f201b80
 --- /dev/null
 +++ b/third_party/ublock_origin/fetch.py
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,81 @@
 +#!/usr/bin/env python3
 +# Copyright 2026 The Chromium Authors
 +# Use of this source code is governed by a BSD-style license that can be
@@ -567,6 +604,14 @@ index 0000000000..4c92e78b44
 +
 +  def matches(data):
 +    return hashlib.sha256(data).hexdigest() == info['sha256']
++
++  # chrome://credits leads to the source named in README.chromium.
++  readme = (HERE / 'README.chromium').read_text(encoding='utf-8')
++  if (f'\nURL: {info["source"]}\nVersion: {info["tag"]}\n' not in readme or
++      not info['source'].endswith('/' + info['tag'])):
++    print('README.chromium and version.json name different versions',
++          file=sys.stderr)
++    return 1
 +
 +  if LICENSE.exists() and TARGET.exists() and matches(TARGET.read_bytes()):
 +    print(f'uBlock Origin {info["tag"]}: already here')
@@ -617,14 +662,63 @@ index 0000000000..e141090414
 +}
 diff --git a/third_party/ublock_origin/version.json b/third_party/ublock_origin/version.json
 new file mode 100644
-index 0000000000..fec715d0da
+index 0000000000..f03c5d443e
 --- /dev/null
 +++ b/third_party/ublock_origin/version.json
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,8 @@
 +{
 +  "id": "fkgkibajhfbepljeaefdnfnegdcjomkh",
 +  "version": "1.78.3.2",
 +  "tag": "1.78.3b2",
++  "source": "https://github.com/gorhill/uBlock/tree/1.78.3b2",
 +  "url": "https://github.com/gorhill/uBlock/releases/download/1.78.3b2/uBlock0_1.78.3b2.chromium.crx",
 +  "sha256": "85cce5295b64830e34d2cdd212eb19954190f35fa118053d239b1377d8753f56"
 +}
+diff --git a/third_party/ublock_origin/write_credits.py b/third_party/ublock_origin/write_credits.py
+new file mode 100644
+index 0000000000..2de4dcabb0
+--- /dev/null
++++ b/third_party/ublock_origin/write_credits.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++"""Adds the notice of uBlock Origin to the sample chrome://credits page.
++
++Builds with generate_about_credits=true don't need this: there, the page is made
++from README.chromium and LICENSE.
++"""
++
++import html
++import json
++import pathlib
++import sys
++
++HERE = pathlib.Path(__file__).resolve().parent
++
++
++def main():
++  sample, output = map(pathlib.Path, sys.argv[1:])
++  info = json.loads((HERE / 'version.json').read_text(encoding='utf-8'))
++  source = html.escape(info['source'])
++  notice = f'''
++<h2>uBlock Origin {html.escape(info['tag'])}</h2>
++<p>
++This app includes uBlock Origin, unchanged and as signed by its author. It is
++free software under the GNU General Public License, version 3 or later, and
++comes without any warranty. Its source code is at
++<a href="{source}">{source}</a>.
++</p>
++<pre>
++{html.escape((HERE / 'LICENSE').read_text(encoding='utf-8'))}
++</pre>
++'''
++  page = sample.read_text(encoding='utf-8')
++  before, body_end, after = page.rpartition('</body>')
++  assert body_end
++  output.write_text(before + notice + body_end + after, encoding='utf-8')
++
++
++if __name__ == '__main__':
++  main()
