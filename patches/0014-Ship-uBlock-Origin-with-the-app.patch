@@ -1,0 +1,620 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 06:01:16 +0000
+Subject: [PATCH 14/14] Ship uBlock Origin with the app
+
+The package signed by its author is downloaded at build time by
+third_party/ublock_origin/fetch.py, checked against a pinned SHA-256,
+and stored in the APK. It is installed on the first run, without a
+prompt, and upgraded when a newer app brings a newer version; the
+extension updater leaves it alone. It is not brought back after the
+user removes it, and it steps aside for a copy that the user
+installed. Without the download, the browser is built without it.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ chrome/android/BUILD.gn                       |   4 +
+ chrome/browser/extensions/BUILD.gn            |  21 +++
+ .../bundled_ublock_origin_loader.cc           | 176 ++++++++++++++++++
+ .../extensions/bundled_ublock_origin_loader.h |  50 +++++
+ .../extensions/external_provider_impl.cc      |  15 ++
+ .../extensions/updater/extension_updater.cc   |   8 +
+ chrome/browser/prefs/BUILD.gn                 |   1 +
+ chrome/browser/prefs/browser_prefs.cc         |   4 +
+ third_party/ublock_origin/.gitignore          |   3 +
+ third_party/ublock_origin/BUILD.gn            |  13 ++
+ third_party/ublock_origin/README.chromium     |  18 ++
+ third_party/ublock_origin/fetch.py            |  73 ++++++++
+ third_party/ublock_origin/ublock_origin.gni   |  12 ++
+ third_party/ublock_origin/version.json        |   7 +
+ 14 files changed, 405 insertions(+)
+ create mode 100644 chrome/browser/extensions/bundled_ublock_origin_loader.cc
+ create mode 100644 chrome/browser/extensions/bundled_ublock_origin_loader.h
+ create mode 100644 third_party/ublock_origin/.gitignore
+ create mode 100644 third_party/ublock_origin/BUILD.gn
+ create mode 100644 third_party/ublock_origin/README.chromium
+ create mode 100644 third_party/ublock_origin/fetch.py
+ create mode 100644 third_party/ublock_origin/ublock_origin.gni
+ create mode 100644 third_party/ublock_origin/version.json
+
+diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
+index 100a1a5f2e..7860237292 100644
+--- a/chrome/android/BUILD.gn
++++ b/chrome/android/BUILD.gn
+@@ -46,6 +46,7 @@ if (_is_default_toolchain) {
+   import("//third_party/icu/config.gni")
+   import("//third_party/jni_zero/jni_zero.gni")
+   import("//third_party/protobuf/proto_library.gni")
++  import("//third_party/ublock_origin/ublock_origin.gni")
+   import("//tools/resources/generate_resource_allowlist.gni")
+   import("channel.gni")
+   import("java_sources.gni")
+@@ -1844,6 +1845,9 @@ if (_is_default_toolchain) {
+     deps = [
+       "//chrome/android/webapk/libs/runtime_library:runtime_library_assets",
+     ]
++    if (enable_bundled_ublock_origin) {
++      deps += [ "//third_party/ublock_origin:assets" ]
++    }
+   }
+ 
+   jinja_template_resources("chrome_public_apk_template_resources") {
+diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
+index 483b73bb96..a431dd6356 100644
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -2,6 +2,7 @@
+ # Use of this source code is governed by a BSD-style license that can be
+ # found in the LICENSE file.
+ 
++import("//build/buildflag_header.gni")
+ import("//build/config/chromebox_for_meetings/buildflags.gni")
+ import("//build/config/features.gni")
+ import("//build/config/ozone.gni")
+@@ -22,12 +23,24 @@ import("//rlz/buildflags/buildflags.gni")
+ import("//services/screen_ai/buildflags/features.gni")
+ import("//testing/libfuzzer/fuzzer_test.gni")
+ import("//third_party/protobuf/proto_library.gni")
++import("//third_party/ublock_origin/ublock_origin.gni")
+ import("//ui/webui/webui_features.gni")
+ 
+ assert(enable_extensions_core)
+ assert(enable_supervised_users)
+ assert(!is_fuchsia, "Fuchsia shouldn't use anything in //chrome")
+ 
++_ublock_origin = read_file("//third_party/ublock_origin/version.json", "json")
++
++buildflag_header("bundled_ublock_origin_buildflags") {
++  header = "bundled_ublock_origin_buildflags.h"
++  flags = [
++    "ENABLE_BUNDLED_UBLOCK_ORIGIN=$enable_bundled_ublock_origin",
++    "UBLOCK_ORIGIN_ID=\"${_ublock_origin.id}\"",
++    "UBLOCK_ORIGIN_VERSION=\"${_ublock_origin.version}\"",
++  ]
++}
++
+ source_set("external_loader") {
+   sources = [
+     "external_loader.cc",
+@@ -524,6 +537,7 @@ source_set("extensions") {
+     "//chrome/browser/ui/toolbar",
+   ]
+   deps = [
++    ":bundled_ublock_origin_buildflags",
+     "//base",
+     "//chrome/app:command_ids",
+     "//chrome/app/theme:chrome_unscaled_resources",
+@@ -708,6 +722,13 @@ source_set("extensions") {
+   ]
+   defines = []
+ 
++  if (enable_bundled_ublock_origin) {
++    sources += [
++      "bundled_ublock_origin_loader.cc",
++      "bundled_ublock_origin_loader.h",
++    ]
++  }
++
+   if (is_mac || is_win || is_linux || is_chromeos) {
+     deps += [ "//components/webapps/isolated_web_apps:scheme" ]
+   }
+diff --git a/chrome/browser/extensions/bundled_ublock_origin_loader.cc b/chrome/browser/extensions/bundled_ublock_origin_loader.cc
+new file mode 100644
+index 0000000000..bfe62cff17
+--- /dev/null
++++ b/chrome/browser/extensions/bundled_ublock_origin_loader.cc
+@@ -0,0 +1,176 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/extensions/bundled_ublock_origin_loader.h"
++
++#include <cstdint>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/android/apk_assets.h"
++#include "base/files/file.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/files/memory_mapped_file.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/numerics/safe_conversions.h"
++#include "base/task/thread_pool.h"
++#include "base/values.h"
++#include "base/version.h"
++#include "chrome/browser/extensions/bundled_ublock_origin_buildflags.h"
++#include "chrome/browser/extensions/external_provider_impl.h"
++#include "chrome/browser/profiles/profile.h"
++#include "components/pref_registry/pref_registry_syncable.h"
++#include "components/prefs/pref_service.h"
++#include "content/public/browser/browser_thread.h"
++#include "extensions/browser/extension_prefs.h"
++#include "extensions/browser/pref_names.h"
++#include "extensions/buildflags/buildflags.h"
++#include "extensions/common/manifest_constants.h"
++#include "extensions/common/mojom/manifest.mojom-shared.h"
++
++static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
++static_assert(BUILDFLAG(ENABLE_BUNDLED_UBLOCK_ORIGIN));
++
++namespace extensions {
++
++namespace {
++
++// uBlock Origin in the Chrome Web Store.
++constexpr char kStoreId[] = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
++
++constexpr char kAssetPath[] = "assets/ublock_origin.crx";
++constexpr char kDirectoryName[] = "Bundled uBlock Origin";
++constexpr char kPackageName[] = "ublock_origin.crx";
++
++// Set once uBlock Origin has been installed in the profile, by this loader or
++// by the user. From then on, its absence means that the user removed it.
++constexpr char kSeenPref[] = "extensions.bundled_ublock_origin.seen";
++
++// Copies the package out of the APK, as the installer takes a file path.
++base::FilePath ExtractPackage(const base::FilePath& directory) {
++  base::MemoryMappedFile::Region region;
++  base::File asset(base::android::OpenApkAsset(kAssetPath, &region));
++  if (!asset.IsValid()) {
++    LOG(ERROR) << "uBlock Origin is missing from the APK.";
++    return base::FilePath();
++  }
++  std::vector<uint8_t> data(region.size);
++  if (!asset.ReadAndCheck(region.offset, data) ||
++      !base::CreateDirectory(directory)) {
++    PLOG(ERROR) << "Could not read uBlock Origin.";
++    return base::FilePath();
++  }
++  const base::FilePath path = directory.AppendASCII(kPackageName);
++  if (!base::WriteFile(path, data)) {
++    PLOG(ERROR) << "Could not write uBlock Origin.";
++    return base::FilePath();
++  }
++  return path;
++}
++
++}  // namespace
++
++BundledUblockOriginLoader::BundledUblockOriginLoader(Profile* profile)
++    : profile_(profile) {}
++
++BundledUblockOriginLoader::~BundledUblockOriginLoader() = default;
++
++// static
++void BundledUblockOriginLoader::RegisterProfilePrefs(
++    user_prefs::PrefRegistrySyncable* registry) {
++  registry->RegisterBooleanPref(kSeenPref, false);
++}
++
++// static
++bool BundledUblockOriginLoader::ShouldProvide(Profile* profile) {
++  PrefService* prefs = profile->GetPrefs();
++  if (prefs->GetBoolean(pref_names::kBlockExternalExtensions)) {
++    return false;
++  }
++  ExtensionPrefs* extension_prefs = ExtensionPrefs::Get(profile);
++  if (std::optional<ExtensionPrefs::InstallRecord> installed =
++          extension_prefs->GetInstalledExtensionInfo(
++              BUILDFLAG(UBLOCK_ORIGIN_ID))) {
++    prefs->SetBoolean(kSeenPref, true);
++    // A copy that the user installed keeps updating the way it did.
++    return installed->extension_location ==
++           mojom::ManifestLocation::kExternalPref;
++  }
++  // Two copies would do the same work twice, so leave the one from the store
++  // alone.
++  return !prefs->GetBoolean(kSeenPref) &&
++         !extension_prefs->IsExternalExtensionUninstalled(
++             BUILDFLAG(UBLOCK_ORIGIN_ID)) &&
++         !extension_prefs->GetInstalledExtensionInfo(kStoreId);
++}
++
++void BundledUblockOriginLoader::StartLoading() {
++  CHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  if (!ShouldProvide(profile_)) {
++    LoadFinished(base::DictValue());
++    return;
++  }
++
++  const base::FilePath directory =
++      profile_->GetPath().AppendASCII(kDirectoryName);
++  std::optional<ExtensionPrefs::InstallRecord> installed =
++      ExtensionPrefs::Get(profile_)->GetInstalledExtensionInfo(
++          BUILDFLAG(UBLOCK_ORIGIN_ID));
++  const base::Version bundled(BUILDFLAG(UBLOCK_ORIGIN_VERSION));
++  if (installed && installed->extension_manifest) {
++    const std::string* version = installed->extension_manifest->FindString(
++        manifest_keys::kVersion);
++    if (version && base::Version(*version).IsValid() &&
++        base::Version(*version) >= bundled) {
++      // Nothing to install, but the entry has to stay: without it, the
++      // extension would be uninstalled. The path is not read.
++      base::ThreadPool::PostTask(
++          FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
++          base::GetDeletePathRecursivelyCallback(directory));
++      OnPackageReady(directory.AppendASCII(kPackageName));
++      return;
++    }
++  }
++
++  // Pages wait for the first installation, so do not leave it for later.
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE,
++      {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
++       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
++      base::BindOnce(&ExtractPackage, directory),
++      base::BindOnce(&BundledUblockOriginLoader::OnPackageReady, this));
++}
++
++void BundledUblockOriginLoader::OnPackageReady(const base::FilePath& crx_path) {
++  CHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  // `profile_` may be gone by now, along with the owner.
++  if (!has_owner()) {
++    return;
++  }
++  // An installed copy is kept if its upgrade could not be read, by naming a
++  // file that is not there.
++  base::FilePath path = crx_path;
++  if (path.empty()) {
++    if (!ExtensionPrefs::Get(profile_)->GetInstalledExtensionInfo(
++            BUILDFLAG(UBLOCK_ORIGIN_ID))) {
++      LoadFinished(base::DictValue());
++      return;
++    }
++    path = profile_->GetPath()
++               .AppendASCII(kDirectoryName)
++               .AppendASCII(kPackageName);
++  }
++  LoadFinished(base::DictValue().Set(
++      BUILDFLAG(UBLOCK_ORIGIN_ID),
++      base::DictValue()
++          .Set(ExternalProviderImpl::kExternalCrx, path.AsUTF8Unsafe())
++          .Set(ExternalProviderImpl::kExternalVersion,
++               BUILDFLAG(UBLOCK_ORIGIN_VERSION))));
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/extensions/bundled_ublock_origin_loader.h b/chrome/browser/extensions/bundled_ublock_origin_loader.h
+new file mode 100644
+index 0000000000..7232ab135f
+--- /dev/null
++++ b/chrome/browser/extensions/bundled_ublock_origin_loader.h
+@@ -0,0 +1,50 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXTENSIONS_BUNDLED_UBLOCK_ORIGIN_LOADER_H_
++#define CHROME_BROWSER_EXTENSIONS_BUNDLED_UBLOCK_ORIGIN_LOADER_H_
++
++#include "base/memory/raw_ptr.h"
++#include "chrome/browser/extensions/external_loader.h"
++
++class Profile;
++
++namespace user_prefs {
++class PrefRegistrySyncable;
++}
++
++namespace extensions {
++
++// Installs the uBlock Origin package that ships inside the APK, and upgrades it
++// when a newer app brings a newer package. It is not brought back once the user
++// has removed it, and it stays out of the way of a copy that the user has
++// installed.
++class BundledUblockOriginLoader : public ExternalLoader {
++ public:
++  explicit BundledUblockOriginLoader(Profile* profile);
++  BundledUblockOriginLoader(const BundledUblockOriginLoader&) = delete;
++  BundledUblockOriginLoader& operator=(const BundledUblockOriginLoader&) =
++      delete;
++
++  static void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
++
++  // Whether the bundled package should be installed in `profile`, or be kept
++  // there.
++  static bool ShouldProvide(Profile* profile);
++
++  // ExternalLoader:
++  void StartLoading() override;
++
++ private:
++  ~BundledUblockOriginLoader() override;
++
++  // `crx_path` is empty if the package could not be read.
++  void OnPackageReady(const base::FilePath& crx_path);
++
++  const raw_ptr<Profile, DanglingUntriaged> profile_;
++};
++
++}  // namespace extensions
++
++#endif  // CHROME_BROWSER_EXTENSIONS_BUNDLED_UBLOCK_ORIGIN_LOADER_H_
+diff --git a/chrome/browser/extensions/external_provider_impl.cc b/chrome/browser/extensions/external_provider_impl.cc
+index 6063cf9b38..b2572fe60e 100644
+--- a/chrome/browser/extensions/external_provider_impl.cc
++++ b/chrome/browser/extensions/external_provider_impl.cc
+@@ -32,6 +32,7 @@
+ #include "chrome/browser/browser_features.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/browser_process_platform_part.h"
++#include "chrome/browser/extensions/bundled_ublock_origin_buildflags.h"
+ #include "chrome/browser/extensions/extension_management.h"
+ #include "chrome/browser/extensions/extension_migrator.h"
+ #include "chrome/browser/extensions/external_component_loader.h"
+@@ -96,6 +97,10 @@
+ #include "chrome/browser/extensions/external_registry_loader_win.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_BUNDLED_UBLOCK_ORIGIN)
++#include "chrome/browser/extensions/bundled_ublock_origin_loader.h"
++#endif
++
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ using content::BrowserThread;
+@@ -966,6 +971,16 @@ void ExternalProviderImpl::CreateExternalProviders(
+       ManifestLocation::kInvalidLocation, ManifestLocation::kExternalComponent,
+       Extension::FROM_WEBSTORE | Extension::WAS_INSTALLED_BY_DEFAULT));
+ 
++#if BUILDFLAG(ENABLE_BUNDLED_UBLOCK_ORIGIN)
++  auto ublock_origin_provider = std::make_unique<ExternalProviderImpl>(
++      service, base::MakeRefCounted<BundledUblockOriginLoader>(profile),
++      profile, ManifestLocation::kExternalPref,
++      ManifestLocation::kInvalidLocation, Extension::WAS_INSTALLED_BY_DEFAULT);
++  ublock_origin_provider->set_auto_acknowledge(true);
++  ublock_origin_provider->set_install_immediately(true);
++  provider_list->push_back(std::move(ublock_origin_provider));
++#endif
++
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+   if (base::FeatureList::IsEnabled(features::kInitialExternalExtensions)) {
+     auto initial_external_extensions_provider =
+diff --git a/chrome/browser/extensions/updater/extension_updater.cc b/chrome/browser/extensions/updater/extension_updater.cc
+index b986d6a3db..80bf420911 100644
+--- a/chrome/browser/extensions/updater/extension_updater.cc
++++ b/chrome/browser/extensions/updater/extension_updater.cc
+@@ -23,6 +23,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_split.h"
+ #include "build/chromeos_buildflags.h"
++#include "chrome/browser/extensions/bundled_ublock_origin_buildflags.h"
+ #include "chrome/browser/extensions/corrupted_extension_reinstaller.h"
+ #include "chrome/browser/extensions/extension_management.h"
+ #include "chrome/browser/extensions/external_install_manager.h"
+@@ -411,6 +412,13 @@ void ExtensionUpdater::EraseUnupdatableIds(std::set<ExtensionId>& ids) const {
+           extension->location() == mojom::ManifestLocation::kExternalPolicy) {
+         return true;
+       }
++#if BUILDFLAG(ENABLE_BUNDLED_UBLOCK_ORIGIN)
++      // The bundled uBlock Origin is upgraded together with the app.
++      if (id == BUILDFLAG(UBLOCK_ORIGIN_ID) &&
++          extension->location() == mojom::ManifestLocation::kExternalPref) {
++        return true;
++      }
++#endif
+       // Remove extensions that aren't in an autoupdatable location.
+       return !Manifest::IsAutoUpdateableLocation(extension->location());
+     }
+diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
+index 589128f483..e2b0e92186 100644
+--- a/chrome/browser/prefs/BUILD.gn
++++ b/chrome/browser/prefs/BUILD.gn
+@@ -451,6 +451,7 @@ source_set("impl") {
+   if (enable_extensions_core) {
+     deps += [
+       "//chrome/browser/extensions",
++      "//chrome/browser/extensions:bundled_ublock_origin_buildflags",
+       "//chrome/browser/ui/extensions",
+       "//extensions/browser",
+     ]
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+index febdc9d56b..3ff5817708 100644
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -257,6 +257,7 @@
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ #include "chrome/browser/agents/agent_prefs.h"
+ #include "chrome/browser/extensions/activity_log/activity_log.h"
++#include "chrome/browser/extensions/bundled_ublock_origin_buildflags.h"
+ #include "chrome/browser/extensions/commands/command_service.h"
+ #include "chrome/browser/extensions/component_loader_prefs.h"
+ #include "chrome/browser/extensions/extension_url_overrides.h"
+@@ -2490,6 +2491,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+ #endif
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++#if BUILDFLAG(ENABLE_BUNDLED_UBLOCK_ORIGIN)
++  extensions::BundledUblockOriginLoader::RegisterProfilePrefs(registry);
++#endif
+   agents::prefs::RegisterProfilePrefs(registry);
+   extensions::ActivityLog::RegisterProfilePrefs(registry);
+   extensions::PermissionsManager::RegisterProfilePrefs(registry);
+diff --git a/third_party/ublock_origin/.gitignore b/third_party/ublock_origin/.gitignore
+new file mode 100644
+index 0000000000..5edb10fac4
+--- /dev/null
++++ b/third_party/ublock_origin/.gitignore
+@@ -0,0 +1,3 @@
++/*.crx
++/*.tmp
++/LICENSE
+diff --git a/third_party/ublock_origin/BUILD.gn b/third_party/ublock_origin/BUILD.gn
+new file mode 100644
+index 0000000000..b362194ef8
+--- /dev/null
++++ b/third_party/ublock_origin/BUILD.gn
+@@ -0,0 +1,13 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//build/config/android/rules.gni")
++import("//third_party/ublock_origin/ublock_origin.gni")
++
++assert(enable_bundled_ublock_origin)
++
++android_assets("assets") {
++  sources = [ "ublock_origin.crx" ]
++  disable_compression = true
++}
+diff --git a/third_party/ublock_origin/README.chromium b/third_party/ublock_origin/README.chromium
+new file mode 100644
+index 0000000000..f15f5b0b10
+--- /dev/null
++++ b/third_party/ublock_origin/README.chromium
+@@ -0,0 +1,18 @@
++Name: uBlock Origin
++Short Name: ublock_origin
++URL: https://github.com/gorhill/uBlock
++Version: 1.78.3b2
++Revision: N/A
++License: GPL-3.0-or-later
++License File: LICENSE
++Shipped: yes
++Security Critical: yes
++
++Description:
++Content blocker, installed as an extension in new profiles. The package signed
++by its author is downloaded by fetch.py and shipped unchanged. It is not kept
++here, and neither is LICENSE, which is copied out of it. The source of each
++version is the tag of the same name in the repository above.
++
++Local Modifications:
++None.
+diff --git a/third_party/ublock_origin/fetch.py b/third_party/ublock_origin/fetch.py
+new file mode 100644
+index 0000000000..4c92e78b44
+--- /dev/null
++++ b/third_party/ublock_origin/fetch.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++"""Downloads the uBlock Origin package named in version.json.
++
++The package is not kept in this repository. Run this before `gn gen`; without
++the file, the browser is built without uBlock Origin. The license is copied out
++of the package, for chrome://credits.
++"""
++
++import hashlib
++import io
++import json
++import pathlib
++import sys
++import time
++import urllib.request
++import zipfile
++
++HERE = pathlib.Path(__file__).resolve().parent
++TARGET = HERE / 'ublock_origin.crx'
++LICENSE = HERE / 'LICENSE'
++
++
++def write(path, data):
++  temporary = path.with_suffix('.tmp')
++  temporary.write_bytes(data)
++  temporary.replace(path)
++
++
++def write_license(package):
++  # A CRX is a ZIP file with a header in front, which zipfile skips.
++  with zipfile.ZipFile(io.BytesIO(package)) as archive:
++    names = [n for n in archive.namelist() if n.endswith('LICENSE.txt')]
++    write(LICENSE, archive.read(min(names, key=len)))
++
++
++def main():
++  info = json.loads((HERE / 'version.json').read_text(encoding='utf-8'))
++
++  def matches(data):
++    return hashlib.sha256(data).hexdigest() == info['sha256']
++
++  if LICENSE.exists() and TARGET.exists() and matches(TARGET.read_bytes()):
++    print(f'uBlock Origin {info["tag"]}: already here')
++    return 0
++
++  # A local copy may be given, for when the release is no longer online.
++  sources = sys.argv[1:] or [info['url']] * 4
++  for attempt, source in enumerate(sources):
++    try:
++      if source.startswith('https://'):
++        with urllib.request.urlopen(source, timeout=60) as response:
++          data = response.read()
++      else:
++        data = pathlib.Path(source).read_bytes()
++    except OSError as e:
++      print(f'{source}: {e}', file=sys.stderr)
++      time.sleep(2**attempt)
++      continue
++    if not matches(data):
++      print(f'{source}: unexpected SHA-256', file=sys.stderr)
++      return 1
++    write_license(data)
++    write(TARGET, data)
++    print(f'uBlock Origin {info["tag"]}: {len(data)} bytes')
++    return 0
++  return 1
++
++
++if __name__ == '__main__':
++  sys.exit(main())
+diff --git a/third_party/ublock_origin/ublock_origin.gni b/third_party/ublock_origin/ublock_origin.gni
+new file mode 100644
+index 0000000000..e141090414
+--- /dev/null
++++ b/third_party/ublock_origin/ublock_origin.gni
+@@ -0,0 +1,12 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//extensions/buildflags/buildflags.gni")
++
++declare_args() {
++  # Installs uBlock Origin in new profiles. On when fetch.py has downloaded it.
++  enable_bundled_ublock_origin =
++      is_android && enable_extensions_core &&
++      path_exists("//third_party/ublock_origin/ublock_origin.crx")
++}
+diff --git a/third_party/ublock_origin/version.json b/third_party/ublock_origin/version.json
+new file mode 100644
+index 0000000000..fec715d0da
+--- /dev/null
++++ b/third_party/ublock_origin/version.json
+@@ -0,0 +1,7 @@
++{
++  "id": "fkgkibajhfbepljeaefdnfnegdcjomkh",
++  "version": "1.78.3.2",
++  "tag": "1.78.3b2",
++  "url": "https://github.com/gorhill/uBlock/releases/download/1.78.3b2/uBlock0_1.78.3b2.chromium.crx",
++  "sha256": "85cce5295b64830e34d2cdd212eb19954190f35fa118053d239b1377d8753f56"
++}
