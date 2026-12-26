@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 05:49:50 +0000
-Subject: [PATCH 13/19] Open file: URLs with all files access on phones
+Subject: [PATCH 13/20] Open file: URLs with all files access on phones
 
 The address bar treated file: URLs as a search. Ask for Android's "All
 files access" when a file: URL needs it, start at the shared storage for

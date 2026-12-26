@@ -1,0 +1,528 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 13:14:07 +0000
+Subject: [PATCH 20/20] Open DevTools in a tab on phones
+
+DevTools for Android opens in an activity of its own. On a phone it covers
+the whole screen, and the tabs are out of reach. Open it in a tab next to
+the inspected one instead, like Kiwi did. Going back closes it.
+
+The inspected page stays visible to itself while the user looks at
+DevTools, so that it isn't throttled or frozen in the meantime. DevTools
+comes to the front when it is opened again, when an element was picked in
+the page, and when a breakpoint was hit. An address entered in the DevTools
+tab opens in a new tab. The tab isn't restored after a restart, since it
+couldn't connect to the page again.
+
+Pages that aren't in a tab of the browser, like a Custom Tab, still use the
+activity.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../chromium/chrome/browser/tab/TabImpl.java  | 14 ++++
+ .../tab_restore/HistoricalTabSaverImpl.java   |  8 +-
+ .../tabmodel/TabPersistentStoreImpl.java      |  6 +-
+ chrome/browser/devtools/BUILD.gn              |  2 +
+ chrome/browser/devtools/android/BUILD.gn      |  2 +
+ .../android/devtools_window_android.cc        | 15 ++++
+ .../devtools/DevToolsWindowAndroid.java       | 21 +++++-
+ .../browser/devtools/devtools_tab_android.cc  | 74 +++++++++++++++++++
+ .../browser/devtools/devtools_tab_android.h   | 39 ++++++++++
+ chrome/browser/devtools/devtools_window.cc    | 48 +++++++++++-
+ chrome/browser/devtools/devtools_window.h     |  8 ++
+ .../browser/tabmodel/TabPersistenceUtils.java |  6 ++
+ 12 files changed, 237 insertions(+), 6 deletions(-)
+ create mode 100644 chrome/browser/devtools/devtools_tab_android.cc
+ create mode 100644 chrome/browser/devtools/devtools_tab_android.h
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tab/TabImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/tab/TabImpl.java
+index 321b0ad883..e29cbfba27 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tab/TabImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tab/TabImpl.java
+@@ -68,6 +68,7 @@ import org.chromium.chrome.browser.compositor.CompositorViewHolderSupplier;
+ import org.chromium.chrome.browser.content.ContentUtils;
+ import org.chromium.chrome.browser.content.WebContentsFactory;
+ import org.chromium.chrome.browser.desktop_site.DesktopSiteUtils;
++import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
+ import org.chromium.chrome.browser.history.IncognitoHistoryDisclaimerCoordinator;
+ import org.chromium.chrome.browser.native_page.NativePageAssassin;
+@@ -960,6 +961,11 @@ class TabImpl implements Tab {
+                 return new LoadUrlResult(
+                         TabLoadStatus.PAGE_LOAD_FAILED, /* navigationHandle= */ null);
+             }
++            if (shouldIntercept && maybeOpenNextToDevTools(params.getUrl())) {
++                params.destroyAdditionalNavigationParams();
++                return new LoadUrlResult(
++                        TabLoadStatus.PAGE_LOAD_FAILED, /* navigationHandle= */ null);
++            }
+             if (mBeforeUnloadPendingParams != null && mBeforeUnloadPendingParams != params) {
+                 mBeforeUnloadPendingParams.destroyAdditionalNavigationParams();
+             }
+@@ -1017,6 +1023,14 @@ class TabImpl implements Tab {
+         }
+     }
+ 
++    /** Opens the URL in another tab if this tab shows DevTools, which would be lost otherwise. */
++    private boolean maybeOpenNextToDevTools(String url) {
++        return mWebContents != null
++                && UrlConstants.DEVTOOLS_SCHEME.equals(getUrl().getScheme())
++                && DevToolsWindowAndroid.openUrlInOtherTab(
++                        mWebContents, UrlFormatter.fixupUrl(url));
++    }
++
+     private void ensureValidForLoadUrl() {
+         if (isDestroyed()) {
+             // This will crash below, but we want to know if the tab was destroyed or just never
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tab/tab_restore/HistoricalTabSaverImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/tab/tab_restore/HistoricalTabSaverImpl.java
+index ba54b4a4bd..fdf3601b6d 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tab/tab_restore/HistoricalTabSaverImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tab/tab_restore/HistoricalTabSaverImpl.java
+@@ -4,6 +4,8 @@
+ 
+ package org.chromium.chrome.browser.tab.tab_restore;
+ 
++import static org.chromium.build.NullUtil.assumeNonNull;
++
+ import android.text.TextUtils;
+ 
+ import androidx.annotation.IntDef;
+@@ -21,6 +23,7 @@ import org.chromium.chrome.browser.tab.TabRestoreEntryId;
+ import org.chromium.chrome.browser.tab.TabStateExtractor;
+ import org.chromium.chrome.browser.tab.WebContentsState;
+ import org.chromium.chrome.browser.tabmodel.TabModel;
++import org.chromium.components.embedder_support.util.UrlConstants;
+ import org.chromium.components.embedder_support.util.UrlUtilities;
+ import org.chromium.components.tab_groups.TabGroupId;
+ import org.chromium.content_public.browser.LoadUrlParams;
+@@ -245,7 +248,10 @@ public class HistoricalTabSaverImpl implements HistoricalTabSaver {
+             committedUrlOrFrozenUrl = tab.getUrl();
+         }
+ 
+-        return isValidNonEmptyUrl(committedUrlOrFrozenUrl);
++        // DevTools can't connect to its page again.
++        return isValidNonEmptyUrl(committedUrlOrFrozenUrl)
++                && !UrlConstants.DEVTOOLS_SCHEME.equals(
++                        assumeNonNull(committedUrlOrFrozenUrl).getScheme());
+     }
+ 
+     private static boolean isValidNonEmptyUrl(@Nullable GURL url) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistentStoreImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistentStoreImpl.java
+index 372c938ef0..e16ad6587b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistentStoreImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistentStoreImpl.java
+@@ -2256,8 +2256,10 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
+             index++;
+             // This tab has likely just been deleted, and it's possible we're being notified before
+             // hand because undo is not allowed. App-tabs placeholders are transient and shouldn't
+-            // be persisted either.
+-            if (tab.isClosing() || AppTabsPlaceholder.is(tab)) {
++            // be persisted either. DevTools can't connect to its page again after a restart.
++            if (tab.isClosing()
++                    || AppTabsPlaceholder.is(tab)
++                    || (!isRecreating && TabPersistenceUtils.isDevToolsTab(tab))) {
+                 // Select the previous tab if there is one. 0 should be fine even if there are no
+                 // tabs left.
+                 if (index == activeIndex) {
+diff --git a/chrome/browser/devtools/BUILD.gn b/chrome/browser/devtools/BUILD.gn
+index 01092c530f..e93ff17e2a 100644
+--- a/chrome/browser/devtools/BUILD.gn
++++ b/chrome/browser/devtools/BUILD.gn
+@@ -291,6 +291,8 @@ static_library("devtools") {
+       "chrome_devtools_session_android.h",
+       "devtools_browser_context_manager.cc",
+       "devtools_browser_context_manager.h",
++      "devtools_tab_android.cc",
++      "devtools_tab_android.h",
+       "devtools_window_android.cc",
+       "protocol/browser_handler_android.cc",
+       "protocol/browser_handler_android.h",
+diff --git a/chrome/browser/devtools/android/BUILD.gn b/chrome/browser/devtools/android/BUILD.gn
+index 90f0985274..0207f577b9 100644
+--- a/chrome/browser/devtools/android/BUILD.gn
++++ b/chrome/browser/devtools/android/BUILD.gn
+@@ -23,6 +23,7 @@ android_library("java") {
+     "//content/public/android:content_java",
+     "//third_party/jni_zero:jni_zero_java",
+     "//ui/android:ui_no_recycler_view_java",
++    "//url:gurl_java",
+   ]
+   srcjar_deps = [ ":jni" ]
+ }
+@@ -34,6 +35,7 @@ source_set("android") {
+     "//build:android_buildflags",
+     "//chrome/browser/devtools",
+     "//third_party/jni_zero",
++    "//url",
+   ]
+   if (enable_devtools_frontend) {
+     deps += [ "//chrome/browser/devtools" ]
+diff --git a/chrome/browser/devtools/android/devtools_window_android.cc b/chrome/browser/devtools/android/devtools_window_android.cc
+index 5676256f58..4312d8f096 100644
+--- a/chrome/browser/devtools/android/devtools_window_android.cc
++++ b/chrome/browser/devtools/android/devtools_window_android.cc
+@@ -8,8 +8,11 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/buildflags.h"
+ #include "third_party/jni_zero/jni_zero.h"
++#include "url/android/gurl_android.h"
++#include "url/gurl.h"
+ 
+ #if BUILDFLAG(ENABLE_DEVTOOLS_FRONTEND)
++#include "chrome/browser/devtools/devtools_tab_android.h"
+ #include "chrome/browser/devtools/devtools_window.h"
+ #endif  // BUILDFLAG(ENABLE_DEVTOOLS_FRONTEND)
+ 
+@@ -87,4 +90,16 @@ static void JNI_DevToolsWindowAndroid_AttachToBrowser(
+ #endif
+ }
+ 
++static bool JNI_DevToolsWindowAndroid_OpenUrlInOtherTab(
++    JNIEnv* env,
++    const jni_zero::JavaRef<jobject>& java_web_contents,
++    const GURL& url) {
++#if BUILDFLAG(ENABLE_DEVTOOLS_FRONTEND)
++  return devtools_tab::OpenUrlInOtherTab(
++      content::WebContents::FromJavaWebContents(java_web_contents), url);
++#else
++  return false;
++#endif
++}
++
+ DEFINE_JNI(DevToolsWindowAndroid)
+diff --git a/chrome/browser/devtools/android/java/src/org/chromium/chrome/browser/devtools/DevToolsWindowAndroid.java b/chrome/browser/devtools/android/java/src/org/chromium/chrome/browser/devtools/DevToolsWindowAndroid.java
+index e7e9475728..2ab8edbea6 100644
+--- a/chrome/browser/devtools/android/java/src/org/chromium/chrome/browser/devtools/DevToolsWindowAndroid.java
++++ b/chrome/browser/devtools/android/java/src/org/chromium/chrome/browser/devtools/DevToolsWindowAndroid.java
+@@ -7,6 +7,7 @@ package org.chromium.chrome.browser.devtools;
+ import android.content.Context;
+ 
+ import org.jni_zero.JniPtr;
++import org.jni_zero.JniType;
+ import org.jni_zero.NativeMethods;
+ 
+ import org.chromium.build.annotations.NullMarked;
+@@ -16,6 +17,7 @@ import org.chromium.chrome.browser.ui.browser_window.NativeBrowserWindowInterfac
+ import org.chromium.content_public.browser.ContentFeatureList;
+ import org.chromium.content_public.browser.ContentFeatureMap;
+ import org.chromium.content_public.browser.WebContents;
++import org.chromium.url.GURL;
+ 
+ /** DevToolsWindowAndroid provides an interface to control DevTools windows. */
+ @NullMarked
+@@ -25,7 +27,7 @@ public class DevToolsWindowAndroid {
+     private DevToolsWindowAndroid() {}
+ 
+     public static boolean isDevToolsAvailable(Context context) {
+-        return ContentFeatureMap.isEnabled(ContentFeatureList.ANDROID_DEV_TOOLS_FRONTEND);
++        return isEnabled();
+     }
+ 
+     public static boolean isDevToolsAllowedFor(
+@@ -78,6 +80,21 @@ public class DevToolsWindowAndroid {
+         DevToolsWindowAndroidJni.get().attachToBrowser(webContents, browserWindow);
+     }
+ 
++    /**
++     * Opens a URL next to a DevTools tab, so that an address entered there doesn't replace DevTools.
++     *
++     * @param webContents The web contents of the tab that was asked to load the URL.
++     * @param url The URL to open.
++     * @return Whether the URL was opened. False if the tab isn't a DevTools tab.
++     */
++    public static boolean openUrlInOtherTab(WebContents webContents, GURL url) {
++        return isEnabled() && DevToolsWindowAndroidJni.get().openUrlInOtherTab(webContents, url);
++    }
++
++    private static boolean isEnabled() {
++        return ContentFeatureMap.isEnabled(ContentFeatureList.ANDROID_DEV_TOOLS_FRONTEND);
++    }
++
+     @NativeMethods
+     interface Natives {
+         void openDevTools(WebContents webContents);
+@@ -88,6 +105,8 @@ public class DevToolsWindowAndroid {
+ 
+         boolean isDevToolsAllowedFor(Profile profile, @Nullable WebContents webContents);
+ 
++        boolean openUrlInOtherTab(WebContents webContents, @JniType("GURL") GURL url);
++
+         void attachToBrowser(
+                 WebContents webContents, JniPtr<NativeBrowserWindowInterface> browserWindow);
+     }
+diff --git a/chrome/browser/devtools/devtools_tab_android.cc b/chrome/browser/devtools/devtools_tab_android.cc
+new file mode 100644
+index 0000000000..c3f1ef0972
+--- /dev/null
++++ b/chrome/browser/devtools/devtools_tab_android.cc
+@@ -0,0 +1,74 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/devtools/devtools_tab_android.h"
++
++#include <utility>
++
++#include "chrome/browser/android/tab_android.h"
++#include "chrome/browser/devtools/devtools_window.h"
++#include "chrome/browser/flags/android/chrome_session_state.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/android/tab_model/tab_model.h"
++#include "chrome/browser/ui/android/tab_model/tab_model_list.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/common/url_constants.h"
++#include "url/gurl.h"
++
++namespace devtools_tab {
++
++namespace {
++
++bool IsBrowserTabModel(const TabModel& tab_model) {
++  return tab_model.activity_type() == chrome::android::ActivityType::kTabbed &&
++         tab_model.GetTabModelType() == TabModel::TabModelType::kStandard;
++}
++
++}  // namespace
++
++TabModel* FindTabModel(content::WebContents* inspected, Profile* profile) {
++  if (inspected) {
++    TabModel* tab_model = TabModelList::GetTabModelForWebContents(inspected);
++    if (tab_model) {
++      return IsBrowserTabModel(*tab_model) && tab_model->GetProfile() == profile
++                 ? tab_model
++                 : nullptr;
++    }
++  }
++  TabModel* selected = nullptr;
++  TabModelList::ForEach(profile, [&](TabModel* tab_model) {
++    if (IsBrowserTabModel(*tab_model) && tab_model->IsActiveModel()) {
++      selected = tab_model;
++    }
++    return !selected;
++  });
++  return selected;
++}
++
++void Open(TabModel& tab_model,
++          content::WebContents* inspected,
++          std::unique_ptr<content::WebContents> frontend) {
++  TabAndroid* parent =
++      inspected ? TabAndroid::FromWebContents(inspected) : nullptr;
++  if (!parent) {
++    content::WebContents* active = tab_model.GetActiveWebContents();
++    parent = active ? TabAndroid::FromWebContents(active) : nullptr;
++  }
++  tab_model.CreateTab(parent, std::move(frontend), /*index=*/-1,
++                      TabModel::TabLaunchType::FROM_LINK,
++                      /*should_pin=*/false);
++}
++
++bool OpenUrlInOtherTab(content::WebContents* frontend, const GURL& url) {
++  if (url.SchemeIs(content::kChromeDevToolsScheme) ||
++      !DevToolsWindow::AsDevToolsWindow(frontend)) {
++    return false;
++  }
++  TabModel* tab_model = TabModelList::GetTabModelForWebContents(frontend);
++  return tab_model && IsBrowserTabModel(*tab_model) &&
++         tab_model->OpenTab(url, /*index=*/-1,
++                            TabModel::TabLaunchType::FROM_CHROME_UI);
++}
++
++}  // namespace devtools_tab
+diff --git a/chrome/browser/devtools/devtools_tab_android.h b/chrome/browser/devtools/devtools_tab_android.h
+new file mode 100644
+index 0000000000..261d121608
+--- /dev/null
++++ b/chrome/browser/devtools/devtools_tab_android.h
+@@ -0,0 +1,39 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_DEVTOOLS_DEVTOOLS_TAB_ANDROID_H_
++#define CHROME_BROWSER_DEVTOOLS_DEVTOOLS_TAB_ANDROID_H_
++
++#include <memory>
++
++class GURL;
++class Profile;
++class TabModel;
++
++namespace content {
++class WebContents;
++}  // namespace content
++
++namespace devtools_tab {
++
++// Returns the tabs that DevTools for `inspected` joins: the ones around
++// `inspected`, or the selected ones of `profile` if `inspected` is null or not
++// in a tab, like the background page of an extension. Returns null if DevTools
++// can't be a tab, e.g. for a Custom Tab.
++TabModel* FindTabModel(content::WebContents* inspected, Profile* profile);
++
++// Shows `frontend` in a new tab of `tab_model`, next to the tab of `inspected`.
++// Going back closes it. `frontend` is destroyed if the tab can't be created.
++void Open(TabModel& tab_model,
++          content::WebContents* inspected,
++          std::unique_ptr<content::WebContents> frontend);
++
++// Opens `url` in a tab next to the DevTools tab with `frontend`, so that an
++// address entered there doesn't take the place of DevTools. Returns false if
++// `frontend` isn't DevTools in a tab, or if `url` belongs to DevTools.
++bool OpenUrlInOtherTab(content::WebContents* frontend, const GURL& url);
++
++}  // namespace devtools_tab
++
++#endif  // CHROME_BROWSER_DEVTOOLS_DEVTOOLS_TAB_ANDROID_H_
+diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtools/devtools_window.cc
+index a4783d7efa..2c9a1420b9 100644
+--- a/chrome/browser/devtools/devtools_window.cc
++++ b/chrome/browser/devtools/devtools_window.cc
+@@ -125,6 +125,8 @@
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/jni_android.h"
+ #include "chrome/android/chrome_jni_headers/DevToolsActivity_jni.h"
++#include "chrome/browser/devtools/devtools_tab_android.h"
++#include "chrome/browser/ui/android/tab_model/tab_model.h"
+ #else
+ #include "chrome/browser/devtools/devtools_policy_dialog.h"
+ #include "chrome/browser/devtools/devtools_ui_controller.h"
+@@ -506,6 +508,13 @@ void DevToolsWindow::MainWebContentsObserver::RenderFrameHostChanged(
+ 
+ DevToolsWindow::MainWebContentsObserver::~MainWebContentsObserver() = default;
+ 
++#if BUILDFLAG(IS_ANDROID)
++void DevToolsWindow::MainWebContentsObserver::OnVisibilityChanged(
++    content::Visibility visibility) {
++  window_->UpdateInspectedPageVisibility();
++}
++#endif
++
+ // Helper class that holds the owned main WebContents for the docked
+ // devtools window and maintains a keepalive object that keeps the browser
+ // main loop alive long enough for the WebContents to clean up properly.
+@@ -1091,6 +1100,12 @@ void DevToolsWindow::MaybeCreateAndAddNavigationThrottle(
+ }
+ 
+ void DevToolsWindow::ScheduleShow(const DevToolsToggleAction& action) {
++#if BUILDFLAG(IS_ANDROID)
++  if (!owned_main_web_contents_) {
++    // DevTools is open already. Go back to it.
++    main_web_contents_->Activate();
++  }
++#endif
+   if (life_stage_ == kLoadCompleted) {
+     Show(action);
+     return;
+@@ -1117,6 +1132,21 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
+ 
+ #if BUILDFLAG(IS_ANDROID)
+   if (!owned_main_web_contents_ || launched_activity_) {
++    if (!owned_main_web_contents_ && life_stage_ == kLoadCompleted) {
++      DoAction(action);
++    }
++    return;
++  }
++  if (TabModel* tab_model =
++          devtools_tab::FindTabModel(GetInspectedWebContents(), profile_)) {
++    OverrideAndSyncDevToolsRendererPrefs();
++    base::WeakPtr<DevToolsWindow> self = weak_factory_.GetWeakPtr();
++    devtools_tab::Open(*tab_model, GetInspectedWebContents(),
++                       OwnedMainWebContents::TakeWebContents(
++                           std::move(owned_main_web_contents_)));
++    if (self) {
++      UpdateInspectedPageVisibility();
++    }
+     return;
+   }
+   JNIEnv* env = base::android::AttachCurrentThread();
+@@ -1198,7 +1228,19 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
+   DoAction(action);
+ }
+ 
+-#if !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID)
++void DevToolsWindow::UpdateInspectedPageVisibility() {
++  content::WebContents* inspected_web_contents = GetInspectedWebContents();
++  if (!inspected_web_contents || life_stage_ == kClosing ||
++      main_web_contents_->GetVisibility() == content::Visibility::HIDDEN) {
++    inspected_page_visible_.RunAndReset();
++  } else if (!inspected_page_visible_) {
++    inspected_page_visible_ = inspected_web_contents->IncrementCapturerCount(
++        gfx::Size(), /*stay_hidden=*/false, /*stay_awake=*/false,
++        /*is_activity=*/false);
++  }
++}
++#else
+ void DevToolsWindow::ActivateInspectedTab() {
+   content::WebContents* inspected_web_contents = GetInspectedWebContents();
+   if (!inspected_web_contents) {
+@@ -1827,7 +1869,9 @@ void DevToolsWindow::ActivateWindow() {
+     return;
+   }
+ #if BUILDFLAG(IS_ANDROID)
+-  NOTIMPLEMENTED();
++  if (!owned_main_web_contents_) {
++    main_web_contents_->Activate();
++  }
+ #else
+   if (is_docked_ && GetInspectedBrowserWindow()) {
+     main_web_contents_->Focus();
+diff --git a/chrome/browser/devtools/devtools_window.h b/chrome/browser/devtools/devtools_window.h
+index 9ca2a03cd8..47eb5fb7d7 100644
+--- a/chrome/browser/devtools/devtools_window.h
++++ b/chrome/browser/devtools/devtools_window.h
+@@ -554,6 +554,10 @@ class DevToolsWindow : public DevToolsUIBindings::Delegate,
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+   void ActivateInspectedTab();
++#else
++  // Lets the inspected page run and draw while the user looks at DevTools in
++  // another tab. It would be throttled as a hidden page, and later frozen.
++  void UpdateInspectedPageVisibility();
+ #endif
+ 
+   FrontendType frontend_type_;
+@@ -570,6 +574,9 @@ class DevToolsWindow : public DevToolsUIBindings::Delegate,
+    private:
+     void RenderFrameHostChanged(content::RenderFrameHost* old_frame,
+                                 content::RenderFrameHost* new_frame) override;
++#if BUILDFLAG(IS_ANDROID)
++    void OnVisibilityChanged(content::Visibility visibility) override;
++#endif
+ 
+     raw_ref<DevToolsWindow> window_;
+   };
+@@ -626,6 +633,7 @@ class DevToolsWindow : public DevToolsUIBindings::Delegate,
+ 
+ #if BUILDFLAG(IS_ANDROID)
+   bool launched_activity_ = false;
++  base::ScopedClosureRunner inspected_page_visible_;
+ #else
+   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
+       browser_collection_observation_{this};
+diff --git a/chrome/browser/tabmodel/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistenceUtils.java b/chrome/browser/tabmodel/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistenceUtils.java
+index e52179cf3c..206ba62598 100644
+--- a/chrome/browser/tabmodel/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistenceUtils.java
++++ b/chrome/browser/tabmodel/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistenceUtils.java
+@@ -8,6 +8,7 @@ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.chrome.browser.tab.Tab;
+ import org.chromium.chrome.browser.tab.TabState;
+ import org.chromium.chrome.browser.tab.TabStateAttributes.DirtinessState;
++import org.chromium.components.embedder_support.util.UrlConstants;
+ import org.chromium.components.embedder_support.util.UrlUtilities;
+ 
+ /** Utility class for tab persistence. */
+@@ -46,6 +47,11 @@ public class TabPersistenceUtils {
+         return UrlUtilities.isNtpUrl(tabState.url);
+     }
+ 
++    /** Returns whether the tab shows DevTools for another tab. */
++    public static boolean isDevToolsTab(Tab tab) {
++        return UrlConstants.DEVTOOLS_SCHEME.equals(tab.getUrl().getScheme());
++    }
++
+     /**
+      * Returns true if an {@link DirtinessState#UNTIDY} tab should be saved early (when it is
+      * loading its initial non-empty URL and cannot go back).
