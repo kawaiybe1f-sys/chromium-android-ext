@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 16:22:28 +0000
-Subject: [PATCH 04/10] Hide Chrome sign-in when the build can't add accounts
+Subject: [PATCH 04/13] Hide Chrome sign-in when the build can't add accounts
 
 The public source has no code to add Google accounts, only a stub that
 throws. Tapping the sign-in button on the first screen reached it and

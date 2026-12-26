@@ -1,0 +1,440 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 05:49:50 +0000
+Subject: [PATCH 13/13] Open file: URLs with all files access on phones
+
+The address bar treated file: URLs as a search. Ask for Android's "All
+files access" when a file: URL needs it, start at the shared storage for
+file:///, and open local PDFs from a folder listing in the PDF page. The
+permission stays off until the user turns it on in Android Settings.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ chrome/android/java/AndroidManifest.xml       |   3 +
+ .../chrome_download_manager_delegate.cc       |  23 +++
+ chrome/browser/net/chrome_network_delegate.cc |   2 +
+ .../strings/android/browser_ui_strings.grd    |   9 ++
+ .../translations/browser_ui_strings_ja.xtb    |   3 +
+ components/external_intents/android/BUILD.gn  |   1 +
+ .../AllFilesAccessDialog.java                 | 147 ++++++++++++++++++
+ .../ExternalNavigationHandler.java            |  32 +++-
+ .../omnibox/browser/autocomplete_input.cc     |   9 +-
+ .../browser/autocomplete_input_unittest.cc    |   6 +-
+ 10 files changed, 229 insertions(+), 6 deletions(-)
+ create mode 100644 components/external_intents/android/java/src/org/chromium/components/external_intents/AllFilesAccessDialog.java
+
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 188d020399..cec78957b4 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -97,6 +97,8 @@ by a child template that "extends" this file.
+     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+ 
+     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
++    <!-- For file: URLs on Android 11+. It is off until the user turns it on in the system settings. -->
++    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage"/>
+ 
+     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+@@ -231,6 +233,7 @@ by a child template that "extends" this file.
+         android:label="{% block application_label %}@string/app_name{% endblock %}"
+         android:memtagMode="async"
+         android:largeHeap="false"
++        android:requestLegacyExternalStorage="true"
+         android:manageSpaceActivity="@string/manage_space_activity"
+         android:supportsRtl="true"
+         android:zygotePreloadName="org.chromium.content_public.app.ZygotePreload"
+diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
+index 7c49d877a9..1e2eb0c9a4 100644
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -24,6 +24,8 @@
+ #include "base/metrics/histogram_functions.h"
+ #include "base/path_service.h"
+ #include "base/rand_util.h"
++#include "base/strings/escape.h"
++#include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/sequenced_task_runner.h"
+@@ -90,6 +92,7 @@
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/download_item_utils.h"
+ #include "content/public/browser/download_manager.h"
++#include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/page_navigator.h"
+ #include "content/public/browser/service_process_host.h"
+ #include "content/public/browser/web_contents.h"
+@@ -457,6 +460,19 @@ base::FilePath GetTempPdfDir() {
+   return cache_dir.Append(kPdfDirName);
+ }
+ 
++// Shows the PDF native page for a file: URL, as PdfUtils#encodePdfPageUrl does.
++void OpenLocalPdfPage(base::WeakPtr<content::WebContents> web_contents,
++                      const GURL& url) {
++  if (!web_contents) {
++    return;
++  }
++  web_contents->GetController().LoadURL(
++      GURL(base::StrCat(
++          {"chrome-native://pdf/link?url=",
++           base::EscapeQueryParamValue(url.spec(), /*use_plus=*/true)})),
++      content::Referrer(), ui::PAGE_TRANSITION_LINK, std::string());
++}
++
+ bool ShouldOpenPdfInlineInternal(bool incognito) {
+   JNIEnv* env = base::android::AttachCurrentThread();
+   return Java_PdfUtils_shouldOpenPdfInline(env, incognito);
+@@ -1360,6 +1376,13 @@ bool ChromeDownloadManagerDelegate::InterceptDownloadIfApplicable(
+   if (is_transient && ShouldOpenPdfInline() &&
+       mime_type == pdf::kPDFMimeType) {
+     if (url.SchemeIsFile() || url.SchemeIs(url::kContentScheme)) {
++      if (url.SchemeIsFile() && web_contents) {
++        // The navigation came from the address bar or a folder listing, so the
++        // PDF page isn't open yet.
++        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++            FROM_HERE, base::BindOnce(&OpenLocalPdfPage,
++                                      web_contents->GetWeakPtr(), url));
++      }
+       return true;
+     }
+   }
+diff --git a/chrome/browser/net/chrome_network_delegate.cc b/chrome/browser/net/chrome_network_delegate.cc
+index 5ac6f58441..f70b1cc9ac 100644
+--- a/chrome/browser/net/chrome_network_delegate.cc
++++ b/chrome/browser/net/chrome_network_delegate.cc
+@@ -130,6 +130,8 @@ bool IsAccessAllowedAndroid(const base::FilePath& path) {
+   static const base::FilePath::CharType* const kLocalAccessAllowList[] = {
+       "/sdcard",
+       "/mnt/sdcard",
++      // All shared storage volumes. Android decides which files can be read.
++      "/storage",
+       "/data/local/tmp",
+   };
+   for (const auto* allowlisted_path : kLocalAccessAllowList)
+diff --git a/components/browser_ui/strings/android/browser_ui_strings.grd b/components/browser_ui/strings/android/browser_ui_strings.grd
+index c51c09cd92..d72cb74a35 100644
+--- a/components/browser_ui/strings/android/browser_ui_strings.grd
++++ b/components/browser_ui/strings/android/browser_ui_strings.grd
+@@ -1612,6 +1612,15 @@
+       <message name="IDS_JAVASCRIPT_OPTIMIZER_DISABLED_DUE_TO_ADVANCED_PROTECTION_SETTINGS_MESSAGE" desc="Message displayed in Javascript-Optimizer site-settings page to inform user that Javascript-Optimizer toggle is disabled because Android Advanced Protection was enabled in Android OS Settings.">
+         This setting is disabled because you turned on Advanced Protection in Android Settings.
+       </message>
++      <message name="IDS_ALL_FILES_ACCESS_TITLE" desc="Title of a dialog shown when the user opens a file: URL and the browser may not read the files of the device yet.">
++        Allow access to the files on this device?
++      </message>
++      <message name="IDS_ALL_FILES_ACCESS_MESSAGE" desc="Text of a dialog shown when the user opens a file: URL and the browser may not read the files of the device yet.">
++        To open files on this device, turn on all files access for this browser in Android Settings. While it's on, the browser can read and change all files in shared storage.
++      </message>
++      <message name="IDS_ALL_FILES_ACCESS_OPEN_SETTINGS" desc="Button in the all files access dialog that opens Android Settings. [CHAR_LIMIT=20]">
++        Open settings
++      </message>
+     </messages>
+   </release>
+ </grit>
+diff --git a/components/browser_ui/strings/android/translations/browser_ui_strings_ja.xtb b/components/browser_ui/strings/android/translations/browser_ui_strings_ja.xtb
+index 6683309a3d..e6ef48828f 100644
+--- a/components/browser_ui/strings/android/translations/browser_ui_strings_ja.xtb
++++ b/components/browser_ui/strings/android/translations/browser_ui_strings_ja.xtb
+@@ -60,6 +60,7 @@
+ <translation id="1594521731409209842">画面をピンチして写真のサイズを変更します</translation>
+ <translation id="1599268789440304082">設定シートが開きました</translation>
+ <translation id="1601560923496285236">適用</translation>
++<translation id="1612323039460454832">端末のファイルへのアクセスを許可しますか？</translation>
+ <translation id="1615755956145364867">保護されたコンテンツの再生がサイトからリクエストされる場合があります</translation>
+ <translation id="1620510694547887537">カメラ</translation>
+ <translation id="1621729191093924223">マイクを必要とする機能は動作しなくなります</translation>
+@@ -322,6 +323,7 @@
+ <translation id="4223404254440398437">マイクは許可されていません</translation>
+ <translation id="4226663524361240545">通知を受け取るとデバイスが振動します</translation>
+ <translation id="4227965147357783918">「ホームページをカスタマイズ」のプロモーション ボトムシートが画面の下半分に表示されています</translation>
++<translation id="4242533952199664413">設定を開く</translation>
+ <translation id="4259722352634471385"><ph name="URL" /> へのアクセスがブロックされました</translation>
+ <translation id="4274673989874969668">ユーザーがサイトから離れた後も、サイトは同期を継続して、写真のアップロードやチャット メッセージの送信などのタスクを完了することがあります</translation>
+ <translation id="4278390842282768270">許可されています</translation>
+@@ -650,6 +652,7 @@
+ <translation id="7815680994978050279">危険なダウンロードがブロックされました</translation>
+ <translation id="7835852323729233924">再生中のメディア</translation>
+ <translation id="783819812427904514">動画のミュートを解除</translation>
++<translation id="7844687241871875825">端末のファイルを開くには、Android の設定で、このブラウザに全ファイルへのアクセスを許可してください。許可している間、ブラウザは共有ストレージのすべてのファイルを読み書きできます。</translation>
+ <translation id="7846076177841592234">選択解除</translation>
+ <translation id="7882806643839505685">特定のサイトに対して音声の再生を許可します。</translation>
+ <translation id="7891547341794213004">[このタブを続行] カードを非表示にする</translation>
+diff --git a/components/external_intents/android/BUILD.gn b/components/external_intents/android/BUILD.gn
+index 1cc8b8d3c3..52cdf7612f 100644
+--- a/components/external_intents/android/BUILD.gn
++++ b/components/external_intents/android/BUILD.gn
+@@ -8,6 +8,7 @@ import("//third_party/jni_zero/jni_zero.gni")
+ android_library("java") {
+   srcjar_deps = [ ":jni_headers" ]
+   sources = [
++    "java/src/org/chromium/components/external_intents/AllFilesAccessDialog.java",
+     "java/src/org/chromium/components/external_intents/ExternalIntentsFeatures.java",
+     "java/src/org/chromium/components/external_intents/ExternalIntentsSwitches.java",
+     "java/src/org/chromium/components/external_intents/ExternalNavigationDelegate.java",
+diff --git a/components/external_intents/android/java/src/org/chromium/components/external_intents/AllFilesAccessDialog.java b/components/external_intents/android/java/src/org/chromium/components/external_intents/AllFilesAccessDialog.java
+new file mode 100644
+index 0000000000..bd6373d07f
+--- /dev/null
++++ b/components/external_intents/android/java/src/org/chromium/components/external_intents/AllFilesAccessDialog.java
+@@ -0,0 +1,147 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.components.external_intents;
++
++import android.content.Context;
++import android.content.Intent;
++import android.net.Uri;
++import android.os.Build;
++import android.os.Environment;
++import android.provider.Settings;
++
++import androidx.annotation.RequiresApi;
++
++import org.chromium.base.Callback;
++import org.chromium.base.StrictModeContext;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.ui.base.WindowAndroid;
++import org.chromium.ui.modaldialog.DialogDismissalCause;
++import org.chromium.ui.modaldialog.ModalDialogManager;
++import org.chromium.ui.modaldialog.ModalDialogProperties;
++import org.chromium.ui.modelutil.PropertyModel;
++import org.chromium.url.GURL;
++
++import java.io.File;
++
++/**
++ * Explains why a file: URL can't be opened yet and leads to the system page where the user can turn
++ * on "All files access". Since Android 11, other permissions don't cover documents that belong to
++ * other apps. The permission is off until the user turns it on.
++ */
++@NullMarked
++@RequiresApi(Build.VERSION_CODES.R)
++class AllFilesAccessDialog implements ModalDialogProperties.Controller {
++    private final WindowAndroid mWindowAndroid;
++    private final ModalDialogManager mModalDialogManager;
++    private final Callback<Boolean> mCallback;
++    private boolean mOpenedSettings;
++
++    /**
++     * @param url A file: URL.
++     * @return Whether the URL is in shared storage and can't be fully read without the permission.
++     */
++    static boolean isNeededFor(GURL url) {
++        if (Environment.isExternalStorageManager()) return false;
++        String path = Uri.parse(url.getSpec()).getPath();
++        if (path == null) return false;
++        if (!isUnder(path, "/sdcard")
++                && !isUnder(path, "/mnt/sdcard")
++                && !isUnder(path, "/storage")) {
++            return false;
++        }
++        // Files that belong to this app, such as its downloads, are readable without the
++        // permission. A folder is always readable, but lists only such files.
++        try (StrictModeContext ignored = StrictModeContext.allowDiskReads()) {
++            File file = new File(path);
++            return !file.isFile() || !file.canRead();
++        }
++    }
++
++    private static boolean isUnder(String path, String root) {
++        return path.equals(root) || path.startsWith(root + "/");
++    }
++
++    /**
++     * Shows the dialog.
++     *
++     * @param callback Called once with whether the permission is on after the dialog.
++     * @return Whether the dialog was shown. If not, the callback is not called.
++     */
++    static boolean show(@Nullable WindowAndroid windowAndroid, Callback<Boolean> callback) {
++        if (windowAndroid == null) return false;
++        ModalDialogManager modalDialogManager = windowAndroid.getModalDialogManager();
++        Context context = windowAndroid.getContext().get();
++        if (modalDialogManager == null || context == null) return false;
++        new AllFilesAccessDialog(windowAndroid, modalDialogManager, callback).show(context);
++        return true;
++    }
++
++    private AllFilesAccessDialog(
++            WindowAndroid windowAndroid,
++            ModalDialogManager modalDialogManager,
++            Callback<Boolean> callback) {
++        mWindowAndroid = windowAndroid;
++        mModalDialogManager = modalDialogManager;
++        mCallback = callback;
++    }
++
++    private void show(Context context) {
++        PropertyModel model =
++                new PropertyModel.Builder(ModalDialogProperties.ALL_KEYS)
++                        .with(ModalDialogProperties.CONTROLLER, this)
++                        .with(ModalDialogProperties.CANCEL_ON_TOUCH_OUTSIDE, true)
++                        .with(
++                                ModalDialogProperties.BUTTON_STYLES,
++                                ModalDialogProperties.ButtonStyles.PRIMARY_OUTLINE_NEGATIVE_OUTLINE)
++                        .with(
++                                ModalDialogProperties.TITLE,
++                                context.getString(R.string.all_files_access_title))
++                        .with(
++                                ModalDialogProperties.MESSAGE_PARAGRAPH_1,
++                                context.getString(R.string.all_files_access_message))
++                        .with(
++                                ModalDialogProperties.POSITIVE_BUTTON_TEXT,
++                                context.getString(R.string.all_files_access_open_settings))
++                        .with(
++                                ModalDialogProperties.NEGATIVE_BUTTON_TEXT,
++                                context.getString(R.string.cancel))
++                        .build();
++        mModalDialogManager.showDialog(model, ModalDialogManager.ModalDialogType.TAB);
++    }
++
++    @Override
++    public void onClick(PropertyModel model, @ModalDialogProperties.ButtonType int buttonType) {
++        if (buttonType == ModalDialogProperties.ButtonType.POSITIVE) {
++            mOpenedSettings = openSettings();
++            mModalDialogManager.dismissDialog(model, DialogDismissalCause.POSITIVE_BUTTON_CLICKED);
++        } else {
++            mModalDialogManager.dismissDialog(model, DialogDismissalCause.NEGATIVE_BUTTON_CLICKED);
++        }
++    }
++
++    @Override
++    public void onDismiss(PropertyModel model, @DialogDismissalCause int dismissalCause) {
++        // Otherwise the callback runs when the user comes back from the settings.
++        if (!mOpenedSettings) mCallback.onResult(false);
++    }
++
++    private boolean openSettings() {
++        Context context = mWindowAndroid.getContext().get();
++        if (context == null) return false;
++        WindowAndroid.IntentCallback onReturn =
++                (resultCode, data) -> mCallback.onResult(Environment.isExternalStorageManager());
++        Intent appPage =
++                new Intent(
++                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
++                        Uri.fromParts("package", context.getPackageName(), null));
++        if (mWindowAndroid.showIntent(appPage, onReturn, /* errorId= */ null)) return true;
++        // Some devices only have the page that lists all apps.
++        return mWindowAndroid.showIntent(
++                new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
++                onReturn,
++                /* errorId= */ null);
++    }
++}
+diff --git a/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java b/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
+index af0211228d..887d272214 100644
+--- a/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
++++ b/components/external_intents/android/java/src/org/chromium/components/external_intents/ExternalNavigationHandler.java
+@@ -33,6 +33,7 @@ import android.webkit.MimeTypeMap;
+ import android.webkit.WebView;
+ 
+ import androidx.annotation.IntDef;
++import androidx.annotation.RequiresApi;
+ import androidx.annotation.VisibleForTesting;
+ 
+ import org.chromium.base.CommandLine;
+@@ -92,6 +93,9 @@ import java.util.function.Supplier;
+ public class ExternalNavigationHandler implements ExternalNavigationHelper {
+     private static final String TAG = "UrlHandler";
+ 
++    private static final String ROOT_FOLDER_URL = "file:///";
++    private static final String SHARED_STORAGE_URL = "file:///sdcard/";
++
+     private static final String WTAI_URL_PREFIX = "wtai://wp/";
+     private static final String WTAI_MC_URL_PREFIX = "wtai://wp/mc;";
+ 
+@@ -977,8 +981,10 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
+      * app.
+      */
+     private boolean handleFileUrlPermissions(ExternalNavigationParams params) {
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return false;
+         if (!params.getUrl().getScheme().equals(UrlConstants.FILE_SCHEME)) return false;
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++            return requestAllFilesAccessIfNeeded(params);
++        }
+         String permissionNeeded = Manifest.permission.READ_EXTERNAL_STORAGE;
+         if (!shouldRequestFileAccess(params.getUrl(), permissionNeeded)) return false;
+         requestFilePermissions(params, permissionNeeded);
+@@ -986,6 +992,24 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
+         return true;
+     }
+ 
++    @RequiresApi(Build.VERSION_CODES.R)
++    private boolean requestAllFilesAccessIfNeeded(ExternalNavigationParams params) {
++        if (!mDelegate.hasValidTab() || !AllFilesAccessDialog.isNeededFor(params.getUrl())) {
++            return false;
++        }
++        return AllFilesAccessDialog.show(
++                mDelegate.getWindowAndroid(),
++                granted -> {
++                    if (params.getRequiredAsyncActionTakenCallback() == null) return;
++                    params.getRequiredAsyncActionTakenCallback()
++                            .onResult(
++                                    granted && mDelegate.hasValidTab()
++                                            ? AsyncActionTakenParams.forNavigate(
++                                                    params.getUrl(), params)
++                                            : AsyncActionTakenParams.forNoAction());
++                });
++    }
++
+     private boolean handleTabInPopup(ExternalNavigationParams params) {
+         if (!params.isTabInPopup()) return false;
+         if (debug()) Log.i(TAG, "Navigation in a popup window is not overridden.");
+@@ -1942,6 +1966,12 @@ public class ExternalNavigationHandler implements ExternalNavigationHelper {
+             return OverrideUrlLoadingResult.forNoOverride();
+         }
+ 
++        // Android doesn't let apps list the root folder, so start at the shared storage.
++        if (ROOT_FOLDER_URL.equals(params.getUrl().getSpec())) {
++            return OverrideUrlLoadingResult.forNavigateTab(
++                    new GURL(SHARED_STORAGE_URL), params);
++        }
++
+         // This check should happen for reloads, navigations, etc..., which is why
+         // it occurs before the subsequent blocks.
+         if (handleFileUrlPermissions(params)) {
+diff --git a/components/omnibox/browser/autocomplete_input.cc b/components/omnibox/browser/autocomplete_input.cc
+index 97a2ba8031..05484f9882 100644
+--- a/components/omnibox/browser/autocomplete_input.cc
++++ b/components/omnibox/browser/autocomplete_input.cc
+@@ -302,10 +302,13 @@ metrics::OmniboxInputType AutocompleteInput::Parse(
+     // either case, |parsed_scheme_utf8| will tell us that this is a file URL,
+     // but |parts->scheme| might be empty, e.g. if the user typed "C:\foo".
+ 
+-#if (BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID))
+-    // On iOS and Android, which cannot display file:/// URLs, treat this case
+-    // like a query.
++#if BUILDFLAG(IS_IOS)
++    // On iOS, which cannot display file:/// URLs, treat this case like a query.
+     return metrics::OmniboxInputType::QUERY;
++#elif BUILDFLAG(IS_ANDROID)
++    // On Android, a path without a scheme is more likely to be a query.
++    return parts->scheme.is_nonempty() ? metrics::OmniboxInputType::URL
++                                       : metrics::OmniboxInputType::QUERY;
+ #else
+     return metrics::OmniboxInputType::URL;
+ #endif  // BUILDFLAG(IS_IOS)
+diff --git a/components/omnibox/browser/autocomplete_input_unittest.cc b/components/omnibox/browser/autocomplete_input_unittest.cc
+index f9b522e425..aa2e208d7d 100644
+--- a/components/omnibox/browser/autocomplete_input_unittest.cc
++++ b/components/omnibox/browser/autocomplete_input_unittest.cc
+@@ -129,11 +129,13 @@ TEST(AutocompleteInputTest, InputType) {
+       {u"C:\\Program Files", metrics::OmniboxInputType::URL},
+       {u"\\\\Server\\Folder\\File", metrics::OmniboxInputType::URL},
+ #endif  // BUILDFLAG(IS_WIN)
+-#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_IOS)
+       {u"file:///foo", metrics::OmniboxInputType::QUERY},
+-      {u"/foo", metrics::OmniboxInputType::QUERY},
+ #else
+       {u"file:///foo", metrics::OmniboxInputType::URL},
++#endif  // BUILDFLAG(IS_IOS)
++#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
++      {u"/foo", metrics::OmniboxInputType::QUERY},
+ #endif  // BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
+       {u"http:foo", metrics::OmniboxInputType::URL},
+       {u"http://foo", metrics::OmniboxInputType::URL},

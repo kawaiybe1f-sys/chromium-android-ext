@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 05:42:56 +0000
+Subject: [PATCH 12/13] Turn on the full PDF viewer on phones
+
+Page navigation, search, zoom, annotation and Incognito support are
+finished in this tree but only on by default on desktop Android. Also
+check the Android version in Incognito, as in a regular tab.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ chrome/browser/flags/android/chrome_feature_list.cc           | 4 ++--
+ .../java/src/org/chromium/chrome/browser/pdf/PdfUtils.java    | 2 +-
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/chrome/browser/flags/android/chrome_feature_list.cc b/chrome/browser/flags/android/chrome_feature_list.cc
+index ae18733327..2da4ec6939 100644
+--- a/chrome/browser/flags/android/chrome_feature_list.cc
++++ b/chrome/browser/flags/android/chrome_feature_list.cc
+@@ -950,9 +950,9 @@ BASE_FEATURE(kInAppWindowManagerDeprecation, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kIncognitoAsWindowFullScreen, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kIncognitoModeForcedAndroid, base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kIncognitoScreenshot, base::FEATURE_DISABLED_BY_DEFAULT);
+-BASE_FEATURE(kInlinePdfV2, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kInlinePdfV2, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kInlinePdfV2Download, base::FEATURE_ENABLED_BY_DEFAULT);
+-BASE_FEATURE(kInlinePdfV2Incognito, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kInlinePdfV2Incognito, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kKeyboardEscBackNavigation, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kLinkHoverStatusBar, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kLoadAllTabsAtStartup, base::FEATURE_DISABLED_BY_DEFAULT);
+diff --git a/chrome/browser/ui/android/pdf/java/src/org/chromium/chrome/browser/pdf/PdfUtils.java b/chrome/browser/ui/android/pdf/java/src/org/chromium/chrome/browser/pdf/PdfUtils.java
+index 83c95db413..b7134ae7ab 100644
+--- a/chrome/browser/ui/android/pdf/java/src/org/chromium/chrome/browser/pdf/PdfUtils.java
++++ b/chrome/browser/ui/android/pdf/java/src/org/chromium/chrome/browser/pdf/PdfUtils.java
+@@ -255,7 +255,7 @@ public class PdfUtils {
+     public static boolean shouldOpenPdfInline(boolean isIncognito) {
+         if (sShouldOpenPdfInlineForTesting) return true;
+         if (isIncognito) {
+-            return ChromeFeatureList.sInlinePdfV2Incognito.isEnabled();
++            return ChromeFeatureList.sInlinePdfV2Incognito.isEnabled() && isPlatformSupported();
+         }
+         return isPlatformSupported();
+     }
