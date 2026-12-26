@@ -1,0 +1,366 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 11:17:45 +0000
+Subject: [PATCH 19/19] Show PDFs in the browser on Android 11 and later
+
+androidx.pdf renders on Android 9 and later since 1.0.0-alpha18, but the
+version check still asked for the newer PDF API of the system. Without it,
+the library only shows pages: hide "Find in page" for PDFs there. Editing
+is off already.
+
+The renderer of these Android versions allows one open page at a time, but
+the viewer asks for several at once, and the losing requests fail. Replace
+the class that opens pages with one where they wait.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../CustomTabAppMenuPropertiesDelegate.java   |   6 +-
+ .../TabbedAppMenuPropertiesDelegate.java      |   4 +-
+ .../chrome/browser/pdf/PdfCoordinator.java    |   1 +
+ .../chromium/chrome/browser/pdf/PdfUtils.java |  10 +-
+ .../chrome/browser/pdf/PdfUtilsUnitTest.java  |  30 ++++--
+ third_party/androidx/customizations.gni       |   9 ++
+ .../androidx/local_modifications/pdf/BUILD.gn |  16 +++
+ .../pdf/adapter/PdfRendererCompatAdapter.java | 100 ++++++++++++++++++
+ 8 files changed, 166 insertions(+), 10 deletions(-)
+ create mode 100644 third_party/androidx/local_modifications/pdf/BUILD.gn
+ create mode 100644 third_party/androidx/local_modifications/pdf/java/androidx/pdf/adapter/PdfRendererCompatAdapter.java
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/CustomTabAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/CustomTabAppMenuPropertiesDelegate.java
+index 14d11ff683..03b5dd6bd6 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/CustomTabAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/CustomTabAppMenuPropertiesDelegate.java
+@@ -38,6 +38,7 @@ import org.chromium.chrome.browser.firstrun.FirstRunStatus;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcher;
+ import org.chromium.chrome.browser.open_in_app.OpenInAppMenuItemProvider;
++import org.chromium.chrome.browser.pdf.PdfUtils;
+ import org.chromium.chrome.browser.readaloud.ReadAloudController;
+ import org.chromium.chrome.browser.segmentation_platform.ContextualPageActionController;
+ import org.chromium.chrome.browser.tab.Tab;
+@@ -45,6 +46,7 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+ import org.chromium.chrome.browser.toolbar.ToolbarManager;
+ import org.chromium.chrome.browser.ui.appmenu.AppMenuHandler;
+ import org.chromium.chrome.browser.ui.appmenu.AppMenuItemProperties;
++import org.chromium.chrome.browser.ui.native_page.NativePage;
+ import org.chromium.chrome.browser.ui.web_app_header.WebAppHeaderLayoutCoordinator;
+ import org.chromium.chrome.browser.util.DefaultBrowserInfo;
+ import org.chromium.components.browser_ui.accessibility.PageZoomManager;
+@@ -361,7 +363,9 @@ public class CustomTabAppMenuPropertiesDelegate extends AppMenuPropertiesDelegat
+         }
+ 
+         // --- Find in Page ---
+-        if (findInPageVisible) {
++        NativePage nativePage = currentTab.getNativePage();
++        if (findInPageVisible
++                && (nativePage == null || !nativePage.isPdf() || PdfUtils.isPdfTextSupported())) {
+             modelList.add(
+                     new MVCListAdapter.ListItem(
+                             AppMenuHandler.AppMenuItemType.STANDARD,
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+index 629cd1679f..7a7087de63 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedAppMenuPropertiesDelegate.java
+@@ -57,6 +57,7 @@ import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcher;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+ import org.chromium.chrome.browser.omaha.UpdateMenuItemHelper;
+ import org.chromium.chrome.browser.open_in_app.OpenInAppMenuItemProvider;
++import org.chromium.chrome.browser.pdf.PdfUtils;
+ import org.chromium.chrome.browser.preferences.Pref;
+ import org.chromium.chrome.browser.printing.PrintingDelegate;
+ import org.chromium.chrome.browser.profiles.Profile;
+@@ -1547,7 +1548,8 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
+         return currentTab != null
+                 && (shouldShowWebContentsDependentMenuItem(currentTab)
+                         || (currentTab.isNativePage()
+-                                && assumeNonNull(currentTab.getNativePage()).isPdf()));
++                                && assumeNonNull(currentTab.getNativePage()).isPdf()
++                                && PdfUtils.isPdfTextSupported()));
+     }
+ 
+     private ListItem buildFindInPageItem(@Nullable Tab currentTab) {
+diff --git a/chrome/browser/ui/android/pdf/internal/java/src/org/chromium/chrome/browser/pdf/PdfCoordinator.java b/chrome/browser/ui/android/pdf/internal/java/src/org/chromium/chrome/browser/pdf/PdfCoordinator.java
+index 8aa3c9b1f6..3c0253888f 100644
+--- a/chrome/browser/ui/android/pdf/internal/java/src/org/chromium/chrome/browser/pdf/PdfCoordinator.java
++++ b/chrome/browser/ui/android/pdf/internal/java/src/org/chromium/chrome/browser/pdf/PdfCoordinator.java
+@@ -1857,6 +1857,7 @@ public class PdfCoordinator
+      */
+     @Override
+     public boolean findInPage() {
++        if (!PdfUtils.isPdfTextSupported()) return false;
+         if (mChromePdfViewerFragment != null && mChromePdfViewerFragment.mIsLoadDocumentSuccess) {
+             if (isEditModeActive()) {
+                 if (hasUnsavedChanges()) {
+diff --git a/chrome/browser/ui/android/pdf/java/src/org/chromium/chrome/browser/pdf/PdfUtils.java b/chrome/browser/ui/android/pdf/java/src/org/chromium/chrome/browser/pdf/PdfUtils.java
+index b7134ae7ab..eb3095a2e4 100644
+--- a/chrome/browser/ui/android/pdf/java/src/org/chromium/chrome/browser/pdf/PdfUtils.java
++++ b/chrome/browser/ui/android/pdf/java/src/org/chromium/chrome/browser/pdf/PdfUtils.java
+@@ -261,10 +261,18 @@ public class PdfUtils {
+     }
+ 
+     private static boolean isPlatformSupported() {
++        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
++    }
++
++    /**
++     * Returns whether the PDF library can read the text of a PDF, i.e. search it, select text and
++     * follow links. Otherwise it only shows the pages. Has the same conditions as androidx.pdf.
++     */
++    public static boolean isPdfTextSupported() {
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+             return true;
+         }
+-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
++        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= 13;
+     }
+ 
+diff --git a/chrome/browser/ui/android/pdf/java/src/org/chromium/chrome/browser/pdf/PdfUtilsUnitTest.java b/chrome/browser/ui/android/pdf/java/src/org/chromium/chrome/browser/pdf/PdfUtilsUnitTest.java
+index 6c69624380..e726cd6dbe 100644
+--- a/chrome/browser/ui/android/pdf/java/src/org/chromium/chrome/browser/pdf/PdfUtilsUnitTest.java
++++ b/chrome/browser/ui/android/pdf/java/src/org/chromium/chrome/browser/pdf/PdfUtilsUnitTest.java
+@@ -692,7 +692,7 @@ public class PdfUtilsUnitTest {
+     @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+     @Config(sdk = Build.VERSION_CODES.R)
+     public void testIsInlinePdfV2Enabled_LowSdk() {
+-        Assert.assertFalse(PdfUtils.isInlinePdfV2Enabled());
++        Assert.assertTrue(PdfUtils.isInlinePdfV2Enabled());
+     }
+ 
+     @Test
+@@ -702,7 +702,7 @@ public class PdfUtilsUnitTest {
+             shadows = {PdfUtilsUnitTest.ShadowSdkExtensions.class})
+     public void testIsInlinePdfV2Enabled_SdkS_LowExtension() {
+         ShadowSdkExtensions.setExtensionVersion(12);
+-        Assert.assertFalse(PdfUtils.isInlinePdfV2Enabled());
++        Assert.assertTrue(PdfUtils.isInlinePdfV2Enabled());
+     }
+ 
+     @Test
+@@ -722,7 +722,7 @@ public class PdfUtilsUnitTest {
+             shadows = {PdfUtilsUnitTest.ShadowSdkExtensions.class})
+     public void testIsInlinePdfV2Enabled_SdkT_LowExtension() {
+         ShadowSdkExtensions.setExtensionVersion(12);
+-        Assert.assertFalse(PdfUtils.isInlinePdfV2Enabled());
++        Assert.assertTrue(PdfUtils.isInlinePdfV2Enabled());
+     }
+ 
+     @Test
+@@ -851,12 +851,23 @@ public class PdfUtilsUnitTest {
+     }
+ 
+     @Test
+-    @Config(sdk = Build.VERSION_CODES.R)
+-    public void testShouldOpenPdfInline_LowSdk() {
++    @Config(sdk = Build.VERSION_CODES.Q)
++    public void testShouldOpenPdfInline_SdkQ() {
+         PdfUtils.setShouldOpenPdfInlineForTesting(false);
+         Assert.assertFalse(PdfUtils.shouldOpenPdfInline(false));
+     }
+ 
++    @Test
++    @Config(
++            sdk = Build.VERSION_CODES.R,
++            shadows = {PdfUtilsUnitTest.ShadowSdkExtensions.class})
++    public void testShouldOpenPdfInline_LowSdk() {
++        ShadowSdkExtensions.setExtensionVersion(0);
++        PdfUtils.setShouldOpenPdfInlineForTesting(false);
++        Assert.assertTrue(PdfUtils.shouldOpenPdfInline(false));
++        Assert.assertFalse(PdfUtils.isPdfTextSupported());
++    }
++
+     @Test
+     @Config(
+             sdk = Build.VERSION_CODES.S,
+@@ -864,7 +875,8 @@ public class PdfUtilsUnitTest {
+     public void testShouldOpenPdfInline_SdkS_LowExtension() {
+         PdfUtils.setShouldOpenPdfInlineForTesting(false);
+         ShadowSdkExtensions.setExtensionVersion(12);
+-        Assert.assertFalse(PdfUtils.shouldOpenPdfInline(false));
++        Assert.assertTrue(PdfUtils.shouldOpenPdfInline(false));
++        Assert.assertFalse(PdfUtils.isPdfTextSupported());
+     }
+ 
+     @Test
+@@ -875,6 +887,7 @@ public class PdfUtilsUnitTest {
+         PdfUtils.setShouldOpenPdfInlineForTesting(false);
+         ShadowSdkExtensions.setExtensionVersion(13);
+         Assert.assertTrue(PdfUtils.shouldOpenPdfInline(false));
++        Assert.assertTrue(PdfUtils.isPdfTextSupported());
+     }
+ 
+     @Test
+@@ -884,7 +897,8 @@ public class PdfUtilsUnitTest {
+     public void testShouldOpenPdfInline_SdkT_LowExtension() {
+         PdfUtils.setShouldOpenPdfInlineForTesting(false);
+         ShadowSdkExtensions.setExtensionVersion(12);
+-        Assert.assertFalse(PdfUtils.shouldOpenPdfInline(false));
++        Assert.assertTrue(PdfUtils.shouldOpenPdfInline(false));
++        Assert.assertFalse(PdfUtils.isPdfTextSupported());
+     }
+ 
+     @Test
+@@ -895,6 +909,7 @@ public class PdfUtilsUnitTest {
+         PdfUtils.setShouldOpenPdfInlineForTesting(false);
+         ShadowSdkExtensions.setExtensionVersion(13);
+         Assert.assertTrue(PdfUtils.shouldOpenPdfInline(false));
++        Assert.assertTrue(PdfUtils.isPdfTextSupported());
+     }
+ 
+     @Test
+@@ -902,6 +917,7 @@ public class PdfUtilsUnitTest {
+     public void testShouldOpenPdfInline_SdkV() {
+         PdfUtils.setShouldOpenPdfInlineForTesting(false);
+         Assert.assertTrue(PdfUtils.shouldOpenPdfInline(false));
++        Assert.assertTrue(PdfUtils.isPdfTextSupported());
+     }
+ 
+     @Test
+diff --git a/third_party/androidx/customizations.gni b/third_party/androidx/customizations.gni
+index e335ae164f..9098498b79 100644
+--- a/third_party/androidx/customizations.gni
++++ b/third_party/androidx/customizations.gni
+@@ -230,6 +230,15 @@ template("androidx_android_aar_prebuilt") {
+       # Target has AIDL, which we do not need (and don't support).
+       ignore_aidl = true
+     }
++
++    if (target_name == "androidx_pdf_pdf_document_service_java") {
++      # We use our own copy, which renders one page at a time.
++      jar_excluded_patterns =
++          [ "androidx/pdf/adapter/PdfRendererCompatAdapter*" ]
++    } else if (target_name == "androidx_pdf_pdf_viewer_fragment_java") {
++      # The copy depends on the target above, so add it to one that uses both.
++      deps += [ "//third_party/androidx/local_modifications/pdf:pdf_document_service_overrides_java" ]
++    }
+   }
+ }
+ 
+diff --git a/third_party/androidx/local_modifications/pdf/BUILD.gn b/third_party/androidx/local_modifications/pdf/BUILD.gn
+new file mode 100644
+index 0000000000..80454b9725
+--- /dev/null
++++ b/third_party/androidx/local_modifications/pdf/BUILD.gn
+@@ -0,0 +1,16 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//build/config/android/rules.gni")
++
++# Replaces a class of androidx.pdf:pdf-document-service. See the class comment.
++android_library("pdf_document_service_overrides_java") {
++  visibility = [ "//third_party/androidx:*" ]
++  chromium_code = false
++  sources = [ "java/androidx/pdf/adapter/PdfRendererCompatAdapter.java" ]
++  deps = [
++    "//third_party/android_deps:kotlin_stdlib_java",
++    "//third_party/androidx:androidx_pdf_pdf_document_service_java",
++  ]
++}
+diff --git a/third_party/androidx/local_modifications/pdf/java/androidx/pdf/adapter/PdfRendererCompatAdapter.java b/third_party/androidx/local_modifications/pdf/java/androidx/pdf/adapter/PdfRendererCompatAdapter.java
+new file mode 100644
+index 0000000000..bb9fa6c703
+--- /dev/null
++++ b/third_party/androidx/local_modifications/pdf/java/androidx/pdf/adapter/PdfRendererCompatAdapter.java
+@@ -0,0 +1,100 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package androidx.pdf.adapter;
++
++import android.graphics.pdf.PdfRenderer;
++import android.os.ParcelFileDescriptor;
++
++import java.io.IOException;
++import java.util.concurrent.Semaphore;
++
++/**
++ * Renders PDFs with the {@link PdfRenderer} of Android versions without the SDK extension 13.
++ *
++ * <p>This takes the place of the class with the same name in androidx.pdf. That PdfRenderer allows
++ * one open page at a time and throws an exception otherwise, but the viewer asks for bitmaps and
++ * page sizes from several threads. In the original class the losing request fails, which leaves
++ * blank pages or gives a page the default size. Here it waits for its turn.
++ */
++public final class PdfRendererCompatAdapter implements PdfDocumentRenderer {
++    /** Held while a page is open, and while closing the document. */
++    private final Semaphore mPageSlot = new Semaphore(1, /* fair= */ true);
++
++    private final PdfRenderer mRenderer;
++
++    // Only used while holding mPageSlot.
++    private PdfPage mOpenPage;
++    private boolean mIsClosed;
++
++    public PdfRendererCompatAdapter(ParcelFileDescriptor pfd) throws IOException {
++        mRenderer = new PdfRenderer(pfd);
++    }
++
++    @Override
++    public int getLinearizationStatus() {
++        throw createUnsupportedException();
++    }
++
++    @Override
++    public int getPageCount() {
++        return mRenderer.getPageCount();
++    }
++
++    @Override
++    public int getFormType() {
++        throw createUnsupportedException();
++    }
++
++    /** Opens a page, after the page of another thread was released with {@link #releasePage}. */
++    @Override
++    public PdfPage openPage(int pageNum, boolean useCache) {
++        // A cached page would stay open and block all others. The service only asks for one with
++        // the SDK extension 13.
++        if (useCache) throw createUnsupportedException();
++
++        mPageSlot.acquireUninterruptibly();
++        try {
++            if (mIsClosed) throw new RendererClosedException();
++            mOpenPage = new PdfPageCompatAdapter(mRenderer.openPage(pageNum));
++            return mOpenPage;
++        } finally {
++            if (mOpenPage == null) mPageSlot.release();
++        }
++    }
++
++    @Override
++    public void releasePage(PdfPage page, int pageNum) {
++        // Null if the page wasn't opened, or if the client no longer needs cached data.
++        if (page == null) return;
++        try {
++            page.close();
++        } finally {
++            mOpenPage = null;
++            mPageSlot.release();
++        }
++    }
++
++    @Override
++    public void write(ParcelFileDescriptor destination, boolean removePasswordProtection) {
++        throw createUnsupportedException();
++    }
++
++    @Override
++    public void close() {
++        mPageSlot.acquireUninterruptibly();
++        try {
++            if (mIsClosed) return;
++            mIsClosed = true;
++            mRenderer.close();
++        } finally {
++            mPageSlot.release();
++        }
++    }
++
++    private static UnsupportedOperationException createUnsupportedException() {
++        return new UnsupportedOperationException(
++                "Operation supported above S + SDK extension >= 13");
++    }
++}

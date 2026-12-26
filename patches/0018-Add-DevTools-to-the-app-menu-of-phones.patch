@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 10:36:34 +0000
-Subject: [PATCH 18/18] Add DevTools to the app menu of phones
+Subject: [PATCH 18/19] Add DevTools to the app menu of phones
 
 The item was only added to the menu with submenus, which phones do not use.
 
