@@ -11,7 +11,7 @@ UBO = 'fkgkibajhfbepljeaefdnfnegdcjomkh'
 OUT = sys.argv[1]; os.makedirs(OUT, exist_ok=True)
 PORT, BASE = 8000, 'http://localhost:8000'
 FILTERS = 'localhost##+js(set, __ubt, true)\n/ubtblocked.js\nlocalhost##.ubtad\n'
-requests, reports, results = [], {}, []
+requests, reports, results, times = [], {}, [], {}
 
 PAGE = '''<!DOCTYPE html><meta charset="utf-8"><title>%(name)s</title>
 <script>window.early = window.__ubt === true;</script>
@@ -21,6 +21,10 @@ PAGE = '''<!DOCTYPE html><meta charset="utf-8"><title>%(name)s</title>
 <script>setTimeout(() => fetch('/report?name=%(name)s&early=' + early + '&late=' + (window.__ubt === true) +
   '&inner=' + window.inner + '&net=' + (window.blockedRan !== true) +
   '&cosmetic=' + (getComputedStyle(document.querySelector('.ubtad')).display === 'none')), 2500)</script>'''
+
+# 入れた直後の最初のページ。まだ自分のフィルターを入れられないので、uBlockが最初から持つEasyListの規則に合うURLを使う。
+FIRST = '''<!DOCTYPE html><meta charset="utf-8"><title>%(name)s</title><script src="/pogoadkit.js?%(name)s"></script>
+<script>setTimeout(() => fetch('/report?name=%(name)s&net=' + (window.blockedRan !== true)), 2500)</script>'''
 
 # 動画の上に透明な要素を重ね、長押しが途中で切られないかを見る。
 VIDEO = '''<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -53,13 +57,14 @@ PNG = bytes.fromhex('89504e470d0a1a0a0000000d4948445200000001000000010806000000'
 class Server(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path); q = dict(urllib.parse.parse_qsl(u.query))
-        requests.append(self.path); kind, body = 'text/html; charset=utf-8', ''
+        requests.append(self.path); times.setdefault(self.path, time.time()); kind, body = 'text/html; charset=utf-8', ''
         if u.path == '/t.html': body = PAGE % {'name': q.get('name', 'x')}
+        elif u.path == '/first.html': body = FIRST % {'name': q.get('name', 'x')}
         elif u.path == '/video.html': body = VIDEO % ()
         elif u.path == '/heavy.html': body = HEAVY % {'k': q.get('k', 'x')}
         elif u.path.startswith('/m/'): kind = {'png': 'image/png', 'webp': 'image/webp', 'mp4': 'video/mp4', 'mp3': 'audio/mpeg', 'woff2': 'font/woff2',
                                                'json': 'application/json', 'webm': 'video/webm'}[u.path.rsplit('.', 1)[1]]; body = PNG
-        elif u.path == '/ubtblocked.js': kind, body = 'text/javascript', 'window.blockedRan = true;'
+        elif u.path in ('/ubtblocked.js', '/pogoadkit.js'): kind, body = 'text/javascript', 'window.blockedRan = true;'
         elif u.path == '/report': reports.setdefault(q.pop('name'), []).append(q)
         self.send_response(200); self.send_header('Content-Type', kind); self.send_header('Cache-Control', 'no-store')
         self.end_headers(); self.wfile.write(body if isinstance(body, bytes) else body.encode())
@@ -275,6 +280,46 @@ def restored(name, reps=3):
         time.sleep(6); have = len(reports.get(n, [])); sh('input keyevent HOME'); time.sleep(3); sh(f'am force-stop {P}'); time.sleep(2)
         sh(f'am start -W -n {P}/{MAIN} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER')
         r = page(n, 90, have + 1); check(f'完全終了の後に戻ったタブ {i + 1}回目', good(r), r)
+
+
+def test_first(d):
+    """アプリのデータを消し、入れた直後と同じ状態で、外からのリンクを最初に開く。"""
+    for i in range(3):
+        n = f'first{i}'; sh(f'pm clear {P}'); sh(f'pm grant {P} android.permission.POST_NOTIFICATIONS'); time.sleep(2); t0 = time.time(); view(f'{BASE}/first.html?name={n}')
+        r = page(n, 90); at = times.get(f'/first.html?name={n}', 0) - t0
+        check(f'入れた直後の最初のページ {i + 1}回目', r and r.get('net') == 'true', f'{r} 通信の始まり {at:.1f}秒')
+    # 比べる物: 2回目の起動では、この規則が効いている。
+    time.sleep(10); n = 'first-again'; sh(f'am force-stop {P}'); time.sleep(2); view(f'{BASE}/first.html?name={n}'); r = page(n, 90)
+    check('比べる物: 入れた後の2回目の起動', r and r.get('net') == 'true', r)
+
+
+def renderers(d): return {p['id'] for p in d.call('SystemInfo.getProcessInfo')['processInfo'] if p['type'] == 'renderer'}
+
+
+def test_hold(d):
+    """uBlockの準備を途中で止め、待っているページが、止める理由に合わせてすぐ進むか、待ち続けるかを見る。"""
+    d = connect(); t = d.call('Target.createTarget', {'url': 'chrome://extensions'})['targetId']
+    if not wait(lambda: d.eval(t, "!!(chrome.management && chrome.developerPrivate)"), 20): return check('拡張機能の管理画面が開く', False)
+    on = lambda v: d.eval(t, f"new Promise(r => chrome.management.setEnabled('{UBO}', {v}, () => r(chrome.runtime.lastError?.message || 'ok')))")
+    reload = f"new Promise(r => chrome.developerPrivate.reload('{UBO}', {{failQuietly: true}}, () => r(chrome.runtime.lastError?.message || 'ok')))"
+    remove = f"new Promise(r => chrome.management.uninstall('{UBO}', {{showConfirmDialog: false}}, () => r(chrome.runtime.lastError?.message || 'ok')))"
+    for name, act, blocked in (('何もしない', None, None), ('読み直す', lambda: d.eval(t, reload), True), ('オフにする', lambda: on('false'), False), ('削除する', lambda: d.eval(t, remove), False)):
+        on('false'); time.sleep(2); old = renderers(d); on('true'); new = wait(lambda: renderers(d) - old, 5, 0)
+        for p in new or (): sh(f'kill -STOP {p}')
+        t0 = time.time(); n = f'hold-{len(results)}'; path = f'/t.html?name={n}'; print(f'{name}: 止めたプロセス {new}', flush=True)
+        sh(f"am start -n {P}/{MAIN} -a android.intent.action.VIEW -d '{BASE}{path}'"); time.sleep(4); held = path not in times
+        t1 = time.time(); print('  操作の結果:', act and act(), flush=True)
+        for p in new or (): sh(f'kill -CONT {p}') if name == '読み直す' else None
+        wait(lambda: path in times, 25, .2); at = times.get(path); r = page(n, 20) if at else None
+        for p in new or (): sh(f'kill -CONT {p}')
+        detail = f'待っていた={held} 操作から{at - t1:.1f}秒、開いてから{at - t0:.1f}秒 {r}' if at else f'待っていた={held} 読み込みが始まらない'
+        if act is None: check('準備が終わらないときは、約15秒で進む', held and at and 11 < at - t0 < 20, detail)
+        elif blocked: check('待つ間に読み直しても、uBlockが効いてから進む', held and good(r), detail)
+        else: check(f'待つ間に{name}と、すぐ進む', held and at and at - t1 < 4, detail)
+        time.sleep(3)
+    n = 'gone'; print('残っている拡張機能:', d.eval(t, "new Promise(r => chrome.management.getAll(l => r(l.map(e => e.id + (e.enabled ? '' : '(オフ)')).join())))"), flush=True)
+    time.sleep(3); sh(f'am force-stop {P}'); time.sleep(2); t0 = time.time(); view(f'{BASE}/t.html?name={n}'); page(n, 60); at = times.get(f'/t.html?name={n}', t0 + 99) - t0
+    check('削除した後の起動では待たない', at < 12, f'{at:.1f}秒')
 
 
 def test_cold(d):
