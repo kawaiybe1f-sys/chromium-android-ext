@@ -385,7 +385,7 @@ def test_press3(d):
 
 
 def test_press(d):
-    view(f'{BASE}/video.html'); t = wait(lambda: next((t for t in d.targets() if t['url'].endswith('/video.html')), None), 30)
+    url = f'{BASE}/video.html?{len(results)}'; view(url); t = wait(lambda: next((t for t in d.targets() if t['url'] == url), None), 30)      # 前に開いたタブと取り違えない
     if not t: return check('動画のページが開く', False)
     time.sleep(3); info = d.eval(t['targetId'], "[outerWidth, innerWidth, devicePixelRatio, outerHeight - innerHeight].join()"); print('画面:', info)
     size = re.search(r'(\d+)x(\d+)', sh('wm size')); w = int(size[1]); ratio = float(info.split(',')[2])
