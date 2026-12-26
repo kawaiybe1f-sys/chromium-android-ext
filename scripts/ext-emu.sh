@@ -13,7 +13,7 @@ emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no
 timeout 420 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done' || { tail -20 emu.log; exit 1; }
 echo "Android $(adb shell getprop ro.build.version.release)、画面: $(adb shell wm size)"
 adb install --abi "$abi" "$apk" 2>&1 | tail -1; adb root > /dev/null; adb wait-for-device
-adb shell pm grant $p android.permission.POST_NOTIFICATIONS 2> /dev/null; adb logcat -G 16M; adb logcat -c
+adb shell pm grant $p android.permission.POST_NOTIFICATIONS 2> /dev/null; adb shell settings put global hide_error_dialogs 1; adb logcat -G 16M; adb logcat -c
 adb shell "echo '_ --disable-fre --no-first-run --remote-allow-origins=*' > /data/local/tmp/chrome-command-line"
 adb logcat > "$out/logcat.txt" & log=$!
 timeout 2400 ~/venv/bin/python -I "$(dirname "$0")/ext_emu.py" "$out" "$@"; code=$?

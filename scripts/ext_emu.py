@@ -224,6 +224,7 @@ def test_window(d):
         except Exception as e: r = f'例外 {e}'[:200]
         time.sleep(3); alive = crashes() == before
         check(f'windows.create(incognito:{inc})で落ちない', alive, r)
+        if alive: check(f'windows.create(incognito:{inc})でページが開く', page(f'window{inc}', 20))
         if not alive: view('about:blank'); time.sleep(12); d = connect()
     return d
 
@@ -309,6 +310,7 @@ def media(k): return sorted({r.split('?')[0][3:] for r in requests if r.startswi
 
 def test_media(d):
     view(f'{BASE}/heavy.html?k=off'); check('止める前は全部届く', page('heavy-off') and len(media('off')) >= 14, media('off'))
+    n = len(requests); view(f'{BASE}/m/direct.mp4?videooff'); time.sleep(6); print('止める前に動画のURLを直接開いたときの通信:', requests[n:], flush=True)
     view(f'{BASE}/heavy.html?k=switch'); page('heavy-switch'); n = len([r for r in requests if r.startswith('/heavy.html?k=switch')])
     done, seen = menu_tap(BLOCK); print('メニュー:', seen, flush=True); check('メニューに切り替えがある', done)
     if not done: shot('menu'); return
@@ -345,7 +347,7 @@ def main():
     bad = [r for r in results if not r[1]]; print(f'=== まとめ: {len(results)}件中、不合格{len(bad)}件')
     for n, ok, detail in results: print('  ' + ('○' if ok else '×'), n)
     json.dump(results, open(f'{OUT}/results.json', 'w'), ensure_ascii=False, indent=1)
-    log = [l for l in adb('logcat', '-d', timeout=120).splitlines() if re.search(r'FATAL|Fatal signal|AssertionError|DCHECK|Check failed|\(\d+\): .*backtrace|ANR in', l)]
+    log = [l for l in adb('logcat', '-d', timeout=120).splitlines() if re.search(r'FATAL|Fatal signal|AssertionError|DCHECK|Check failed|ActivityManager: Reason:|\(\d+\): .*backtrace|ANR in', l)]
     print('=== 落ちた記録'); print('\n'.join(l[:240] for l in log[:40]))
 
 
