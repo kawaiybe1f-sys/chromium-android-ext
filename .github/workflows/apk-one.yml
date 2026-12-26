@@ -36,6 +36,7 @@ jobs:
       - id: b
         run: |
           bash scripts/apk-dist.sh configure; cd /cr/src; s=third_party/siso/cipd/siso
+          PATH="$PATH:/cr/depot_tools" gn gen out/Stock | tail -1     # 先に作り直さないと、下の空運転がgnの2工程だけで止まり、数えられない
           $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true
           python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | tee /tmp/c; c=$(sed -n 's/^C\/C++ //p' /tmp/c)
           if (( c > MAX )); then echo "::notice::C/C++が最大${c}個なので、分散で作る"; exit 0; fi
