@@ -27,6 +27,6 @@ for n in pdf_core pdf_document_service pdf_viewer pdf_viewer_fragment pdf_ink; d
     k>0 {if ($0 ~ /bipush|sipush|const/) {s=s" "$2" "$3; } k--; if (k==0) print n" | "c" | "m" | "h" |"s}'
 done
 echo "== 差し替えの候補になる部品"
-for c in PdfDocumentRenderer 'PdfDocumentRenderer$DefaultImpls' PdfPage PdfPageCache RendererClosedException PdfPageCompatAdapter; do javap -p -v -cp "$w/x/pdf_document_service/c" "androidx.pdf.adapter.$c" 2>/dev/null | grep -E '^  [a-z].*\);$|^  [a-z].*;$|^(public|final|abstract|class|interface)' ; done
+for c in PdfDocumentRenderer 'PdfDocumentRenderer$DefaultImpls' PdfPage PdfPageCache RendererClosedException PdfPageCompatAdapter; do javap -p -v -cp "$w/x/pdf_document_service/c" "androidx.pdf.adapter.$c" 2>/dev/null | grep -E '^  [a-z].*\);$|^  [a-z].*;$|^(public|final|abstract|class|interface)' || true; done
 echo "== PdfRendererCompatAdapter"; j pdf_document_service androidx.pdf.adapter.PdfRendererCompatAdapter
 echo "== getPageInfo"; j pdf_document_service androidx.pdf.service.PdfDocumentRemoteImpl | awk '/getPageDimensions/{p=1} p{print} p&&/^$/{exit}'
