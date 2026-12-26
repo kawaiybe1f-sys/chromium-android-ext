@@ -155,10 +155,11 @@ def good(r): return bool(r) and all(r[k] == 'true' for k in ('early', 'net', 'co
 
 def dashboard(d):
     """uBlockのページを1つ開いて、その対象を返す。"""
-    t = d.call('Target.createTarget', {'url': f'chrome-extension://{UBO}/dashboard.html#about.html'})['targetId']
-    if not wait(lambda: d.eval(t, "typeof vAPI === 'object' && !!vAPI.messaging"), 40):
-        raise RuntimeError('uBlockのページが開かない')
-    return t
+    for i in range(6):      # 入れた直後は、同梱のuBlockの組み込みがまだ済んでいないことがある
+        t = d.call('Target.createTarget', {'url': f'chrome-extension://{UBO}/dashboard.html#about.html'})['targetId']
+        if wait(lambda: d.eval(t, "typeof vAPI === 'object' && !!vAPI.messaging"), 15): return t
+        print(f'  uBlockのページがまだ開かない（{i + 1}回目）', [x['url'][:70] for x in d.targets() if x['type'] != 'tab'], flush=True); d.call('Target.closeTarget', {'targetId': t})
+    raise RuntimeError('uBlockのページが開かない')
 
 
 def ready(d, t):
@@ -360,8 +361,10 @@ def main():
     for w in which:
         print(f'=== {w}', flush=True)
         try: adb('forward', '--remove-all'); d = connect(); globals()['test_' + w](d)
+            if w == 'setup' and not all(r[1] for r in results): break
         except Exception as e:
             check(f'{w}の途中で止まった', False, repr(e)[:400]); shot('error-' + w)
+            if w == 'setup': break      # フィルターを入れられないと、後の結果に意味がない
             if not pid(): view('about:blank'); time.sleep(12)
     shot('last')
     bad = [r for r in results if not r[1]]; print(f'=== まとめ: {len(results)}件中、不合格{len(bad)}件')
