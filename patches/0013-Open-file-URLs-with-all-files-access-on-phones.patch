@@ -20,7 +20,8 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../ExternalNavigationHandler.java            |  32 +++-
  .../omnibox/browser/autocomplete_input.cc     |   9 +-
  .../browser/autocomplete_input_unittest.cc    |   6 +-
- 10 files changed, 229 insertions(+), 6 deletions(-)
+ net/base/dir_header.html                      |   1 +
+ 11 files changed, 230 insertions(+), 6 deletions(-)
  create mode 100644 components/external_intents/android/java/src/org/chromium/components/external_intents/AllFilesAccessDialog.java
 
 diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
@@ -438,3 +439,15 @@ index f9b522e425..aa2e208d7d 100644
  #endif  // BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
        {u"http:foo", metrics::OmniboxInputType::URL},
        {u"http://foo", metrics::OmniboxInputType::URL},
+diff --git a/net/base/dir_header.html b/net/base/dir_header.html
+index a2421e94b4..f374170806 100644
+--- a/net/base/dir_header.html
++++ b/net/base/dir_header.html
+@@ -6,6 +6,7 @@
+ <meta charset="utf-8">
+ <meta name="color-scheme" content="light dark">
+ <meta name="google" value="notranslate">
++<meta name="viewport" content="width=device-width">
+ 
+ <script>
+ function addRow(name, url, isdir,
