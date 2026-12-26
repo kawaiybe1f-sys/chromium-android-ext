@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 16:24:38 +0000
+Subject: [PATCH 26/26] Leave long presses to the page where only extensions
+ have menu items
+
+An extension with an item for every place, like the element picker of
+uBlock Origin, made a menu come up on any long press. The menu cuts the
+touch off, so holding a video to speed it up stopped after half a second.
+Follow the rule that already applies to the menu of an empty space.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../contextmenu/ChromeContextMenuPopulator.java     | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/contextmenu/ChromeContextMenuPopulator.java b/chrome/android/java/src/org/chromium/chrome/browser/contextmenu/ChromeContextMenuPopulator.java
+index 1d2a515196..b0da8db291 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/contextmenu/ChromeContextMenuPopulator.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/contextmenu/ChromeContextMenuPopulator.java
+@@ -512,6 +512,17 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
+                                 BlinkFeatures.ANDROID_KEYBOARD_CONTEXT_MENU));
+     }
+ 
++    /**
++     * Extensions can have items for any place on a page. Where an empty space or a canvas has no menu
++     * of its own, the page may handle a long press itself, e.g. to change the speed of a video, and
++     * a menu with nothing but these items would cut the touch off.
++     */
++    private boolean shouldShowExtensionItems() {
++        if (mParams.isPage()) return shouldShowEmptySpaceContextMenu();
++        if (mParams.isCanvas()) return shouldShowCanvasContextMenu();
++        return true;
++    }
++
+     @VisibleForTesting
+     boolean shouldEnableTranslateItem() {
+         Tab tab = getTab();
+@@ -1084,7 +1095,7 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
+             }
+         }
+ 
+-        if (mMode != ContextMenuMode.THIN_WEB_VIEW) {
++        if (mMode != ContextMenuMode.THIN_WEB_VIEW && shouldShowExtensionItems()) {
+             ModelList modelList = mParams.getMenuModelBridge().populateModelList();
+             if (!modelList.isEmpty()) groupedItems.add(modelList);
+         }

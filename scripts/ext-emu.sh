@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# 仮想のスマホを起動してAPKを入れ、ext_emu.py で拡張機能の動きを確かめる。 ext-emu.sh <APK> <システムイメージ> <ABI> <結果の置き場> [試す項目...]
+set -uo pipefail
+apk="$1" img="$2" abi="$3" out="$4"; shift 4; p=org.chromium.chrome; mkdir -p "$out"
+sudo apt-get install -y -q libpulse0 > /dev/null || { sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libpulse0 > /dev/null; }
+python3 -m venv ~/venv && ~/venv/bin/pip install -q websocket-client || exit 1
+export ANDROID_AVD_HOME="$HOME/avd" PATH="$PATH:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin"
+mkdir -p "$ANDROID_AVD_HOME"; sudo chmod 666 /dev/kvm
+sdkmanager --install emulator platform-tools "$img" < /dev/null 2>&1 | tr '\r' '\n' | grep -v '%' | tail -3      # 使用許諾は、ランナーに最初から入っている物だけを使う
+echo no | avdmanager create avd -n t -k "$img" -d pixel_2 --force > /dev/null || exit 1
+printf 'disk.dataPartition.size=6G\nhw.ramSize=4096\nhw.cpu.ncore=4\nhw.keyboard=yes\n' >> "$ANDROID_AVD_HOME/t.avd/config.ini"
+emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > emu.log 2>&1 &
+timeout 420 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done' || { tail -20 emu.log; exit 1; }
+echo "Android $(adb shell getprop ro.build.version.release)、画面: $(adb shell wm size)"
+adb install --abi "$abi" "$apk" 2>&1 | tail -1; adb root > /dev/null; adb wait-for-device
+adb shell pm grant $p android.permission.POST_NOTIFICATIONS 2> /dev/null; adb logcat -G 16M; adb logcat -c
+adb shell "echo '_ --disable-fre --no-first-run --remote-allow-origins=*' > /data/local/tmp/chrome-command-line"
+adb logcat > "$out/logcat.txt" & log=$!
+timeout 2400 ~/venv/bin/python -I "$(dirname "$0")/ext_emu.py" "$out" "$@"; code=$?
+kill $log; gzip -f "$out/logcat.txt"; exit $code
