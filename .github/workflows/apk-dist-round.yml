@@ -142,12 +142,6 @@ jobs:
         if: always() && steps.end.outputs.state == 'done' && inputs.target == 'chrome_public_apk'
         uses: actions/upload-artifact@v7
         with: { name: "ChromePublic-dist-${{ contains(inputs.profile, '-x64') && 'x64' || contains(inputs.profile, '-arm') && 'arm' || 'arm64' }}", path: /cr/src/out/Stock/apks/ChromePublic.apk, retention-days: 3, if-no-files-found: error }
-      - name: リリース用は圧縮したAPKも作る
-        if: always() && steps.end.outputs.state == 'done' && inputs.profile == 'release'
-        run: scripts/apk-squeeze.sh /cr/src/out/Stock/apks/ChromePublic.apk /tmp/ChromePublic-release.apk
-      - if: always() && steps.end.outputs.state == 'done' && inputs.profile == 'release'
-        uses: actions/upload-artifact@v7
-        with: { name: ChromePublic-release-arm64, path: /tmp/ChromePublic-release.apk, retention-days: 3, if-no-files-found: error }
       - name: コンパイル結果だけを取り出す
         if: always() && steps.c1.outputs.state != ''
         run: bash scripts/apk-dist.sh results /cr/results
@@ -215,14 +209,31 @@ jobs:
     timeout-minutes: 5
     outputs:
       next: ${{ steps.g.outputs.next }}
+      state: ${{ steps.g.outputs.state }}
     steps:
       - uses: actions/download-artifact@v8
         with: { name: "note-r${{ inputs.round }}", path: /tmp/note }
       - id: g
         run: |
-          s=$(cat /tmp/note/state); echo "この回の終わり方: $s"
+          s=$(cat /tmp/note/state); echo "この回の終わり方: $s"; echo "state=$s" >> "$GITHUB_OUTPUT"
           case "$s" in
             done) ;;
             more) echo "next=$STATE-end" >> "$GITHUB_OUTPUT" ;;
             *) exit 1 ;;
           esac
+
+  # サーバー役は空きを作るためにAndroidの道具を消しているので、圧縮は別の台で行う
+  squeeze:
+    name: リリース用は圧縮したAPKも作る
+    needs: gate
+    if: inputs.profile == 'release' && needs.gate.outputs.state == 'done'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: ChromePublic-dist-arm64, path: apk }
+      - run: scripts/apk-squeeze.sh apk/ChromePublic.apk ChromePublic-release.apk
+      - uses: actions/upload-artifact@v7
+        with: { name: ChromePublic-release-arm64, path: ChromePublic-release.apk, retention-days: 3, if-no-files-found: error }
