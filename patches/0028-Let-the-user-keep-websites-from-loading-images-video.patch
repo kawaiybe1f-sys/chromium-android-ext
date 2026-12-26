@@ -22,7 +22,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../TabbedAppMenuPropertiesDelegate.java      |  6 ++
  .../preferences/browser_prefs_android.cc      |  2 +
  .../browser/chrome_content_browser_client.cc  |  4 +-
- chrome/browser/profiles/renderer_updater.cc   | 19 +++-
+ chrome/browser/profiles/renderer_updater.cc   | 20 +++-
  chrome/browser/profiles/renderer_updater.h    |  3 +
  chrome/common/pref_names.h                    |  6 ++
  chrome/common/renderer_configuration.mojom    |  3 +
@@ -31,7 +31,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  chrome/renderer/media_blocking.cc             | 97 +++++++++++++++++++
  chrome/renderer/media_blocking.h              | 40 ++++++++
  .../url_loader_throttle_provider_impl.cc      | 13 ++-
- 18 files changed, 253 insertions(+), 4 deletions(-)
+ 18 files changed, 254 insertions(+), 4 deletions(-)
  create mode 100644 chrome/android/java/res/values-ja/media_blocking_strings.xml
  create mode 100644 chrome/android/java/res/values/media_blocking_strings.xml
  create mode 100644 chrome/renderer/media_blocking.cc
@@ -223,10 +223,18 @@ index 888a98a5dc..bf97d95800 100644
                ,
            // Only the copy pushed to renderers carries this; the throttle
 diff --git a/chrome/browser/profiles/renderer_updater.cc b/chrome/browser/profiles/renderer_updater.cc
-index f4d3bfc146..e0f2a17b3a 100644
+index f4d3bfc146..c3572a8ee5 100644
 --- a/chrome/browser/profiles/renderer_updater.cc
 +++ b/chrome/browser/profiles/renderer_updater.cc
-@@ -108,6 +108,15 @@ RendererUpdater::RendererUpdater(Profile* profile)
+@@ -26,6 +26,7 @@
+ #include "components/content_settings/core/common/content_settings.h"
+ #include "components/content_settings/core/common/content_settings_utils.h"
+ #include "components/policy/core/common/policy_pref_names.h"
++#include "components/prefs/pref_service.h"
+ #include "components/signin/public/base/signin_buildflags.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/render_process_host.h"
+@@ -108,6 +109,15 @@ RendererUpdater::RendererUpdater(Profile* profile)
        base::BindRepeating(&RendererUpdater::UpdateAllRenderers,
                            base::Unretained(this)));
  
@@ -242,7 +250,7 @@ index f4d3bfc146..e0f2a17b3a 100644
  #if BUILDFLAG(ENABLE_REQUEST_HEADER_INTEGRITY) && !BUILDFLAG(IS_ANDROID)
    if (auto* platform_runtime_host =
            g_browser_process->GetFeatures()->platform_runtime_host()) {
-@@ -134,6 +143,9 @@ RendererUpdater::~RendererUpdater() {
+@@ -134,6 +144,9 @@ RendererUpdater::~RendererUpdater() {
  
  void RendererUpdater::Shutdown() {
    pref_change_registrar_.RemoveAll();
@@ -252,7 +260,7 @@ index f4d3bfc146..e0f2a17b3a 100644
  #if BUILDFLAG(IS_CHROMEOS)
    oauth2_login_manager_->RemoveObserver(this);
    oauth2_login_manager_ = nullptr;
-@@ -297,7 +309,12 @@ chrome::mojom::DynamicParamsPtr RendererUpdater::CreateRendererDynamicParams()
+@@ -297,7 +310,12 @@ chrome::mojom::DynamicParamsPtr RendererUpdater::CreateRendererDynamicParams()
        GetBoundSessionThrottlerParams(),
  #endif
        force_google_safesearch_.GetValue(), force_youtube_restrict_.GetValue(),
