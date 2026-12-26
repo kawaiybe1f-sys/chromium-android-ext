@@ -232,7 +232,7 @@ def test_window(d):
 def cold(name, key, start, reps=3):
     """完全に終了してから、start(ページのURL)で開く。"""
     for i in range(reps):
-        n = f'{key}{i}'; time.sleep(3); sh(f'am force-stop {P}'); time.sleep(2); t0 = time.time(); start(f'{BASE}/t.html?name={n}')
+        n = f'{key}{i}'; view('about:blank'); time.sleep(5); sh(f'am force-stop {P}'); time.sleep(2); t0 = time.time(); start(f'{BASE}/t.html?name={n}')
         r = page(n, 90); check(f'完全終了の後の最初の読み込み（{name}） {i + 1}回目', good(r), f'{r} {time.time() - t0:.1f}秒')
 
 
@@ -348,7 +348,7 @@ def main():
     for n, ok, detail in results: print('  ' + ('○' if ok else '×'), n)
     json.dump(results, open(f'{OUT}/results.json', 'w'), ensure_ascii=False, indent=1)
     log = [l for l in adb('logcat', '-d', timeout=120).splitlines() if re.search(r'FATAL|Fatal signal|AssertionError|DCHECK|Check failed|ActivityManager: Reason:|\(\d+\): .*backtrace|ANR in', l)]
-    if any('ANR in' in l for l in log): print('=== 応答なしのときのメインスレッド'); print(sh('for f in $(ls -t /data/anr/* | head -2); do grep -m1 -A45 \'^"main" prio\' $f | cut -c1-150; done'))
+    if any('ANR in' in l for l in log): print('=== 応答なしのときのメインスレッド'); print(sh('for f in $(ls -t /data/anr/* | head -2); do sed -n \'/^"main" prio/,/^$/p\' $f | head -70 | cut -c1-150; done'))
     print('=== 落ちた記録'); print('\n'.join(l[:240] for l in log[:40]))
 
 
