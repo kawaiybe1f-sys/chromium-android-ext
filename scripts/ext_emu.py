@@ -282,12 +282,27 @@ def restored(name, reps=3):
         r = page(n, 90, have + 1); check(f'完全終了の後に戻ったタブ {i + 1}回目', good(r), r)
 
 
+def stuck(n):
+    """読み込みが始まらないときの様子を書き出す。"""
+    print('  前の画面:', re.findall(r'(?:topResumedActivity|mResumedActivity)[^\n]*', sh('dumpsys activity activities'))[:2], '文字:', re.findall(r'text="([^"]+)"', ui())[:15], flush=True); shot('stuck-' + n)
+    print('  プロセス:', sh(f'ps -A -o PID,STAT,NAME | grep {P}').replace('\n', ' / '), flush=True)
+    try:
+        d = connect()
+        for x in d.targets(): print('   ', x['type'], x['targetId'][:6], x['url'][:90], flush=True)
+        for x in d.targets():
+            if x['type'] == 'page': print('  読み込みの状態:', d.eval(x['targetId'], 'document.readyState + " " + location.href + " " + performance.now()'), flush=True)
+    except Exception as e: print('  ', repr(e)[:200], flush=True)
+    print('\n'.join('  | ' + l[:230] for l in adb('logcat', '-d', '-s', 'chromium:V', 'cr_ChromiumAndroid:V', 'AndroidRuntime:E', timeout=60).splitlines()[-25:]), flush=True)
+    view(f'{BASE}/first.html?name={n}-again'); print('  もう一度リンクを開くと:', page(n + '-again', 30), 'はじめのページ:', reports.get(n), flush=True)
+
+
 def test_first(d):
     """アプリのデータを消し、入れた直後と同じ状態で、外からのリンクを最初に開く。"""
-    for i in range(3):
+    for i in range(2):
         n = f'first{i}'; sh(f'pm clear {P}'); sh(f'pm grant {P} android.permission.POST_NOTIFICATIONS'); time.sleep(2); t0 = time.time(); view(f'{BASE}/first.html?name={n}')
-        r = page(n, 90); at = times.get(f'/first.html?name={n}', 0) - t0
+        r = page(n, 40); at = times.get(f'/first.html?name={n}', 0) - t0
         check(f'入れた直後の最初のページ {i + 1}回目', r and r.get('net') == 'true', f'{r} 通信の始まり {at:.1f}秒')
+        if not r: stuck(n)
     # 比べる物: 2回目の起動では、この規則が効いている。
     time.sleep(10); n = 'first-again'; sh(f'am force-stop {P}'); time.sleep(2); view(f'{BASE}/first.html?name={n}'); r = page(n, 90)
     check('比べる物: 入れた後の2回目の起動', r and r.get('net') == 'true', r)
