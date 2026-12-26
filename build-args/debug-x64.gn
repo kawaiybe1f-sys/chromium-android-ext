@@ -1,0 +1,4 @@
+# 仮想スマホで試すための版（x86_64）: 日本語と英語だけ。実機には入れない
+target_cpu = "x64"
+enable_desktop_android_extensions = true
+chrome_apk_locales = [ "en-US", "ja" ]
