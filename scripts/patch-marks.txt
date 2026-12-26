@@ -13,3 +13,11 @@
 0021 str const docloc = document.location;
 0022 sym BundledUblockOriginLoader MaybeAllowInIncognito
 0022 sym BundledUblockOriginLoaderC2
+0024 sym WindowsCreateFunction OnBrowserWindowCreatedAsynchronously
+0025 map setIncognitoExtensionsToolbarCoordinator
+0025 map observeIncognitoWindow
+0026 map shouldShowExtensionItems
+0028 sym media_blocking MaybeCreateThrottle
+0028 sym media_blocking BlocksMediaElements
+0028 str MediaBlockingThrottle
+0028 map buildBlockMediaItem
