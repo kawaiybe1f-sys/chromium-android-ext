@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<!-- ページで最初に動くスクリプト。uBlock Originが先なら、もう値が入っている。 -->
+<script>window.first = window.uboFirst === true;</script>
+<script src="ublock-blocked.js"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>uBlock Originが先に動いたか</title>
+<style>
+  body { font: 16px/1.6 sans-serif; margin: 16px; max-width: 40em; }
+  .ok { color: #0a7d28; } .ng { color: #c5221f; }
+  b { font-size: 1.2em; } pre { background: #8882; padding: 8px; white-space: pre-wrap; user-select: all; }
+  button { font: inherit; padding: 8px 12px; margin: 4px 4px 4px 0; }
+</style>
+</head>
+<body>
+<p>スクリプトの順番: <b id="order"></b><br>通信の遮断: <b id="net"></b></p>
+<p id="total"></p>
+<button id="run">20回読み直す</button><button id="clear">記録を消す</button>
+<p>先に、uBlock Originの「Myフィルター」へ次の2行を足して適用します。</p>
+<pre id="filters"></pre>
+<script>
+  const net = window.blockedScriptRan !== true;
+  const show = (id, ok, yes, no) => {
+    const e = document.getElementById(id);
+    e.textContent = ok ? yes : no; e.className = ok ? 'ok' : 'ng';
+  };
+  show('order', first, 'uBlockが先', 'ページが先');
+  show('net', net, '止まった', '止まらなかった');
+  document.getElementById('filters').textContent =
+      `${location.hostname}##+js(set-constant, uboFirst, true)\n` +
+      `||${location.hostname}^*/ublock-blocked.js$script`;
+  const KEY = 'ublock-first';
+  const log = JSON.parse(localStorage.getItem(KEY) || '{"n":0,"first":0,"net":0,"left":0}');
+  log.n++; log.first += first; log.net += net;
+  const again = log.left > 0;
+  if (again) log.left--;
+  localStorage.setItem(KEY, JSON.stringify(log));
+  document.getElementById('total').textContent =
+      `これまで${log.n}回中、順番は${log.first}回、遮断は${log.net}回うまくいきました。`;
+  if (again) setTimeout(() => location.reload(), 300);
+  document.getElementById('run').onclick = () => {
+    localStorage.setItem(KEY, JSON.stringify({n: 0, first: 0, net: 0, left: 19}));
+    location.reload();
+  };
+  document.getElementById('clear').onclick = () => { localStorage.removeItem(KEY); location.reload(); };
+</script>
+</body>
+</html>
