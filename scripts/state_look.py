@@ -23,14 +23,14 @@ F = {}
 for t, d in (("前", old), ("今", new)):
     a, b = op(d + "/libchrome.so"), op(d + "/lib.unstripped/libchrome.so"); sa, sb = secs(a), secs(b)
     print("==", t, "libchrome.so", hashlib.sha256(a[:]).hexdigest()[:16]); print(" .textの見出し", [x for x in sa if x[0].startswith(".text")], [x for x in sb if x[0].startswith(".text")])
-    x = next(x for x in sa if x[0] == ".text"); y = next(y for y in sb if y[0] == ".text"); p, q = a[x[2]:x[2] + x[3]], b[y[2]:y[2] + y[3]]
-    diff = [i for k in range(0, len(p), 4096) if p[k:k + 4096] != q[k:k + 4096] for i in range(k, min(k + 4096, len(p)), 4) if p[i:i + 4] != q[i:i + 4]]
-    print(" .textの違う命令の数", len(diff), "場所", [hex(x[1] + i) for i in diff[:6]], "中身", [(p[i:i + 4].hex(), q[i:i + 4].hex()) for i in diff[:6]])
-    f = funcs(b); F[t] = f; print(" 目印の関数でAPK用と名前つきが違う物:", [n[:80] for n, (v, s) in f.items() if at(a, v, s) != at(b, v, s)] or "なし", "/", len(f), "個")
+    # 名前つきの方は、名前だけを持ち、命令の中身は持たない。同じリンクの物かは、組み立ての番号と.textの位置で見る
+    bid = lambda m, z: next((m[o:o + n].hex()[-40:] for x, _, o, n in z if x == ".note.gnu.build-id"), None)
+    ta, tb = [next(x for x in z if x[0] == ".text") for z in (sa, sb)]; print(" 組み立ての番号", bid(a, sa), bid(b, sb), ".textの位置と大きさ", "同じ" if (ta[1], ta[3]) == (tb[1], tb[3]) else "違う")
+    F[t] = f = funcs(b); print(" 目印の関数", len(f), "個、APK用の部品に命令がない物:", [n for n, (v, z) in f.items() if not (at(a, v, z) or b"").strip(b"\0")] or "なし")
 for n in sorted(set(F["前"]) | set(F["今"])): print("関数の大きさ", F["前"].get(n, (0, "なし"))[1], "→", F["今"].get(n, (0, "なし"))[1], n[:120])
 for n, (v, s) in F["今"].items():
     if "OnInject" in n:
-        t = subprocess.run([objdump, "-d", f"--start-address={v}", f"--stop-address={v + s}", new + "/lib.unstripped/libchrome.so"], capture_output=True, text=True).stdout
+        t = subprocess.run([objdump, "-d", f"--start-address={v}", f"--stop-address={v + s}", new + "/libchrome.so"], capture_output=True, text=True).stdout
         reg, got = {}, set()
         for l in t.splitlines():
             m = re.search(r"\b(movz?|movk)\s+([wx]\d+), #(-?0x[0-9a-f]+|-?\d+)(?:, lsl #(\d+))?", l)

@@ -14,13 +14,17 @@ def look():
     r = {"o": {}, "sym": {}, "str": {}, "map": {}}
     for p in sorted(glob.glob(patches + "/*.patch")):
         for f in re.findall(r"^\+\+\+ b/(\S+)\.cc$", open(p, errors="replace").read(), re.M):
-            for o in glob.glob(f"{out}/obj/{os.path.dirname(f)}/**/{os.path.basename(f)}.o", recursive=True):
+            d, b, hit = os.path.dirname(f), os.path.basename(f), []
+            while d and not hit: hit = glob.glob(f"{out}/obj/{d}/*/{b}.o") + glob.glob(f"{out}/obj/{d}/{b}.o"); d = os.path.dirname(d)     # 親のBUILD.gnに書かれた物もある
+            if not hit: r.setdefault("missing", []).append(f)
+            for o in hit:
                 r["o"].setdefault(os.path.relpath(o, out), [[], hashlib.sha256(open(o, "rb").read()).hexdigest()[:12], os.path.getmtime(o)])[0].append(os.path.basename(p)[:4])
     with zipfile.ZipFile(apk) as z: so = next(z.read(n) for n in z.namelist() if n.endswith("/libchrome.so"))
-    a, n = sections(so)[".text"]; r["text"] = [hashlib.sha256(so[a:a + n]).hexdigest()[:16], n]
+    bid = lambda m: [m[a:a + n].hex()[-40:] for x, (a, n) in sections(m).items() if x == ".note.gnu.build-id"] + [sections(m)[".text"][1]]
+    r["text"] = bid(so)     # 名前つきの部品は命令の中身を持たないので、番号と大きさで照合する
     if os.path.exists(lib):
         with open(lib, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-            s = sections(m); a, n = s[".text"]; r["text_unstripped"] = [hashlib.sha256(m[a:a + n]).hexdigest()[:16], n]; r["lib_time"] = os.path.getmtime(lib)
+            s = sections(m); r["text_unstripped"] = bid(m); r["lib_time"] = os.path.getmtime(lib)
             if ".symtab" in s:
                 st, sn = s[".strtab"]; names = m[st:st + sn]; size = {}
                 a, n = s[".symtab"]
@@ -45,10 +49,10 @@ now = look()
 if mode == "keep":
     os.makedirs(keep, exist_ok=True); json.dump(now, open(keep + "/marks.json", "w")); sys.exit()
 old = json.load(open(keep + "/marks.json"))
-print("本体の部品の.text: APK", now["text"], "名前つき", now.get("text_unstripped"), "→", "同じ物" if now["text"] == now.get("text_unstripped") else "照合できない", "/ 前", old["text"][0]); print("関数の数", now.get("funcs"))
+print("本体の部品の番号と.textの大きさ: APK", now["text"], "名前つき", now.get("text_unstripped"), "→", "同じ物" if now["text"] == now.get("text_unstripped") else "照合できない", "/ 前", old["text"][0]); print("関数の数", now.get("funcs"))
 c = collections.Counter()
 for o, (p, h, t) in now["o"].items():
     s = "新しい" if o not in old["o"] else "変わった" if old["o"][o][1] != h else "同じ"; c[s] += 1
     if s != "同じ": print("  .o", s, ",".join(p), o, "" if t <= now.get("lib_time", 9e18) else "（ライブラリより後）")
-print(".oの集計", dict(c))
+print(".oの集計", dict(c), ".oがないソース:", now.get("missing", []))
 for p, k, t in marks: print("目印", p, k, t, "| 前", old[k].get(t), "| 今", now[k].get(t))
