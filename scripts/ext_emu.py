@@ -76,6 +76,11 @@ def sh(cmd, **k): return adb('shell', cmd, **k)
 def pid(): return sh(f'pidof {P}').split(' ')[0]
 
 
+def crashes():
+    """このアプリが落ちた回数。"""
+    return len(re.findall(rf'(?:Process: {re.escape(P)}\b|>>> {re.escape(P)}\S* <<<)', adb('logcat', '-d', '-b', 'crash')))
+
+
 def shot(name):
     with open(f'{OUT}/{name}.png', 'wb') as f:
         subprocess.run(['adb', 'exec-out', 'screencap', '-p'], stdout=f, timeout=60)
@@ -212,14 +217,14 @@ def test_incognito(d):
 
 def test_window(d):
     for inc in ('false', 'true'):
-        before = pid(); t = dashboard(d)
+        before = crashes(); t = dashboard(d)
         r = None
         try: r = d.eval(t, "new Promise(r => { setTimeout(() => r('返事なし'), 20000); chrome.windows.create({incognito: " + inc + f", url: '{BASE}/t.html?name=window{inc}'"
                         "}, w => r(JSON.stringify([w && w.id, w && w.incognito, chrome.runtime.lastError && chrome.runtime.lastError.message]))); })")
         except Exception as e: r = f'例外 {e}'[:200]
-        time.sleep(3); alive = pid() == before
+        time.sleep(3); alive = crashes() == before
         check(f'windows.create(incognito:{inc})で落ちない', alive, r)
-        if not alive: view('about:blank'); time.sleep(8); d = connect()
+        if not alive: view('about:blank'); time.sleep(12); d = connect()
     return d
 
 
@@ -231,13 +236,19 @@ def cold(name, start, reps=3):
 
 
 def typed(url):
+    """アプリを開き、アドレスバーへ打って移る。打つ前に入力できる状態になるのを待つ。"""
     sh(f'am start -W -n {P}/{MAIN} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER')
-    def bar():
-        sh('uiautomator dump /sdcard/u.xml'); return re.search(r'(?:url_bar|search_box_text)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', sh('cat /sdcard/u.xml'))
-    m = wait(bar, 30, 0)
-    if not m: shot('typed-fail'); return
-    a, b, c, e = map(int, m.groups()); sh(f'input tap {(a + c) // 2} {(b + e) // 2}'); time.sleep(1)
-    sh("input text '" + url.replace('&', '\\&') + "'"); sh('input keyevent ENTER')
+    def bar(): return next((n for n in re.findall(r'<node [^>]*>', ui()) if re.search(r'id/(?:url_bar|search_box_text)"', n)), None)
+    for _ in range(4):
+        node = wait(bar, 30, 0)
+        if not node: break
+        x, y = bounds(node, '.'); sh(f'input tap {x} {y}')
+        if not wait(lambda: 'id/url_bar"' in (bar() or '') and 'focused="true"' in bar(), 8, 0): continue
+        sh('input keyevent --longpress DEL'); sh("input text '" + url + "'"); node = bar() or ''
+        got = re.search(r'text="([^"]*)"', node); print('  アドレスバーの文字:', got and got[1], flush=True)
+        if got and got[1].startswith(url): sh('input keyevent ENTER'); return
+        sh('input keyevent BACK')
+    print('  アドレスバーに打てない', re.findall(r'(?:resource-id|text)="([^"]+)"', ui())[:12], flush=True); shot('typed-fail')
 
 
 def restored(name, reps=3):
@@ -249,7 +260,11 @@ def restored(name, reps=3):
 
 
 def test_cold(d):
-    cold('外からのリンク', view); restored('a'); cold('アドレスバー', typed)
+    cold('外からのリンク', view); restored('a')
+
+
+def test_typed(d):
+    cold('アドレスバー', typed)
 
 
 def test_press(d):
@@ -318,16 +333,14 @@ def test_names(d):
 
 def main():
     threading.Thread(target=ThreadingHTTPServer(('127.0.0.1', PORT), Server).serve_forever, daemon=True).start()
-    adb('reverse', f'tcp:{PORT}', f'tcp:{PORT}'); view('about:blank'); time.sleep(10); d = connect()
-    which = sys.argv[2:] or ['setup', 'normal', 'press', 'incognito', 'window', 'media', 'names', 'cold']
+    adb('reverse', f'tcp:{PORT}', f'tcp:{PORT}'); view('about:blank'); time.sleep(10)
+    which = sys.argv[2:] or ['setup', 'normal', 'press', 'incognito', 'window', 'media', 'names', 'cold', 'typed']
     for w in which:
         print(f'=== {w}', flush=True)
-        try: d = globals()['test_' + w](d) or d
+        try: adb('forward', '--remove-all'); d = connect(); globals()['test_' + w](d)
         except Exception as e:
             check(f'{w}の途中で止まった', False, repr(e)[:400]); shot('error-' + w)
-            if not pid(): view('about:blank'); time.sleep(8)
-            try: d = connect()
-            except Exception as e2: print('つなぎ直せない', e2); break
+            if not pid(): view('about:blank'); time.sleep(12)
     shot('last')
     bad = [r for r in results if not r[1]]; print(f'=== まとめ: {len(results)}件中、不合格{len(bad)}件')
     for n, ok, detail in results: print('  ' + ('○' if ok else '×'), n)
