@@ -228,10 +228,10 @@ def test_window(d):
     return d
 
 
-def cold(name, start, reps=3):
+def cold(name, key, start, reps=3):
     """完全に終了してから、start(ページのURL)で開く。"""
     for i in range(reps):
-        n = f'{name}{i}'; time.sleep(3); sh(f'am force-stop {P}'); time.sleep(2); t0 = time.time(); start(f'{BASE}/t.html?name={n}')
+        n = f'{key}{i}'; time.sleep(3); sh(f'am force-stop {P}'); time.sleep(2); t0 = time.time(); start(f'{BASE}/t.html?name={n}')
         r = page(n, 90); check(f'完全終了の後の最初の読み込み（{name}） {i + 1}回目', good(r), f'{r} {time.time() - t0:.1f}秒')
 
 
@@ -260,11 +260,11 @@ def restored(name, reps=3):
 
 
 def test_cold(d):
-    cold('外からのリンク', view); restored('a')
+    cold('外からのリンク', 'link', view); restored('a')
 
 
 def test_typed(d):
-    cold('アドレスバー', typed)
+    cold('アドレスバー', 'typed', typed)      # input text は英数字しか打てない
 
 
 def test_press(d):
