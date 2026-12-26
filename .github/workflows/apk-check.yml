@@ -33,6 +33,8 @@ jobs:
           "$t/apksigner" verify --min-sdk-version 29 --print-certs "$f" | head -5; echo "署名の検査: ${PIPESTATUS[0]}"
           "$t/zipalign" -c 4 "$f" && echo "整列: 問題なし"
           unzip -l "$f" | sort -k1 -n -r | head -12
+          "$t/aapt2" dump permissions "$f" | grep -iE "EXTERNAL_STORAGE|MEDIA" || echo "ファイルの権限なし"
+          "$t/aapt2" dump xmltree --file AndroidManifest.xml "$f" | grep -iE "devtools" | cut -c1-200 | head -5 || true
           python3 -I scripts/apk_look.py "$f"
       - if: inputs.other_run != ''
         uses: actions/download-artifact@v8
