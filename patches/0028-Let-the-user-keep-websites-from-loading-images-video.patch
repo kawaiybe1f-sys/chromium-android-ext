@@ -13,25 +13,25 @@ and neither is an image or a video that the user opens in a tab.
 
 Co-Authored-By: Claude <noreply@anthropic.com>
 ---
- chrome/android/chrome_java_resources.gni      |  2 +
- .../res/values-ja/media_blocking_strings.xml  | 10 ++
- chrome/android/java/res/values/ids.xml        |  2 +
- .../res/values/media_blocking_strings.xml     | 10 ++
- .../chrome/browser/app/ChromeActivity.java    | 13 +++
- .../AppMenuPropertiesDelegateImpl.java        | 19 ++++
- .../TabbedAppMenuPropertiesDelegate.java      |  6 ++
- .../preferences/browser_prefs_android.cc      |  2 +
- .../browser/chrome_content_browser_client.cc  |  4 +-
- chrome/browser/profiles/renderer_updater.cc   | 20 +++-
- chrome/browser/profiles/renderer_updater.h    |  3 +
- chrome/common/pref_names.h                    |  6 ++
- chrome/common/renderer_configuration.mojom    |  3 +
- chrome/renderer/BUILD.gn                      |  2 +
- .../chrome_content_renderer_client.cc         |  6 ++
- chrome/renderer/media_blocking.cc             | 97 +++++++++++++++++++
- chrome/renderer/media_blocking.h              | 40 ++++++++
- .../url_loader_throttle_provider_impl.cc      | 13 ++-
- 18 files changed, 254 insertions(+), 4 deletions(-)
+ chrome/android/chrome_java_resources.gni      |   2 +
+ .../res/values-ja/media_blocking_strings.xml  |  10 ++
+ chrome/android/java/res/values/ids.xml        |   2 +
+ .../res/values/media_blocking_strings.xml     |  10 ++
+ .../chrome/browser/app/ChromeActivity.java    |  13 ++
+ .../AppMenuPropertiesDelegateImpl.java        |  19 +++
+ .../TabbedAppMenuPropertiesDelegate.java      |   6 +
+ .../preferences/browser_prefs_android.cc      |   2 +
+ .../browser/chrome_content_browser_client.cc  |   4 +-
+ chrome/browser/profiles/renderer_updater.cc   |  20 ++-
+ chrome/browser/profiles/renderer_updater.h    |   3 +
+ chrome/common/pref_names.h                    |   6 +
+ chrome/common/renderer_configuration.mojom    |   3 +
+ chrome/renderer/BUILD.gn                      |   2 +
+ .../chrome_content_renderer_client.cc         |   6 +
+ chrome/renderer/media_blocking.cc             | 128 ++++++++++++++++++
+ chrome/renderer/media_blocking.h              |  40 ++++++
+ .../url_loader_throttle_provider_impl.cc      |  13 +-
+ 18 files changed, 285 insertions(+), 4 deletions(-)
  create mode 100644 chrome/android/java/res/values-ja/media_blocking_strings.xml
  create mode 100644 chrome/android/java/res/values/media_blocking_strings.xml
  create mode 100644 chrome/renderer/media_blocking.cc
@@ -358,10 +358,10 @@ index e845b26bfa..07ae0be5fe 100644
  }
 diff --git a/chrome/renderer/media_blocking.cc b/chrome/renderer/media_blocking.cc
 new file mode 100644
-index 0000000000..c1d8371436
+index 0000000000..1f261e75ec
 --- /dev/null
 +++ b/chrome/renderer/media_blocking.cc
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,128 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -370,13 +370,17 @@ index 0000000000..c1d8371436
 +
 +#include <string>
 +
++#include "base/containers/flat_map.h"
++#include "base/no_destructor.h"
 +#include "base/strings/string_util.h"
-+#include "content/public/renderer/render_thread.h"
++#include "base/synchronization/lock.h"
++#include "base/thread_annotations.h"
 +#include "net/base/net_errors.h"
 +#include "services/network/public/cpp/resource_request.h"
 +#include "services/network/public/mojom/fetch_api.mojom-shared.h"
 +#include "third_party/blink/public/common/loader/url_loader_throttle.h"
 +#include "third_party/blink/public/platform/web_security_origin.h"
++#include "third_party/blink/public/platform/web_url.h"
 +#include "third_party/blink/public/platform/web_url_response.h"
 +#include "third_party/blink/public/web/web_document.h"
 +#include "third_party/blink/public/web/web_document_loader.h"
@@ -421,8 +425,32 @@ index 0000000000..c1d8371436
 +  return scheme == url::kHttpScheme || scheme == url::kHttpsScheme;
 +}
 +
-+// Returns whether `frame` is a tab that shows nothing but a video or a sound,
-+// which the user asked for by opening it.
++// The videos and sounds that the user asked for by opening them in a tab, by
++// frame. Requests may start on another thread than the one that has the frames.
++class OpenedMedia {
++ public:
++  static OpenedMedia& Get() {
++    static base::NoDestructor<OpenedMedia> instance;
++    return *instance;
++  }
++
++  void Set(const blink::LocalFrameToken& frame_token, const GURL& url) {
++    base::AutoLock lock(lock_);
++    urls_.insert_or_assign(frame_token, url.GetWithoutRef());
++  }
++
++  bool Contains(const blink::LocalFrameToken& frame_token, const GURL& url) {
++    base::AutoLock lock(lock_);
++    auto it = urls_.find(frame_token);
++    return it != urls_.end() && it->second == url.GetWithoutRef();
++  }
++
++ private:
++  base::Lock lock_;
++  base::flat_map<blink::LocalFrameToken, GURL> urls_ GUARDED_BY(lock_);
++};
++
++// Returns whether `frame` is a tab that shows nothing but a video or a sound.
 +bool IsMediaDocument(blink::WebLocalFrame* frame) {
 +  if (!frame->IsOutermostMainFrame() || !frame->GetDocumentLoader()) {
 +    return false;
@@ -441,21 +469,24 @@ index 0000000000..c1d8371436
 +      !request.request_initiator || !IsWebsite(*request.request_initiator)) {
 +    return nullptr;
 +  }
-+  // Frames only exist on the main thread, where the elements of a media
-+  // document load too.
-+  if (frame_token.has_value() && content::RenderThread::IsMainThread()) {
-+    blink::WebLocalFrame* frame =
-+        blink::WebLocalFrame::FromFrameToken(frame_token.value());
-+    if (frame && IsMediaDocument(frame)) {
-+      return nullptr;
-+    }
++  if (frame_token.has_value() &&
++      OpenedMedia::Get().Contains(frame_token.value(), request.url)) {
++    return nullptr;
 +  }
 +  return std::make_unique<Throttle>();
 +}
 +
 +bool BlocksMediaElements(blink::WebLocalFrame* frame) {
-+  return IsWebsite(url::Origin(frame->GetSecurityOrigin())) &&
-+         !IsMediaDocument(frame);
++  if (!IsWebsite(url::Origin(frame->GetSecurityOrigin()))) {
++    return false;
++  }
++  if (IsMediaDocument(frame)) {
++    // The element asks first, and then requests the document again.
++    OpenedMedia::Get().Set(frame->GetLocalFrameToken(),
++                           GURL(frame->GetDocument().Url()));
++    return false;
++  }
++  return true;
 +}
 +
 +}  // namespace media_blocking
