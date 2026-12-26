@@ -6,6 +6,7 @@ on:
       state_key: { description: 完成したビルドの途中経過のキャッシュの名前, required: true }
       profile: { description: 設定の組（build-args）, type: choice, options: [debug, debug-arm], default: debug }
       patches_commit: { description: "当てるpatches/のコミット（空なら今のmain）", default: "" }
+      label: { description: "成果物とAPKの名前に付ける目印（例 1226-2）", default: "" }
       max_cc: { description: "作るC/C++の上限。超えたら数えるだけで終わる", default: "2500" }
 
 permissions:
@@ -19,7 +20,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
-    env: { CR_ROOT: /cr, CR_PROFILE: "${{ inputs.profile }}", CR_PATCHES: /tmp/all-patches, MAX: "${{ inputs.max_cc }}" }
+    env: { CR_ROOT: /cr, CR_PROFILE: "${{ inputs.profile }}", CR_PATCHES: /tmp/all-patches, MAX: "${{ inputs.max_cc }}", LABEL: "${{ inputs.label }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -40,14 +41,18 @@ jobs:
           $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true
           python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | tee /tmp/c; c=$(sed -n 's/^C\/C++ //p' /tmp/c)
           if (( c > MAX )); then echo "::notice::C/C++が最大${c}個なので、分散で作る"; exit 0; fi
+          python3 -I "$GITHUB_WORKSPACE/scripts/patch_in_apk.py" keep out/Stock /tmp/keep || true
           t=$(date +%s); rc=0; timeout --signal=INT --kill-after=300 14400 env --default-signal=INT $s ninja -C out/Stock -offline chrome_public_apk > /tmp/b.log 2>&1 || rc=$?
           echo "$(( $(date +%s) - t ))秒、終了コード $rc"; tr '\r' '\n' < /tmp/b.log | grep -aE -A15 'FAILED|error:' | head -80 | cut -c1-400; python3 -I "$GITHUB_WORKSPACE/scripts/dist.py" stats out/Stock/siso_metrics.json | head -8 || true
           (( rc == 0 )) || exit $rc; ls -l out/Stock/apks/ChromePublic.apk
           v=third_party/ublock_origin/version.json; if [[ -f $v ]]; then python3 "$GITHUB_WORKSPACE/scripts/ublock-in-apk.py" out/Stock/apks/ChromePublic.apk $v; fi
+          python3 -I "$GITHUB_WORKSPACE/scripts/patch_in_apk.py" check out/Stock /tmp/keep "$(ls -d third_party/android_sdk/public/build-tools/*/dexdump | tail -1)" /tmp/all-patches || true
+          $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n2.log 2>&1 || true; echo "作った後に残る工程:"; python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | head -4
+          mkdir -p /tmp/art; cp out/Stock/apks/ChromePublic.apk "/tmp/art/ChromePublic${LABEL:+-$LABEL}.apk"; sha256sum /tmp/art/*
           echo "done=1" >> "$GITHUB_OUTPUT"
       - if: steps.b.outputs.done
         uses: actions/upload-artifact@v7
-        with: { name: "ChromePublic-one-${{ inputs.profile == 'debug-arm' && 'arm' || 'arm64' }}", path: /cr/src/out/Stock/apks/ChromePublic.apk, retention-days: 3, if-no-files-found: error }
+        with: { name: "ChromePublic-one-${{ inputs.profile == 'debug-arm' && 'arm' || 'arm64' }}${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: /tmp/art/*.apk, retention-days: 3, if-no-files-found: error }
       - if: steps.b.outputs.done
         run: scripts/stage.sh pack /cr/pack
       - if: steps.b.outputs.done
