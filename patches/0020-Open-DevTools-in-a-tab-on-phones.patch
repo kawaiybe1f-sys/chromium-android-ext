@@ -28,10 +28,10 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../devtools/DevToolsWindowAndroid.java       | 21 +++++-
  .../browser/devtools/devtools_tab_android.cc  | 74 +++++++++++++++++++
  .../browser/devtools/devtools_tab_android.h   | 39 ++++++++++
- chrome/browser/devtools/devtools_window.cc    | 48 +++++++++++-
+ chrome/browser/devtools/devtools_window.cc    | 57 +++++++++++++-
  chrome/browser/devtools/devtools_window.h     |  8 ++
  .../browser/tabmodel/TabPersistenceUtils.java |  6 ++
- 12 files changed, 237 insertions(+), 6 deletions(-)
+ 12 files changed, 246 insertions(+), 6 deletions(-)
  create mode 100644 chrome/browser/devtools/devtools_tab_android.cc
  create mode 100644 chrome/browser/devtools/devtools_tab_android.h
 
@@ -376,7 +376,7 @@ index 0000000000..261d121608
 +
 +#endif  // CHROME_BROWSER_DEVTOOLS_DEVTOOLS_TAB_ANDROID_H_
 diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtools/devtools_window.cc
-index a4783d7efa..2c9a1420b9 100644
+index a4783d7efa..5f4ebeb40d 100644
 --- a/chrome/browser/devtools/devtools_window.cc
 +++ b/chrome/browser/devtools/devtools_window.cc
 @@ -125,6 +125,8 @@
@@ -388,7 +388,23 @@ index a4783d7efa..2c9a1420b9 100644
  #else
  #include "chrome/browser/devtools/devtools_policy_dialog.h"
  #include "chrome/browser/devtools/devtools_ui_controller.h"
-@@ -506,6 +508,13 @@ void DevToolsWindow::MainWebContentsObserver::RenderFrameHostChanged(
+@@ -352,6 +354,15 @@ GURL DecorateFrontendURL(const GURL& base_url) {
+   return GURL(frontend_url);
+ }
+ 
++#if BUILDFLAG(IS_ANDROID)
++// Brings the tab with the DevTools frontend to the front.
++void ActivateFrontendTab(content::WebContents* frontend) {
++  if (content::WebContentsDelegate* delegate = frontend->GetDelegate()) {
++    delegate->ActivateContents(frontend);
++  }
++}
++#endif  // BUILDFLAG(IS_ANDROID)
++
+ }  // namespace
+ 
+ // DevToolsEventForwarder -----------------------------------------------------
+@@ -506,6 +517,13 @@ void DevToolsWindow::MainWebContentsObserver::RenderFrameHostChanged(
  
  DevToolsWindow::MainWebContentsObserver::~MainWebContentsObserver() = default;
  
@@ -402,20 +418,20 @@ index a4783d7efa..2c9a1420b9 100644
  // Helper class that holds the owned main WebContents for the docked
  // devtools window and maintains a keepalive object that keeps the browser
  // main loop alive long enough for the WebContents to clean up properly.
-@@ -1091,6 +1100,12 @@ void DevToolsWindow::MaybeCreateAndAddNavigationThrottle(
+@@ -1091,6 +1109,12 @@ void DevToolsWindow::MaybeCreateAndAddNavigationThrottle(
  }
  
  void DevToolsWindow::ScheduleShow(const DevToolsToggleAction& action) {
 +#if BUILDFLAG(IS_ANDROID)
 +  if (!owned_main_web_contents_) {
 +    // DevTools is open already. Go back to it.
-+    main_web_contents_->Activate();
++    ActivateFrontendTab(main_web_contents_);
 +  }
 +#endif
    if (life_stage_ == kLoadCompleted) {
      Show(action);
      return;
-@@ -1117,6 +1132,21 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
+@@ -1117,6 +1141,21 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
  
  #if BUILDFLAG(IS_ANDROID)
    if (!owned_main_web_contents_ || launched_activity_) {
@@ -437,7 +453,7 @@ index a4783d7efa..2c9a1420b9 100644
      return;
    }
    JNIEnv* env = base::android::AttachCurrentThread();
-@@ -1198,7 +1228,19 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
+@@ -1198,7 +1237,19 @@ void DevToolsWindow::Show(const DevToolsToggleAction& action) {
    DoAction(action);
  }
  
@@ -458,13 +474,13 @@ index a4783d7efa..2c9a1420b9 100644
  void DevToolsWindow::ActivateInspectedTab() {
    content::WebContents* inspected_web_contents = GetInspectedWebContents();
    if (!inspected_web_contents) {
-@@ -1827,7 +1869,9 @@ void DevToolsWindow::ActivateWindow() {
+@@ -1827,7 +1878,9 @@ void DevToolsWindow::ActivateWindow() {
      return;
    }
  #if BUILDFLAG(IS_ANDROID)
 -  NOTIMPLEMENTED();
 +  if (!owned_main_web_contents_) {
-+    main_web_contents_->Activate();
++    ActivateFrontendTab(main_web_contents_);
 +  }
  #else
    if (is_docked_ && GetInspectedBrowserWindow()) {
