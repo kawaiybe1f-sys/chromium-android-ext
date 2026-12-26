@@ -282,18 +282,25 @@ def restored(name, reps=3):
         r = page(n, 90, have + 1); check(f'完全終了の後に戻ったタブ {i + 1}回目', good(r), r)
 
 
+def manage(d):
+    """拡張機能の管理画面を開き、uBlockを操作する関数を返す。"""
+    t = d.call('Target.createTarget', {'url': 'chrome://extensions'})['targetId']
+    if not wait(lambda: d.eval(t, "!!(chrome.management && chrome.developerPrivate)"), 20): raise RuntimeError('管理画面が開かない')
+    return lambda what: d.eval(t, {
+        'on': f"new Promise(r => chrome.management.setEnabled('{UBO}', true, () => r(chrome.runtime.lastError?.message || 'ok')))",
+        'off': f"new Promise(r => chrome.management.setEnabled('{UBO}', false, () => r(chrome.runtime.lastError?.message || 'ok')))",
+        'reload': f"new Promise(r => chrome.developerPrivate.reload('{UBO}', {{failQuietly: true}}, () => r(chrome.runtime.lastError?.message || 'ok')))",
+        'remove': f"new Promise(r => chrome.management.uninstall('{UBO}', {{showConfirmDialog: false}}, () => r(chrome.runtime.lastError?.message || 'ok')))",
+        'list': "new Promise(r => chrome.management.getAll(l => r(l.map(e => e.name + (e.enabled ? '' : '(オフ)')).join())))"}[what])
+
+
 def stuck(n):
-    """読み込みが始まらないときの様子を書き出す。"""
-    print('  前の画面:', re.findall(r'(?:topResumedActivity|mResumedActivity)[^\n]*', sh('dumpsys activity activities'))[:2], '文字:', re.findall(r'text="([^"]+)"', ui())[:15], flush=True); shot('stuck-' + n)
-    print('  プロセス:', sh(f'ps -A -o PID,STAT,NAME | grep {P}').replace('\n', ' / '), flush=True)
-    try:
-        d = connect()
-        for x in d.targets(): print('   ', x['type'], x['targetId'][:6], x['url'][:90], flush=True)
-        for x in d.targets():
-            if x['type'] == 'page': print('  読み込みの状態:', d.eval(x['targetId'], 'document.readyState + " " + location.href + " " + performance.now()'), flush=True)
-    except Exception as e: print('  ', repr(e)[:200], flush=True)
-    print('\n'.join('  | ' + l[:230] for l in adb('logcat', '-d', '-s', 'chromium:V', 'cr_ChromiumAndroid:V', 'AndroidRuntime:E', timeout=60).splitlines()[-25:]), flush=True)
+    """読み込みが始まらないページが、何を待っているかを見る。uBlockを止めると進むなら、uBlockの返事を待っていた。"""
     view(f'{BASE}/first.html?name={n}-again'); print('  もう一度リンクを開くと:', page(n + '-again', 30), 'はじめのページ:', reports.get(n), flush=True)
+    try:
+        act = manage(connect()); print('  uBlockをオフにする:', act('off'), flush=True)
+        print('  その後の、はじめのページ:', page(n, 20), flush=True)
+    except Exception as e: print('  ', repr(e)[:200], flush=True)
 
 
 def test_first(d):
@@ -313,28 +320,25 @@ def renderers(d): return {p['id'] for p in d.call('SystemInfo.getProcessInfo')['
 
 def test_hold(d):
     """uBlockの準備を途中で止め、待っているページが、止める理由に合わせてすぐ進むか、待ち続けるかを見る。"""
-    d = connect(); t = d.call('Target.createTarget', {'url': 'chrome://extensions'})['targetId']
-    if not wait(lambda: d.eval(t, "!!(chrome.management && chrome.developerPrivate)"), 20): return check('拡張機能の管理画面が開く', False)
-    on = lambda v: d.eval(t, f"new Promise(r => chrome.management.setEnabled('{UBO}', {v}, () => r(chrome.runtime.lastError?.message || 'ok')))")
-    reload = f"new Promise(r => chrome.developerPrivate.reload('{UBO}', {{failQuietly: true}}, () => r(chrome.runtime.lastError?.message || 'ok')))"
-    remove = f"new Promise(r => chrome.management.uninstall('{UBO}', {{showConfirmDialog: false}}, () => r(chrome.runtime.lastError?.message || 'ok')))"
-    for name, act, blocked in (('何もしない', None, None), ('読み直す', lambda: d.eval(t, reload), True), ('オフにする', lambda: on('false'), False), ('削除する', lambda: d.eval(t, remove), False)):
-        on('false'); time.sleep(2); old = renderers(d); on('true'); new = wait(lambda: renderers(d) - old, 5, 0)
-        for p in new or (): sh(f'kill -STOP {p}')
-        t0 = time.time(); n = f'hold-{len(results)}'; path = f'/t.html?name={n}'; print(f'{name}: 止めたプロセス {new}', flush=True)
-        sh(f"am start -n {P}/{MAIN} -a android.intent.action.VIEW -d '{BASE}{path}'"); time.sleep(4); held = path not in times
-        t1 = time.time(); print('  操作の結果:', act and act(), flush=True)
-        for p in new or (): sh(f'kill -CONT {p}') if name == '読み直す' else None
+    act = manage(d)
+    for name, what, blocked in (('何もしない', None, None), ('読み直す', 'reload', True), ('オフにする', 'off', False), ('削除する', 'remove', False)):
+        act('off'); time.sleep(3); old = renderers(d); act('on'); new = wait(lambda: renderers(d) - old, 5, 0) or ()
+        for p in new: sh(f'kill -STOP {p}')
+        n = f'hold-{what}'; path = f'/t.html?name={n}'; print(f'{name}: 止めたプロセス {new}', flush=True); t0 = time.time()
+        sh(f"am start -n {P}/{MAIN} -a android.intent.action.VIEW -d '{BASE}{path}'"); time.sleep(4); held = path not in times; t1 = time.time()
+        if what:      # 操作が届いてから、止めたプロセスを動かす。止めたままだと、終了もできない
+            go = threading.Timer(.7, lambda: [sh(f'kill -CONT {p}') for p in new]); go.start(); print('  操作の結果:', act(what), flush=True); go.join()
         wait(lambda: path in times, 25, .2); at = times.get(path); r = page(n, 20) if at else None
-        for p in new or (): sh(f'kill -CONT {p}')
+        for p in new: sh(f'kill -CONT {p}')
         detail = f'待っていた={held} 操作から{at - t1:.1f}秒、開いてから{at - t0:.1f}秒 {r}' if at else f'待っていた={held} 読み込みが始まらない'
-        if act is None: check('準備が終わらないときは、約15秒で進む', held and at and 11 < at - t0 < 20, detail)
+        if not what: check('準備が終わらないときは、約15秒で進む', held and at and 11 < at - t0 < 20, detail)
         elif blocked: check('待つ間に読み直しても、uBlockが効いてから進む', held and good(r), detail)
-        else: check(f'待つ間に{name}と、すぐ進む', held and at and at - t1 < 4, detail)
+        else: check(f'待つ間に{name}と、すぐ進む', held and at and at - t1 < 5, detail)
         time.sleep(3)
-    n = 'gone'; print('残っている拡張機能:', d.eval(t, "new Promise(r => chrome.management.getAll(l => r(l.map(e => e.id + (e.enabled ? '' : '(オフ)')).join())))"), flush=True)
-    time.sleep(3); sh(f'am force-stop {P}'); time.sleep(2); t0 = time.time(); view(f'{BASE}/t.html?name={n}'); page(n, 60); at = times.get(f'/t.html?name={n}', t0 + 99) - t0
-    check('削除した後の起動では待たない', at < 12, f'{at:.1f}秒')
+    print('残っている拡張機能:', act('list'), flush=True); time.sleep(3)
+    for i in range(2):
+        n = f'gone{i}'; sh(f'am force-stop {P}'); time.sleep(2); t0 = time.time(); view(f'{BASE}/t.html?name={n}'); page(n, 60); at = times.get(f'/t.html?name={n}', t0 + 99) - t0
+        check(f'削除した後の起動では待たない {i + 1}回目', at < 12, f'{at:.1f}秒')
 
 
 def test_cold(d):

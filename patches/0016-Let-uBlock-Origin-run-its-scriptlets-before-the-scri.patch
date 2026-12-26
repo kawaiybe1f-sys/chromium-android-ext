@@ -107,7 +107,7 @@ index f6a9482268..0c855c445d 100644
    // Reloads an extension if it is on the terminated list.
    void ReloadIfTerminated(content::RenderFrameHost* render_frame_host);
 diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
-index c95efe94f5..e39f95735a 100644
+index 83e170335b..b21dd620f0 100644
 --- a/chrome/browser/extensions/ublock_origin_gate.cc
 +++ b/chrome/browser/extensions/ublock_origin_gate.cc
 @@ -6,8 +6,10 @@
@@ -121,14 +121,12 @@ index c95efe94f5..e39f95735a 100644
  #include "base/functional/bind.h"
  #include "base/logging.h"
  #include "base/task/sequenced_task_runner.h"
-@@ -16,12 +18,17 @@
+@@ -16,10 +18,15 @@
  #include "content/public/browser/navigation_handle.h"
  #include "content/public/browser/navigation_throttle.h"
  #include "content/public/browser/navigation_throttle_registry.h"
 +#include "content/public/browser/render_frame_host.h"
  #include "content/public/browser/web_contents.h"
- #include "extensions/browser/disable_reason.h"
- #include "extensions/browser/extension_prefs.h"
  #include "extensions/browser/extension_util.h"
 +#include "extensions/browser/extension_web_contents_observer.h"
 +#include "extensions/browser/process_manager.h"
@@ -139,7 +137,7 @@ index c95efe94f5..e39f95735a 100644
  #include "extensions/common/ublock_origin.h"
  #include "url/gurl.h"
  
-@@ -111,6 +118,52 @@ void UblockOriginGate::MaybeCreateAndAddThrottle(
+@@ -109,6 +116,52 @@ void UblockOriginGate::MaybeCreateAndAddThrottle(
    registry.AddThrottle(std::move(throttle));
  }
  
@@ -192,7 +190,7 @@ index c95efe94f5..e39f95735a 100644
  void UblockOriginGate::OnInstallStarted() {
    Close();
  }
-@@ -122,6 +175,8 @@ void UblockOriginGate::OnInstallFailed() {
+@@ -120,6 +173,8 @@ void UblockOriginGate::OnInstallFailed() {
  void UblockOriginGate::Shutdown() {
    registry_observation_.Reset();
    EventRouter::Get(context_)->UnregisterObserver(this);
@@ -201,8 +199,8 @@ index c95efe94f5..e39f95735a 100644
    timer_.Stop();
    throttles_.clear();
    weak_factory_.InvalidateWeakPtrs();
-@@ -153,6 +208,38 @@ void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
-   Open();
+@@ -146,6 +201,38 @@ void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
+   }
  }
  
 +void UblockOriginGate::OnExtensionHostDestroyed(ExtensionHost* host) {
@@ -240,7 +238,7 @@ index c95efe94f5..e39f95735a 100644
  void UblockOriginGate::OnListenerAdded(const EventListenerInfo& details) {
    if (!IsUblockOrigin(details.extension_id) || details.is_lazy ||
        details.browser_context != context_) {
-@@ -171,6 +258,24 @@ bool UblockOriginGate::RunsHere(const Extension& extension) const {
+@@ -164,6 +251,24 @@ bool UblockOriginGate::RunsHere(const Extension& extension) const {
            util::IsIncognitoEnabled(&extension, context_));
  }
  
@@ -266,7 +264,7 @@ index c95efe94f5..e39f95735a 100644
    listens_to_navigations_ = false;
    timer_.Start(FROM_HERE, kTimeout, this, &UblockOriginGate::OnTimeout);
 diff --git a/chrome/browser/extensions/ublock_origin_gate.h b/chrome/browser/extensions/ublock_origin_gate.h
-index 643cc54405..4c10a8237a 100644
+index 50f51cf4b7..ffcc6ed5a8 100644
 --- a/chrome/browser/extensions/ublock_origin_gate.h
 +++ b/chrome/browser/extensions/ublock_origin_gate.h
 @@ -5,15 +5,22 @@

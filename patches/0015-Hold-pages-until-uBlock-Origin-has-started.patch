@@ -18,13 +18,13 @@ Co-Authored-By: Claude <noreply@anthropic.com>
  .../bundled_ublock_origin_loader.cc           |  10 +
  .../extensions/external_provider_manager.cc   |   7 +
  ...browser_context_keyed_service_factories.cc |   2 +
- .../browser/extensions/ublock_origin_gate.cc  | 205 ++++++++++++++++++
+ .../browser/extensions/ublock_origin_gate.cc  | 198 ++++++++++++++++++
  .../browser/extensions/ublock_origin_gate.h   | 104 +++++++++
- .../extensions/ublock_origin_gate_factory.cc  |  59 +++++
+ .../extensions/ublock_origin_gate_factory.cc  |  59 ++++++
  .../extensions/ublock_origin_gate_factory.h   |  45 ++++
  extensions/common/BUILD.gn                    |   1 +
  extensions/common/ublock_origin.h             |  25 +++
- 11 files changed, 465 insertions(+)
+ 11 files changed, 458 insertions(+)
  create mode 100644 chrome/browser/extensions/ublock_origin_gate.cc
  create mode 100644 chrome/browser/extensions/ublock_origin_gate.h
  create mode 100644 chrome/browser/extensions/ublock_origin_gate_factory.cc
@@ -166,10 +166,10 @@ index 78d6005af0..040d84854a 100644
  #if BUILDFLAG(ENABLE_PLUGINS)
 diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
 new file mode 100644
-index 0000000000..c95efe94f5
+index 0000000000..83e170335b
 --- /dev/null
 +++ b/chrome/browser/extensions/ublock_origin_gate.cc
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,198 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -189,8 +189,6 @@ index 0000000000..c95efe94f5
 +#include "content/public/browser/navigation_throttle.h"
 +#include "content/public/browser/navigation_throttle_registry.h"
 +#include "content/public/browser/web_contents.h"
-+#include "extensions/browser/disable_reason.h"
-+#include "extensions/browser/extension_prefs.h"
 +#include "extensions/browser/extension_util.h"
 +#include "extensions/common/extension.h"
 +#include "extensions/common/extension_set.h"
@@ -309,20 +307,15 @@ index 0000000000..c95efe94f5
 +void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
 +                                           const Extension* extension,
 +                                           UnloadedExtensionReason reason) {
-+  if (!IsUblockOrigin(extension->id())) {
-+    return;
-+  }
-+  // uBlock Origin reloads itself once after it has been installed. The registrar
-+  // loads it again before it returns, so check afterwards whether it did.
-+  if (reason == UnloadedExtensionReason::DISABLE && timer_.IsRunning() &&
-+      ExtensionPrefs::Get(context_)->HasDisableReason(
-+          extension->id(), disable_reason::DISABLE_RELOAD)) {
++  // A request that started now could still be sent to the background page that is
++  // about to go, and would wait for its answer for good. So let go of the pages
++  // once everyone has heard of this. By then, uBlock Origin may be back: it
++  // reloads itself once after it has been installed.
++  if (IsUblockOrigin(extension->id()) && timer_.IsRunning()) {
 +    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-+        FROM_HERE, base::BindOnce(&UblockOriginGate::OpenUnlessReloaded,
++        FROM_HERE, base::BindOnce(&UblockOriginGate::OpenUnlessLoaded,
 +                                  weak_factory_.GetWeakPtr()));
-+    return;
 +  }
-+  Open();
 +}
 +
 +void UblockOriginGate::OnListenerAdded(const EventListenerInfo& details) {
@@ -357,7 +350,7 @@ index 0000000000..c95efe94f5
 +  }
 +}
 +
-+void UblockOriginGate::OpenUnlessReloaded() {
++void UblockOriginGate::OpenUnlessLoaded() {
 +  const ExtensionSet& extensions =
 +      ExtensionRegistry::Get(context_)->enabled_extensions();
 +  if (std::ranges::none_of(extensions,
@@ -377,7 +370,7 @@ index 0000000000..c95efe94f5
 +}  // namespace extensions
 diff --git a/chrome/browser/extensions/ublock_origin_gate.h b/chrome/browser/extensions/ublock_origin_gate.h
 new file mode 100644
-index 0000000000..643cc54405
+index 0000000000..50f51cf4b7
 --- /dev/null
 +++ b/chrome/browser/extensions/ublock_origin_gate.h
 @@ -0,0 +1,104 @@
@@ -465,7 +458,7 @@ index 0000000000..643cc54405
 +  bool RunsHere(const Extension& extension) const;
 +  void Close();
 +  void Open();
-+  void OpenUnlessReloaded();
++  void OpenUnlessLoaded();
 +  void OnTimeout();
 +
 +  const raw_ptr<content::BrowserContext> context_;
