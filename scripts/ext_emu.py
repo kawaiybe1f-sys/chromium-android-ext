@@ -352,6 +352,7 @@ def test_hold(d):
         n = f'hold-{what}'; path = f'/t.html?name={n}'; print(f'{name}: 止めたプロセス {new}', flush=True); t0 = time.time()
         sh(f"am start -n {P}/{MAIN} -a android.intent.action.VIEW -d '{BASE}{path}'"); time.sleep(2 if what == 'remove' else 4); held = path not in times; t1 = time.time()
         if what == 'remove':      # 確かめる画面が出るので、別の口で頼み、出たボタンを押す
+            d.call('Target.activateTarget', {'targetId': next(t['targetId'] for t in d.targets() if t['type'] == 'page' and t['url'].startswith('chrome://extensions'))}); time.sleep(1)
             threading.Thread(target=lambda: wait(lambda: act('remove'), 1), daemon=True).start()
             at = wait(lambda: bounds(ui(), 'text="(?:Remove|REMOVE)"'), 10, 0); print('  確かめる画面のボタン:', at, flush=True); t1 = time.time()
             if at: sh(f'input tap {at[0]} {at[1]}')
@@ -365,7 +366,7 @@ def test_hold(d):
         elif blocked: check('待つ間に読み直しても、uBlockが効いてから進む', held and good(r), detail)
         else: check(f'待つ間に{name}と、すぐ進む', held and at and at - t1 < 5, detail)
         time.sleep(3)
-    print('残っている拡張機能:', manage(connect())('list'), flush=True); time.sleep(3)
+    left = manage(connect())('list'); print('残っている拡張機能:', left, flush=True); check('削除できた（前の項目の前提）', 'uBlock' not in left); time.sleep(3)
     for i in range(2):
         n = f'gone{i}'; sh(f'am force-stop {P}'); time.sleep(2); t0 = time.time(); view(f'{BASE}/t.html?name={n}'); page(n, 60); at = times.get(f'/t.html?name={n}', t0 + 99) - t0
         check(f'削除した後の起動では待たない {i + 1}回目', at < 12, f'{at:.1f}秒')
@@ -377,6 +378,10 @@ def test_cold(d):
 
 def test_typed(d):
     cold('アドレスバー', 'typed', typed)      # input text は英数字しか打てない
+
+
+def test_press3(d):
+    for _ in range(3): test_press(connect())
 
 
 def test_press(d):
