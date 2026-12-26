@@ -245,7 +245,7 @@ def typed(url):
         if not node: break
         x, y = bounds(node, '.'); sh(f'input tap {x} {y}')
         if not wait(lambda: 'id/url_bar"' in (bar() or '') and 'focused="true"' in bar(), 8, 0): continue
-        sh('input keyevent --longpress DEL'); sh("input text '" + url + "'"); node = bar() or ''
+        sh('input keyevent MOVE_END' + ' DEL' * 90); sh("input text '" + url + "'"); node = bar() or ''
         got = re.search(r'text="([^"]*)"', node); print('  アドレスバーの文字:', got and got[1], flush=True)
         if got and got[1].startswith(url): sh('input keyevent ENTER'); return
         sh('input keyevent BACK')
