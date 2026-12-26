@@ -361,7 +361,6 @@ def main():
     for w in which:
         print(f'=== {w}', flush=True)
         try: adb('forward', '--remove-all'); d = connect(); globals()['test_' + w](d)
-            if w == 'setup' and not all(r[1] for r in results): break
         except Exception as e:
             check(f'{w}の途中で止まった', False, repr(e)[:400]); shot('error-' + w)
             if w == 'setup': break      # フィルターを入れられないと、後の結果に意味がない
