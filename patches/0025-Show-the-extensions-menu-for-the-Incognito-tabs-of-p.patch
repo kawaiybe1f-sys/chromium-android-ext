@@ -1,0 +1,436 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 16:22:44 +0000
+Subject: [PATCH 25/25] Show the extensions menu for the Incognito tabs of
+ phones
+
+The phone toolbar is shared by regular and Incognito tabs. Give it a
+second extensions menu, for the Incognito profile, for as long as there
+is an Incognito session.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../AppMenuPropertiesDelegateImpl.java        |   3 +-
+ .../browser/toolbar/ToolbarManager.java       | 210 ++++++++++++++----
+ .../android/toolbar/java/res/values/ids.xml   |   1 +
+ .../browser/toolbar/top/ToolbarLayout.java    |   9 +
+ .../browser/toolbar/top/ToolbarPhone.java     |  37 ++-
+ .../toolbar/top/TopToolbarCoordinator.java    |  11 +
+ 6 files changed, 215 insertions(+), 56 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
+index acda4e9af6..45f5fb6128 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/app/appmenu/AppMenuPropertiesDelegateImpl.java
+@@ -615,13 +615,12 @@ public abstract class AppMenuPropertiesDelegateImpl implements AppMenuProperties
+ 
+     /**
+      * Returns whether to offer the extensions menu in the app menu. On phones that would only take
+-     * up space while the toolbar shows a button for it, and the menu isn't available in Incognito.
++     * up space while the toolbar shows a button for it.
+      */
+     protected boolean shouldShowExtensionsMenuItem() {
+         if (mIsTablet) return true;
+         Profile profile = getProfileFromTabModel();
+         return profile != null
+-                && !mTabModelSelector.getCurrentModel().isIncognito()
+                 && !UserPrefs.get(profile).getBoolean(Pref.PIN_EXTENSIONS_MENU_BUTTON);
+     }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+index b02b951991..3128ab7fcf 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java
+@@ -30,6 +30,7 @@ import android.view.View.OnClickListener;
+ import android.view.View.OnLongClickListener;
+ import android.view.ViewGroup;
+ import android.view.ViewStub;
++import android.widget.LinearLayout;
+ 
+ import androidx.activity.BackEventCompat;
+ import androidx.annotation.IdRes;
+@@ -236,6 +237,7 @@ import org.chromium.chrome.browser.ui.bottombar.BottomBarEducationDialogCoordina
+ import org.chromium.chrome.browser.ui.bottombar.BottomBarHostManager;
+ import org.chromium.chrome.browser.ui.bottombar.BottomBarMetrics;
+ import org.chromium.chrome.browser.ui.bottombar.BottomBarUtils;
++import org.chromium.chrome.browser.ui.browser_window.AndroidBrowserWindowObserver;
+ import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask;
+ import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTaskFeatureKey;
+ import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
+@@ -474,6 +476,9 @@ public class ToolbarManager
+     private @MonotonicNonNull BackButtonCoordinator mBackButtonCoordinator;
+     private @MonotonicNonNull ForwardButtonCoordinator mForwardButtonCoordinator;
+     private @Nullable ExtensionsToolbarCoordinator mExtensionsToolbarCoordinator;
++    // Only for phones, where regular and Incognito tabs share the toolbar.
++    private @Nullable ExtensionsToolbarCoordinator mIncognitoExtensionsToolbarCoordinator;
++    private @Nullable AndroidBrowserWindowObserver mIncognitoWindowObserver;
+ 
+     private @Nullable DownloadToolbarButtonController mDownloadToolbarButtonController;
+     private @Nullable DownloadTrayCoordinator mDownloadTrayCoordinator;
+@@ -2777,58 +2782,29 @@ public class ToolbarManager
+             if (task != null) {
+                 Profile currentProfile =
+                         assertNonNull(mTabModelSelector.getCurrentModel().getProfile());
+-                // The phone toolbar has no extensions menu in Incognito, so one for the regular
+-                // profile is enough. It also outlives an Incognito session that was restored.
+-                Profile tabModelProfile =
+-                        mToolbarLayout instanceof ToolbarTablet
+-                                ? currentProfile
+-                                : currentProfile.getOriginalProfile();
+-                // Register as an Activity-scoped feature of {@link ChromeAndroidTask}. This ensures
+-                // its C++ UnownedUserData objects are destroyed prior to the host (BWI) when a
+-                // Profile is destroyed on mobile Android. Explicit destruction in
+-                // ToolbarManager.destroy() is also preserved for standard Activity teardown.
+-                Runnable cleanup =
+-                        () -> {
+-                            if (mToolbar != null) {
+-                                mToolbar.setExtensionsToolbarCoordinator(null);
+-                            }
+-                            mExtensionsToolbarCoordinator = null;
+-                        };
++                boolean isTablet = mToolbarLayout instanceof ToolbarTablet;
+                 mExtensionsToolbarCoordinator =
+-                        (ExtensionsToolbarCoordinator)
+-                                task.addFeature(
+-                                        new ChromeAndroidTaskFeatureKey(
+-                                                ExtensionsToolbarCoordinator.class,
+-                                                tabModelProfile,
+-                                                (ActivityWindowAndroid) mWindowAndroid),
+-                                        () ->
+-                                                ExtensionsToolbarCoordinator.maybeCreate(
+-                                                        mActivity,
+-                                                        extensionsToolbarStub,
+-                                                        mWindowAndroid,
+-                                                        task,
+-                                                        tabModelProfile,
+-                                                        mActivityTabProvider.asObservable(),
+-                                                        mTabCreatorManager.getTabCreator(false),
+-                                                        getBrowsingModeThemeColorProvider(),
+-                                                        // The phone toolbar places its location
+-                                                        // bar by hand, so only its buttons can
+-                                                        // take part in transitions.
+-                                                        mToolbarLayout instanceof ToolbarTablet
+-                                                                ? mToolbarLayout
+-                                                                : (ViewGroup)
+-                                                                        extensionsToolbarStub
+-                                                                                .getParent(),
+-                                                        contextMenuPopulatorFactory,
+-                                                        selectionDropdownMenuDelegate,
+-                                                        mTabModelSelector,
+-                                                        mModalDialogManagerSupplier.get(),
+-                                                        cleanup,
+-                                                        this::enterDraftingNoFocusOrEndInput,
+-                                                        /* isWebApp= */ false));
++                        createExtensionsToolbar(
++                                task,
++                                // The phone toolbar is shared by regular and Incognito tabs, so it
++                                // gets an extensions menu for each kind.
++                                isTablet ? currentProfile : currentProfile.getOriginalProfile(),
++                                extensionsToolbarStub,
++                                contextMenuPopulatorFactory,
++                                selectionDropdownMenuDelegate,
++                                () -> {
++                                    if (mToolbar != null) {
++                                        mToolbar.setExtensionsToolbarCoordinator(null);
++                                    }
++                                    mExtensionsToolbarCoordinator = null;
++                                });
+                 if (mExtensionsToolbarCoordinator != null) {
+                     mToolbar.setExtensionsToolbarCoordinator(mExtensionsToolbarCoordinator);
+                 }
++                if (!isTablet) {
++                    observeIncognitoWindow(
++                            task, contextMenuPopulatorFactory, selectionDropdownMenuDelegate);
++                }
+             }
+         }
+ 
+@@ -3294,6 +3270,15 @@ public class ToolbarManager
+             mExtensionsToolbarCoordinator.destroy();
+             mExtensionsToolbarCoordinator = null;
+         }
++        if (mIncognitoExtensionsToolbarCoordinator != null) {
++            mIncognitoExtensionsToolbarCoordinator.destroy();
++            mIncognitoExtensionsToolbarCoordinator = null;
++        }
++        if (mIncognitoWindowObserver != null) {
++            ChromeAndroidTask task = mChromeAndroidTaskSupplier.get();
++            if (task != null) task.removeAndroidBrowserWindowObserver(mIncognitoWindowObserver);
++            mIncognitoWindowObserver = null;
++        }
+ 
+         if (mCallbackController != null) {
+             mCallbackController.destroy();
+@@ -4231,9 +4216,138 @@ public class ToolbarManager
+      *     if extensions are not supported on this build.
+      */
+     public @Nullable ExtensionsToolbarCoordinator getExtensionsToolbarCoordinator() {
++        if (mIncognitoWindowObserver != null
++                && mTabModelSelector != null
++                && mTabModelSelector.isIncognitoSelected()) {
++            return mIncognitoExtensionsToolbarCoordinator;
++        }
+         return mExtensionsToolbarCoordinator;
+     }
+ 
++    /** Creates the extensions toolbar of a profile in place of {@code stub}. */
++    private @Nullable ExtensionsToolbarCoordinator createExtensionsToolbar(
++            ChromeAndroidTask task,
++            Profile profile,
++            ViewStub stub,
++            @Nullable ContextMenuPopulatorFactory contextMenuPopulatorFactory,
++            @Nullable SelectionDropdownMenuDelegate selectionDropdownMenuDelegate,
++            Runnable onRemoved) {
++        boolean isTablet = mToolbarLayout instanceof ToolbarTablet;
++        // The phone toolbar places its location bar by hand, so only its buttons can take part in
++        // transitions.
++        ViewGroup rootView = isTablet ? mToolbarLayout : (ViewGroup) stub.getParent();
++        NullableObservableSupplier<Tab> currentTabSupplier = mActivityTabProvider.asObservable();
++        if (!isTablet) {
++            // Tabs of the other kind belong to the other extensions toolbar.
++            currentTabSupplier =
++                    currentTabSupplier.createDerivedNullable(
++                            (@Nullable Tab tab) ->
++                                    tab != null && profile.equals(tab.getProfile()) ? tab : null);
++        }
++        NullableObservableSupplier<Tab> tabSupplier = currentTabSupplier;
++        // Register as an Activity-scoped feature of {@link ChromeAndroidTask}. This ensures its C++
++        // UnownedUserData objects are destroyed prior to the host (BWI) when a Profile is destroyed
++        // on mobile Android. Explicit destruction in ToolbarManager.destroy() is also preserved for
++        // standard Activity teardown.
++        return (ExtensionsToolbarCoordinator)
++                task.addFeature(
++                        new ChromeAndroidTaskFeatureKey(
++                                ExtensionsToolbarCoordinator.class,
++                                profile,
++                                (ActivityWindowAndroid) mWindowAndroid),
++                        () ->
++                                ExtensionsToolbarCoordinator.maybeCreate(
++                                        mActivity,
++                                        stub,
++                                        mWindowAndroid,
++                                        task,
++                                        profile,
++                                        tabSupplier,
++                                        mTabCreatorManager.getTabCreator(
++                                                !isTablet && profile.isOffTheRecord()),
++                                        getBrowsingModeThemeColorProvider(),
++                                        rootView,
++                                        contextMenuPopulatorFactory,
++                                        selectionDropdownMenuDelegate,
++                                        assertNonNull(mTabModelSelector),
++                                        assertNonNull(mModalDialogManagerSupplier.get()),
++                                        onRemoved,
++                                        this::enterDraftingNoFocusOrEndInput,
++                                        /* isWebApp= */ false));
++    }
++
++    /**
++     * Gives the phone toolbar an extensions menu for Incognito tabs, for as long as there is an
++     * Incognito session.
++     */
++    private void observeIncognitoWindow(
++            ChromeAndroidTask task,
++            @Nullable ContextMenuPopulatorFactory contextMenuPopulatorFactory,
++            @Nullable SelectionDropdownMenuDelegate selectionDropdownMenuDelegate) {
++        View regularContainer = mToolbarLayout.findViewById(R.id.extensions_toolbar_container);
++        if (regularContainer == null) return;
++        ViewGroup parent = (ViewGroup) regularContainer.getParent();
++        ActivityWindowAndroid window = (ActivityWindowAndroid) mWindowAndroid;
++
++        Callback<Profile> addToolbar =
++                (profile) -> {
++                    if (!profile.isOffTheRecord()
++                            || mIncognitoExtensionsToolbarCoordinator != null) {
++                        return;
++                    }
++                    ViewStub stub = new ViewStub(mActivity);
++                    stub.setInflatedId(R.id.incognito_extensions_toolbar_container);
++                    parent.addView(
++                            stub,
++                            parent.indexOfChild(regularContainer) + 1,
++                            new LinearLayout.LayoutParams(
++                                    (LinearLayout.LayoutParams)
++                                            regularContainer.getLayoutParams()));
++                    mIncognitoExtensionsToolbarCoordinator =
++                            createExtensionsToolbar(
++                                    task,
++                                    profile,
++                                    stub,
++                                    contextMenuPopulatorFactory,
++                                    selectionDropdownMenuDelegate,
++                                    () -> {
++                                        if (mToolbar != null) {
++                                            mToolbar.setIncognitoExtensionsToolbarCoordinator(
++                                                    null);
++                                        }
++                                        mIncognitoExtensionsToolbarCoordinator = null;
++                                        View container =
++                                                parent.findViewById(
++                                                        R.id.incognito_extensions_toolbar_container);
++                                        if (container != null) parent.removeView(container);
++                                    });
++                    if (mIncognitoExtensionsToolbarCoordinator == null) {
++                        parent.removeView(stub);
++                        return;
++                    }
++                    mToolbar.setIncognitoExtensionsToolbarCoordinator(
++                            mIncognitoExtensionsToolbarCoordinator);
++                };
++
++        mIncognitoWindowObserver =
++                new AndroidBrowserWindowObserver() {
++                    @Override
++                    public void onBrowserWindowAdded(AndroidBrowserWindowInfo windowInfo) {
++                        if (windowInfo.mActivityWindowAndroid == window) {
++                            addToolbar.onResult(windowInfo.mProfile);
++                        }
++                    }
++
++                    // ChromeAndroidTask removes the extensions toolbar along with the window.
++                    @Override
++                    public void onBrowserWindowRemoved(AndroidBrowserWindowInfo windowInfo) {}
++                };
++        task.addAndroidBrowserWindowObserver(mIncognitoWindowObserver);
++        for (Profile profile : task.getValidProfilesForActivity(window)) {
++            addToolbar.onResult(profile);
++        }
++    }
++
+     /**
+      * Returns the mAdjustedToolbarThemeColorProvider if non-null, otherwise returns the
+      * mToolbarThemeColorProvider.
+diff --git a/chrome/browser/ui/android/toolbar/java/res/values/ids.xml b/chrome/browser/ui/android/toolbar/java/res/values/ids.xml
+index 25606a6918..be496caf3c 100644
+--- a/chrome/browser/ui/android/toolbar/java/res/values/ids.xml
++++ b/chrome/browser/ui/android/toolbar/java/res/values/ids.xml
+@@ -55,4 +55,5 @@ found in the LICENSE file.
+     <item type="id" name="new_tab_menu_id" />
+     <item type="id" name="new_window_menu_id" />
+     <!-- go/keep-sorted end -->
++    <item type="id" name="incognito_extensions_toolbar_container" />
+ </resources>
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarLayout.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarLayout.java
+index fc6e6009d4..7605a5496d 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarLayout.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarLayout.java
+@@ -226,6 +226,15 @@ public abstract class ToolbarLayout extends FrameLayout
+     public void setExtensionsToolbarCoordinator(
+             @Nullable ExtensionsToolbarCoordinator extensionsToolbarCoordinator) {}
+ 
++    /**
++     * Sets the {@link ExtensionsToolbarCoordinator} to use while Incognito tabs are shown, if they
++     * share the toolbar with regular tabs.
++     *
++     * @param extensionsToolbarCoordinator The {@link ExtensionsToolbarCoordinator} to be set.
++     */
++    public void setIncognitoExtensionsToolbarCoordinator(
++            @Nullable ExtensionsToolbarCoordinator extensionsToolbarCoordinator) {}
++
+     /**
+      * @param overlay The coordinator for the texture version of the top toolbar.
+      */
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+index b70c2ad28e..4682a7da49 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -49,6 +49,7 @@ import android.widget.ImageView;
+ import androidx.annotation.ColorInt;
+ import androidx.annotation.DimenRes;
+ import androidx.annotation.DrawableRes;
++import androidx.annotation.IdRes;
+ import androidx.annotation.IntDef;
+ import androidx.annotation.VisibleForTesting;
+ import androidx.core.content.ContextCompat;
+@@ -166,6 +167,7 @@ public class ToolbarPhone extends ToolbarLayout
+ 
+     private ViewGroup mToolbarButtonsContainer;
+     private @Nullable PhoneExtensionsButtons mExtensionsButtons;
++    private @Nullable PhoneExtensionsButtons mIncognitoExtensionsButtons;
+     private @MonotonicNonNull OptionalButtonCoordinator mOptionalButtonCoordinator;
+     // Non-null after inflation occurs.
+     private ImageView mHomeButton;
+@@ -535,18 +537,37 @@ public class ToolbarPhone extends ToolbarLayout
+     @Override
+     public void setExtensionsToolbarCoordinator(
+             @Nullable ExtensionsToolbarCoordinator extensionsToolbarCoordinator) {
+-        View container = findViewById(R.id.extensions_toolbar_container);
+         mExtensionsButtons =
+-                extensionsToolbarCoordinator == null || container == null
+-                        ? null
+-                        : new PhoneExtensionsButtons(extensionsToolbarCoordinator, container);
++                createExtensionsButtons(
++                        extensionsToolbarCoordinator, R.id.extensions_toolbar_container);
+         updateExtensionsButtonsVisibility();
+         ViewUtils.requestLayout(this, "ToolbarPhone.setExtensionsToolbarCoordinator");
+     }
+ 
++    @Override
++    public void setIncognitoExtensionsToolbarCoordinator(
++            @Nullable ExtensionsToolbarCoordinator extensionsToolbarCoordinator) {
++        mIncognitoExtensionsButtons =
++                createExtensionsButtons(
++                        extensionsToolbarCoordinator, R.id.incognito_extensions_toolbar_container);
++        updateExtensionsButtonsVisibility();
++        ViewUtils.requestLayout(this, "ToolbarPhone.setIncognitoExtensionsToolbarCoordinator");
++    }
++
++    private @Nullable PhoneExtensionsButtons createExtensionsButtons(
++            @Nullable ExtensionsToolbarCoordinator coordinator, @IdRes int containerId) {
++        View container = findViewById(containerId);
++        return coordinator == null || container == null
++                ? null
++                : new PhoneExtensionsButtons(coordinator, container);
++    }
++
+     private void updateExtensionsButtonsVisibility() {
+-        // The buttons belong to the regular profile.
+-        if (mExtensionsButtons != null) mExtensionsButtons.setVisible(!isIncognitoBranded());
++        boolean isIncognito = isIncognitoBranded();
++        if (mExtensionsButtons != null) mExtensionsButtons.setVisible(!isIncognito);
++        if (mIncognitoExtensionsButtons != null) {
++            mIncognitoExtensionsButtons.setVisible(isIncognito);
++        }
+     }
+ 
+     @Override
+@@ -725,6 +746,7 @@ public class ToolbarPhone extends ToolbarLayout
+             return;
+         }
+         if (mExtensionsButtons != null) mExtensionsButtons.allocateWidth();
++        if (mIncognitoExtensionsButtons != null) mIncognitoExtensionsButtons.allocateWidth();
+         if (!mDisableLocationBarRelayout) {
+             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+ 
+@@ -1732,6 +1754,9 @@ public class ToolbarPhone extends ToolbarLayout
+         if (mExtensionsButtons != null) {
+             mExtensionsButtons.draw(mToolbarButtonsContainer, canvas);
+         }
++        if (mIncognitoExtensionsButtons != null) {
++            mIncognitoExtensionsButtons.draw(mToolbarButtonsContainer, canvas);
++        }
+ 
+         // Draw the tab stack button and associated text if necessary.
+         ToggleTabStackButtonCoordinator tabSwitcherButtonCoordinator =
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/TopToolbarCoordinator.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/TopToolbarCoordinator.java
+index 0234075dff..32ba8ace14 100644
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/TopToolbarCoordinator.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/TopToolbarCoordinator.java
+@@ -632,6 +632,17 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
+         mToolbarLayout.setExtensionsToolbarCoordinator(extensionsToolbarCoordinator);
+     }
+ 
++    /**
++     * Sets the {@link ExtensionsToolbarCoordinator} to use while Incognito tabs are shown, if they
++     * share the toolbar with regular tabs.
++     *
++     * @param extensionsToolbarCoordinator The {@link ExtensionsToolbarCoordinator} to be set.
++     */
++    public void setIncognitoExtensionsToolbarCoordinator(
++            @Nullable ExtensionsToolbarCoordinator extensionsToolbarCoordinator) {
++        mToolbarLayout.setIncognitoExtensionsToolbarCoordinator(extensionsToolbarCoordinator);
++    }
++
+     /** Returns the color of the hairline drawn underneath the toolbar. */
+     public @ColorInt int getToolbarHairlineColor() {
+         return mToolbarLayout.getToolbarHairlineColor();

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 16:18:39 +0000
-Subject: [PATCH 23/24] Let extensions work with the Incognito tabs of phones
+Subject: [PATCH 23/25] Let extensions work with the Incognito tabs of phones
 
 On phones, regular and Incognito tabs share an Activity, but only the
 profile that is current at start got its extension window. Incognito tabs
