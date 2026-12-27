@@ -637,6 +637,7 @@ def test_devtools(d, inject=None):
     def press(name, target=prompt, hit='pointerdown cm-'):
         """キーボードが出て指の位置がずれることがある。狙った所に届くまで、3回まで押し直す。"""
         for i in range(3):
+            if 'cm-' not in hit: d.eval(dt, "(() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; a && a.blur(); getSelection().removeAllRanges(); })()"); time.sleep(3)      # キーボードと前のメニューを消す
             d.eval(dt, 'seen.length = 0'); m = longpress(d, dt, target, name); tell(name)
             if any(e.startswith(hit) for e in told[0]): break
             print('  狙った所に届いていないので、押し直す', flush=True); time.sleep(1)
