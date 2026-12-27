@@ -35,6 +35,10 @@ jobs:
         with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
       - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
       - run: timeout 2400 scripts/stage.sh fetch
+      - name: ソースの変更が今のパッチの分だけかを確かめる
+        run: |
+          cd /cr/src; git status --porcelain -uall --ignore-submodules=all | cut -c4- | sort -u > /tmp/changed; grep -hoP '^\+\+\+ b/\K\S+' /tmp/all-patches/*.patch | sort -u > /tmp/want
+          echo "変わったファイル $(wc -l < /tmp/changed)、パッチのファイル $(wc -l < /tmp/want)"; echo "パッチにない変更:"; comm -23 /tmp/changed /tmp/want | head -20; echo "今の日時が付いたファイル:"; sort -t"$(printf '\t')" -k3 /cr/state/mtimes.tsv | tail -12
       - id: b
         run: |
           bash scripts/apk-dist.sh configure; cd /cr/src; s=third_party/siso/cipd/siso
