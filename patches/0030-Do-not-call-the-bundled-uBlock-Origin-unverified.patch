@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 05:21:51 +0000
+Subject: [PATCH 30/31] Do not call the bundled uBlock Origin unverified
+
+The Safety Check on chrome://extensions told the user to review it, as it does
+not come from the Chrome Web Store. The app brings it along and checks its
+hash when it is built.
+---
+ .../extensions/bundled_ublock_origin_loader.cc        |  7 +++++++
+ .../browser/extensions/bundled_ublock_origin_loader.h |  6 ++++++
+ .../extensions/extension_safety_check_utils.cc        | 11 +++++++++++
+ 3 files changed, 24 insertions(+)
+
+diff --git a/chrome/browser/extensions/bundled_ublock_origin_loader.cc b/chrome/browser/extensions/bundled_ublock_origin_loader.cc
+index 9d65db2307..b92677ee15 100644
+--- a/chrome/browser/extensions/bundled_ublock_origin_loader.cc
++++ b/chrome/browser/extensions/bundled_ublock_origin_loader.cc
+@@ -31,6 +31,7 @@
+ #include "extensions/browser/extension_prefs.h"
+ #include "extensions/browser/pref_names.h"
+ #include "extensions/buildflags/buildflags.h"
++#include "extensions/common/extension.h"
+ #include "extensions/common/manifest_constants.h"
+ #include "extensions/common/mojom/manifest.mojom-shared.h"
+ #include "extensions/common/ublock_origin.h"
+@@ -120,6 +121,12 @@ bool BundledUblockOriginLoader::ShouldProvide(Profile* profile) {
+          !extension_prefs->GetInstalledExtensionInfo(kStoreId);
+ }
+ 
++// static
++bool BundledUblockOriginLoader::IsBundledCopy(const Extension& extension) {
++  return extension.id() == BUILDFLAG(UBLOCK_ORIGIN_ID) &&
++         extension.location() == mojom::ManifestLocation::kExternalPref;
++}
++
+ // static
+ void BundledUblockOriginLoader::MaybeAllowInIncognito(Profile* profile) {
+   ExtensionPrefs* extension_prefs = ExtensionPrefs::Get(profile);
+diff --git a/chrome/browser/extensions/bundled_ublock_origin_loader.h b/chrome/browser/extensions/bundled_ublock_origin_loader.h
+index 43ec2a03f6..83bbc26c0b 100644
+--- a/chrome/browser/extensions/bundled_ublock_origin_loader.h
++++ b/chrome/browser/extensions/bundled_ublock_origin_loader.h
+@@ -16,6 +16,8 @@ class PrefRegistrySyncable;
+ 
+ namespace extensions {
+ 
++class Extension;
++
+ // Installs the uBlock Origin package that ships inside the APK, and upgrades it
+ // when a newer app brings a newer package. It is not brought back once the user
+ // has removed it, and it stays out of the way of a copy that the user has
+@@ -33,6 +35,10 @@ class BundledUblockOriginLoader : public ExternalLoader {
+   // there.
+   static bool ShouldProvide(Profile* profile);
+ 
++  // Whether `extension` is the copy that this loader installed, and not one that
++  // the user added.
++  static bool IsBundledCopy(const Extension& extension);
++
+   // ExternalLoader:
+   void StartLoading() override;
+ 
+diff --git a/chrome/browser/extensions/extension_safety_check_utils.cc b/chrome/browser/extensions/extension_safety_check_utils.cc
+index 5e61e9e45c..377e4bb6bb 100644
+--- a/chrome/browser/extensions/extension_safety_check_utils.cc
++++ b/chrome/browser/extensions/extension_safety_check_utils.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/extensions/extension_safety_check_utils.h"
+ 
+ #include "chrome/browser/extensions/api/developer_private/developer_private_api.h"
++#include "chrome/browser/extensions/bundled_ublock_origin_buildflags.h"
+ #include "chrome/browser/extensions/cws_info_service_factory.h"
+ #include "chrome/browser/extensions/extension_management.h"
+ #include "chrome/common/chrome_features.h"
+@@ -19,6 +20,10 @@
+ #include "extensions/buildflags/buildflags.h"
+ #include "ui/base/l10n/l10n_util.h"
+ 
++#if BUILDFLAG(ENABLE_BUNDLED_UBLOCK_ORIGIN)
++#include "chrome/browser/extensions/bundled_ublock_origin_loader.h"
++#endif
++
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ namespace extensions {
+@@ -122,6 +127,12 @@ bool SafetyCheckShouldShowOffstoreExtension(
+   if (extension.location() == mojom::ManifestLocation::kCommandLine) {
+     return false;
+   }
++#if BUILDFLAG(ENABLE_BUNDLED_UBLOCK_ORIGIN)
++  // It comes with the app. The other warnings still apply to it.
++  if (BundledUblockOriginLoader::IsBundledCopy(extension)) {
++    return false;
++  }
++#endif
+   // Calculate if the extension triggers an off-store extension warning such as
+   // extensions that are no longer on the Chrome Web Store.
+   if (Manifest::IsUnpackedLocation(extension.location())) {
