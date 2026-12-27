@@ -606,7 +606,7 @@ def words(name):
 
 def longpress(d, target, selector, name):
     """画面の実際の位置で長押しし、出た編集メニューの文字と位置を返す。"""
-    x, y, ratio = d.eval(target, f"(() => {{ const e = {selector}; if (!location.href.startsWith('devtools:')) e.scrollIntoView({{block: 'center'}}); const r = e.getBoundingClientRect(); return [r.x + Math.min(60, r.width / 2), r.y + r.height / 2, devicePixelRatio]; }})()")
+    x, y, ratio = d.eval(target, f"(() => {{ const e = {selector}; if (!location.href.startsWith('devtools:')) e.scrollIntoView({{block: 'center'}}); const r = e.getBoundingClientRect(); return [r.x + Math.min(60, r.width / 2) - visualViewport.offsetLeft, r.y + r.height / 2 - visualViewport.offsetTop, devicePixelRatio]; }})()")
     top = re.search(r'control_container"[^>]*bounds="\[\d+,\d+\]\[\d+,(\d+)\]"', ui()); px, py = int(x * ratio), int((int(top[1]) if top else 250) + y * ratio); before = popup()
     sh(f'input swipe {px} {py} {px} {py} 1500'); time.sleep(2); w = popup(); t = words(name); menu = [r for r in t if re.fullmatch('Paste|PASTE|Select|SELECT|all|ALL|Cut|CUT|Copy|COPY', r[0])]
     print('  長押しの位置:', (x, y, ratio), (px, py), '浮いた窓:', before, w, '文字:', [r[0] for r in t][:60], flush=True)
@@ -634,22 +634,21 @@ def test_devtools(d, inject=None):
     d.eval(dt, """(() => { window.seen = []; for (const t of ['pointerdown', 'pointercancel', 'pointerup', 'contextmenu', 'focusin', 'focusout', 'paste']) addEventListener(t, e => { const p = e.composedPath()[0]; seen.push([t, p.className || p.nodeName, e.defaultPrevented, Math.round(e.x), Math.round(e.y)].join(' ')); }, true); addEventListener('contextmenu', e => seen.push('戻り ' + e.defaultPrevented)); })()""")
     told = [[]]
     def tell(n): told[0] = d.eval(dt, "seen.splice(0).concat('焦点 ' + (() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a && (a.className || a.nodeName); })())"); print('  知らせ', n, told[0], flush=True)
-    def tap(target):
-        """先に1回軽く押す。キーボードが出て、アドレスバーの位置も決まる。"""
-        x, y, r = d.eval(dt, f"(() => {{ const q = {target}.getBoundingClientRect(); return [q.x + Math.min(60, q.width / 2), q.y + q.height / 2, devicePixelRatio]; }})()")
-        top = int(re.search(r'control_container"[^>]*bounds="\[\d+,\d+\]\[\d+,(\d+)\]"', ui())[1]); sh(f'input tap {int(x * r)} {int(top + y * r)}'); time.sleep(3)
-
     def press(name, target=prompt, hit='pointerdown cm-'):
-        """アドレスバーが動いて指の位置がずれることがある。狙った所に届くまで、3回まで押し直す。"""
+        """キーボードが出て指の位置がずれることがある。狙った所に届くまで、3回まで押し直す。"""
         for i in range(3):
-            tap(target); d.eval(dt, 'seen.length = 0'); m = longpress(d, dt, target, name); tell(name)
+            d.eval(dt, 'seen.length = 0'); m = longpress(d, dt, target, name); tell(name)
             if any(e.startswith(hit) for e in told[0]): break
             print('  狙った所に届いていないので、押し直す', flush=True); time.sleep(1)
         return m
     # 開発者ツールは、初めて貼り付けるときに警告を出して止める。その警告の指示どおりに打つと、次から貼り付けられる
     m = press('devtools-first'); at = next((r for r in m if r[0] in ('Paste', 'PASTE')), None); w = ''
     if at: sh(f'input tap {at[1]} {at[2]}'); time.sleep(3); w = d.eval(dt, f"{deep}('#console-messages')?.innerText") or ''; w = w if 'allow pasting' in w else ''; print('  貼り付けの警告:', w[:400].replace('\n', ' '), flush=True)
-    if w: sh("input text 'allow%spasting'"); time.sleep(1); sh('input keyevent ENTER'); time.sleep(3)
+    if w:
+        sh("input text 'allow%spasting'"); time.sleep(1)
+        for _ in range(3):      # 1回目のENTERは、候補を選ぶだけのことがある
+            sh('input keyevent ENTER'); time.sleep(2)
+            if not d.eval(dt, f'{prompt}.innerText').strip(): break
     tell('警告の後'); shot('devtools-before'); m = press('devtools-press'); check('コンソールの入力行の長押しで、編集メニューが出る', m, m)
     at = next((r for r in m if r[0] in ('Paste', 'PASTE')), None)
     if at: sh(f'input tap {at[1]} {at[2]}'); time.sleep(2)
