@@ -827,7 +827,7 @@ def main():
     adb('reverse', f'tcp:{PORT}', f'tcp:{PORT}'); view('about:blank'); time.sleep(10)
     which = sys.argv[2:] or ['setup', 'normal', 'press', 'incognito', 'reopen', 'window', 'media', 'names', 'cold', 'typed', 'late', 'devtools', 'codecs', 'crash', 'crashoff']
     for w in which:
-        print(f'=== {w}', flush=True)
+        print(f'=== {w}', '端末の時刻', sh('date +%H:%M:%S'), flush=True)
         try: adb('forward', '--remove-all'); d = connect(); globals()['test_' + w](d)
         except Exception as e:
             check(f'{w}の途中で止まった', False, repr(e)[:400]); shot('error-' + w); print(''.join(traceback.format_tb(e.__traceback__)[-6:]), flush=True)
@@ -840,7 +840,10 @@ def main():
     for n, ok, detail in results: print('  ' + ('○' if ok else '×'), n)
     json.dump(results, open(f'{OUT}/results.json', 'w'), ensure_ascii=False, indent=1)
     log = [l for l in adb('logcat', '-d', timeout=120).splitlines() if re.search(r'FATAL|Fatal signal|AssertionError|DCHECK|Check failed|ActivityManager: Reason:|\(\d+\): .*backtrace|ANR in', l)]
-    if any('ANR in' in l for l in log): print('=== 応答なしのときのメインスレッド'); print(sh('for f in $(ls -t /data/anr/* | head -2); do sed -n \'/^"main" prio/,/^$/p\' $f | head -70 | cut -c1-150; done'))
+    if any('ANR in' in l for l in log):
+        full = adb('logcat', '-d', timeout=120).splitlines(); at = next(i for i, l in enumerate(full) if 'ANR in' in l); print('=== 応答なしの前後')
+        near = [l for l in full[max(0, at - 1500):at + 60] if re.search(r'ANR|Reason|Choreographer|Skipped|Looper|InputDispatcher|not responding|Davey|chromium|cr_|WindowManager|lowmemory|Killing|input ', l)]; print('\n'.join(l[:230] for l in near[-70:]))
+        print('=== 応答なしのときのメインスレッド'); print(sh('for f in $(ls -t /data/anr/* | head -2); do sed -n \'/^"main" prio/,/^$/p\' $f | head -70 | cut -c1-150; done'))
     print('=== 落ちた記録'); print('\n'.join(l[:240] for l in log[:40]))
 
 
