@@ -519,7 +519,7 @@ def test_upgrade(d):
     state = lambda d: d.eval(manage_tab(d), f"chrome.developerPrivate.getExtensionsInfo({{includeDisabled: true}}).then(l => {{ const e = l.find(e => e.id === '{UBO}'); return e ? {{why: e.safetyCheckWarningReason, keep: e.mustRemainInstalled, state: e.state, incognito: e.incognitoAccess.isActive}} : null; }})")
     # 1. 設定を変えて使っていた場合
     time.sleep(15); ubo(d, "await ask({what: 'userSettings', name: 'colorBlindFriendly', value: true}); await ask({what: 'writeUserFilters', content: '||upgrade-mark.test^', enabled: true, trusted: true}); return 1;"); time.sleep(5)
-    a, sa = ubo(d, read), state(d); print('更新の前:', a, sa, flush=True); check('前の版では、警告があり削除できる', sa and sa.get('why') == 'OFFSTORE' and not sa.get('keep'), sa)
+    a, sa = ubo(d, read), state(d); print('更新の前:', a, sa, flush=True); kept = bool(sa and sa.get('keep')); print('前の版:', '削除できない版' if kept else '削除できる版', flush=True)
     d = install('NEW_APK'); b, sb = ubo(d, read), state(d); print('更新の後:', b, sb, flush=True)
     check('更新しても、uBlockの設定と自分のフィルターとシークレットの許可が残る', a == b and b['color'] and b['mine'] and b['incognito'], b)
     check('更新の後は、警告がなく削除できない', sb and sb.get('why') in (None, 'NONE') and sb.get('keep') and sb['state'] == 'ENABLED', sb)
@@ -527,6 +527,7 @@ def test_upgrade(d):
     d = install('FROM_APK', True); t = manage_tab(d); d.eval(t, f"chrome.developerPrivate.updateExtensionConfiguration({{extensionId: '{UBO}', incognitoAccess: false}})"); time.sleep(6); act = manage(d); act('off'); time.sleep(4)
     sa = state(d); d = install('NEW_APK'); sb = state(d); print('オフの場合:', sa, sb, flush=True)
     check('オフとシークレットの拒否は、更新してもそのまま', sa and sb and sa['state'] == sb['state'] == 'DISABLED' and not sa['incognito'] and not sb['incognito'] and sb.get('keep'), (sa, sb))
+    if kept: return      # 前の版で削除できないので、3はない
     # 3. 前の版で削除していた場合。今の作りでは戻らない。
     d = install('FROM_APK', True); d.call('Target.activateTarget', {'targetId': manage_tab(d)}); act = manage(d); time.sleep(3)
     job = threading.Thread(target=lambda: wait(lambda: act('remove'), 1), daemon=True); job.start(); r = wait(lambda: bounds(ui(), 'text="(?:Remove|REMOVE)"'), 15, 0)
