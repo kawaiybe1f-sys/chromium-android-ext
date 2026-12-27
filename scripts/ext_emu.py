@@ -632,23 +632,30 @@ def test_devtools(d, inject=None):
         tab = deep + "('#tab-console, [aria-label=\"Console\"][role=tab]')"; print('  コンソールへ切り替える:', d.eval(dt, f"(() => {{ const e = {tab}; if (!e) return 'なし'; e.dispatchEvent(new MouseEvent('mousedown', {{bubbles: true, button: 0}})); e.click(); return e.id; }})()"), flush=True)
     if not wait(lambda: d.eval(dt, f'!!{prompt}'), 20): shot('devtools-none'); return check('コンソールの入力行がある', False, d.eval(dt, 'document.body.innerText.slice(0, 300)'))
     d.eval(dt, """(() => { window.seen = []; for (const t of ['pointerdown', 'pointercancel', 'pointerup', 'contextmenu', 'focusin', 'focusout', 'paste']) addEventListener(t, e => { const p = e.composedPath()[0]; seen.push([t, p.className || p.nodeName, e.defaultPrevented, Math.round(e.x), Math.round(e.y)].join(' ')); }, true); addEventListener('contextmenu', e => seen.push('戻り ' + e.defaultPrevented)); })()""")
-    tell = lambda n: print('  知らせ', n, d.eval(dt, "seen.splice(0).concat('焦点 ' + (() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a && (a.className || a.nodeName); })())"), flush=True)
+    told = [[]]
+    def tell(n): told[0] = d.eval(dt, "seen.splice(0).concat('焦点 ' + (() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a && (a.className || a.nodeName); })())"); print('  知らせ', n, told[0], flush=True)
+    def press(name, target=prompt, hit='pointerdown cm-'):
+        """アドレスバーが動いて指の位置がずれることがある。狙った所に届くまで、3回まで押し直す。"""
+        for i in range(3):
+            d.eval(dt, 'seen.length = 0'); m = longpress(d, dt, target, name); tell(name)
+            if any(e.startswith(hit) for e in told[0]): break
+            print('  狙った所に届いていないので、押し直す', flush=True); time.sleep(1)
+        return m
     # 開発者ツールは、初めて貼り付けるときに警告を出して止める。その警告の指示どおりに打つと、次から貼り付けられる
-    m = longpress(d, dt, prompt, 'devtools-first'); at = next((r for r in m if r[0] in ('Paste', 'PASTE')), None); w = ''; tell('1回目')
+    m = press('devtools-first'); at = next((r for r in m if r[0] in ('Paste', 'PASTE')), None); w = ''
     if at: sh(f'input tap {at[1]} {at[2]}'); time.sleep(3); w = d.eval(dt, f"{deep}('#console-messages')?.innerText") or ''; w = w if 'allow pasting' in w else ''; print('  貼り付けの警告:', w[:400].replace('\n', ' '), flush=True)
     if w: sh("input text 'allow%spasting'"); time.sleep(1); sh('input keyevent ENTER'); time.sleep(3)
-    tell('警告の後'); shot('devtools-before'); m = longpress(d, dt, prompt, 'devtools-press'); tell('2回目'); check('コンソールの入力行の長押しで、編集メニューが出る', m, m)
+    tell('警告の後'); shot('devtools-before'); m = press('devtools-press'); check('コンソールの入力行の長押しで、編集メニューが出る', m, m)
     at = next((r for r in m if r[0] in ('Paste', 'PASTE')), None)
     if at: sh(f'input tap {at[1]} {at[2]}'); time.sleep(2)
     a = d.eval(dt, f'{prompt}.innerText'); check('編集メニューから貼り付けられる', at and '6*7' in a, a); shot('devtools-paste')
     sh('input keyevent ENTER'); time.sleep(2); a = d.eval(dt, deep + "('.console-user-command-result')?.innerText"); print('  貼り付けた式の結果:', a, flush=True)
-    m = longpress(d, dt, prompt, 'devtools-empty'); check('空の入力行でも、編集メニューが出る', m, m)
+    m = press('devtools-empty'); check('空の入力行でも、編集メニューが出る', m, m)
     print('  入力行の親:', d.eval(dt, f"(() => {{ const r = []; for (let n = {prompt}; n && r.length < 14; n = n.parentNode || n.host) r.push(n.nodeName + (n.id ? '#' + n.id : '') + '.' + (n.className || '')); return r.join(' < '); }})()"), flush=True)
-    tell('空')
     # 開発者ツールが自分のメニューを出す所は、今までどおりか
-    soft = lambda: d.eval(dt, f"{deep}('.soft-context-menu')?.innerText"); m = longpress(d, dt, deep + "('.console-user-command, .console-message-text, .console-message')", 'devtools-soft'); check('結果の行の長押しでは、開発者ツールのメニューが出る', soft(), soft())
+    soft = lambda: d.eval(dt, f"{deep}('.soft-context-menu')?.innerText"); m = press('devtools-soft', deep + "('.console-user-command, .console-message-text, .console-message')", 'pointerdown'); check('結果の行の長押しでは、開発者ツールのメニューが出る', soft(), soft())
     f = deep + "('input[type=text], input:not([type]), [contenteditable].toolbar-input-prompt, .toolbar-input-prompt')"
-    if d.eval(dt, f'!!{f}'): m = longpress(d, dt, f, 'devtools-filter'); tell('絞り込み'); check('絞り込みの欄でも、編集メニューが出る', m, m)
+    if d.eval(dt, f'!!{f}'): m = press('devtools-filter', f, 'pointerdown toolbar-input'); check('絞り込みの欄でも、編集メニューが出る', m, m)
     else: print('  絞り込みの欄が見つからない', flush=True)
     check('落ちていない', pid())
 
