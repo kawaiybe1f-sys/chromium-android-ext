@@ -15,9 +15,10 @@ echo "Android $(adb shell getprop ro.build.version.release)、画面: $(adb shel
 case " $* " in *" codecs "*|*" vdiag "*|"  ")      # H.264とAACの、短い試験の動画をその場で作る
   sudo apt-get install -y -q ffmpeg > /dev/null 2>&1; export MP4="$HOME/real.mp4"
   ffmpeg -v error -y -f lavfi -i testsrc=size=640x360:rate=30 -f lavfi -i sine=frequency=440 -t 10 -c:v libx264 -profile:v high -level 3.1 -pix_fmt yuv420p -g 30 -c:a aac -ac 2 -movflags +frag_keyframe+empty_moov+default_base_moof "$MP4"; ls -l "$MP4"
+  [[ " $* " != *" vdiag "* ]] || ffmpeg -v error -y -i "$MP4" -c:v libx264 -profile:v baseline -bf 0 -refs 1 -pix_fmt yuv420p -g 30 -c:a copy -movflags +frag_keyframe+empty_moov+default_base_moof "${MP4%.mp4}.base.mp4"
   [[ " $* " != *" vdiag "* ]] || ffmpeg -v error -y -i "$MP4" -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 300k -c:a libopus "${MP4%.mp4}.webm";;
 esac
-case " $* " in *" devtools "*|*" dtdiag "*|"  ") sudo apt-get install -y -q tesseract-ocr > /dev/null 2>&1;; esac      # 画面の写真から、メニューの文字を読む
+case " $* " in *" devtools "*|*" dtdiag "*|*" devtoolsjs "*|"  ") sudo apt-get install -y -q tesseract-ocr > /dev/null 2>&1;; esac      # 画面の写真から、メニューの文字を読む
 export NEW_APK="$apk" ABI="$abi" FROM_APK="${FROM_APK:-}"      # FROM_APKがあれば先に入れ、upgradeの試験で$apkを上書きする
 adb install --abi "$abi" "${FROM_APK:-$apk}" 2>&1 | tail -1; adb root > /dev/null; adb wait-for-device
 adb shell pm grant $p android.permission.POST_NOTIFICATIONS 2> /dev/null; adb shell settings put global hide_error_dialogs 1; adb logcat -G 16M; adb logcat -c

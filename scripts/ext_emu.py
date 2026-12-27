@@ -79,6 +79,7 @@ class Server(BaseHTTPRequestHandler):
         elif u.path == '/codecs.html': body = CODECS
         elif u.path == '/edit.html': body = '<!DOCTYPE html><meta name="viewport" content="width=device-width"><textarea id="t" style="width:90%;height:200px;font-size:20px">hello</textarea>'
         elif u.path == '/real.webm': kind, body = 'video/webm', open(os.environ['MP4'].replace('.mp4', '.webm'), 'rb').read()
+        elif u.path == '/real.base.mp4': kind, body = 'video/mp4', open(os.environ['MP4'].replace('.mp4', '.base.mp4'), 'rb').read()
         elif u.path == '/real.mp4': kind, body = 'video/mp4', open(os.environ['MP4'], 'rb').read()
         elif u.path in ('/ubtblocked.js', '/pogoadkit.js'): kind, body = 'text/javascript', 'window.blockedRan = true;'
         elif u.path == '/report': reports.setdefault(q.pop('name'), []).append(q)
@@ -612,7 +613,10 @@ def longpress(d, target, selector, name):
     return menu if w else []
 
 
-def test_devtools(d):
+def test_devtoolsjs(d): test_devtools(d, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'devtools-edit-menu-try.js')).read())
+
+
+def test_devtools(d, inject=None):
     """開発者ツールの入力行を長押しすると、編集メニューが出て、貼り付けられるか。"""
     url = f'{BASE}/edit.html'; view(url); t = wait(lambda: next((t for t in d.targets() if t['url'] == url), None), 30)['targetId']; time.sleep(3)
     m = longpress(d, t, 'document.getElementById("t")', 'edit-page'); check('比べる物: ふつうのページの入力欄では、編集メニューが出る', m, m)
@@ -621,6 +625,7 @@ def test_devtools(d):
     dt = wait(lambda: next((t for t in d.targets() if t['url'].startswith('devtools://')), None), 40)
     if not dt: return check('開発者ツールの画面がある', False, [t['url'][:60] for t in d.targets()])
     dt = dt['targetId']; time.sleep(8)
+    if inject: d.eval(dt, '{' + inject + '} 1')
     deep = """(sel => { const walk = n => { if (n.nodeType === 1 && n.matches(sel) && n.getBoundingClientRect().height) return n; for (const c of [...n.childNodes, ...(n.shadowRoot ? [n.shadowRoot] : [])]) { const r = walk(c); if (r) return r; } return null; }; return walk(document.body); })"""
     prompt = deep + "('.console-prompt .cm-content, #console-prompt .cm-content, .cm-content')"
     if not wait(lambda: d.eval(dt, f'!!{prompt}'), 5):
@@ -631,8 +636,15 @@ def test_devtools(d):
     if at: sh(f'input tap {at[1]} {at[2]}'); time.sleep(2)
     a = d.eval(dt, f'{prompt}.innerText'); check('編集メニューから貼り付けられる', at and '6*7' in a, a); shot('devtools-paste')
     sh('input keyevent ENTER'); time.sleep(2); a = d.eval(dt, deep + "('.console-user-command-result')?.innerText"); print('  貼り付けた式の結果:', a, flush=True)
-    m = longpress(d, dt, prompt, 'devtools-empty'); check('空の入力行でも、編集メニューが出る', m, m); check('落ちていない', pid())
-    sh('input keyevent BACK')
+    m = longpress(d, dt, prompt, 'devtools-empty'); check('空の入力行でも、編集メニューが出る', m, m)
+    print('  入力行の親:', d.eval(dt, f"(() => {{ const r = []; for (let n = {prompt}; n && r.length < 14; n = n.parentNode || n.host) r.push(n.nodeName + (n.id ? '#' + n.id : '') + '.' + (n.className || '')); return r.join(' < '); }})()"), flush=True)
+    if m: sh('input keyevent BACK'); time.sleep(1)
+    f = deep + "('input[type=text], input:not([type]), [contenteditable].toolbar-input-prompt, .toolbar-input-prompt')"
+    if d.eval(dt, f'!!{f}'): m = longpress(d, dt, f, 'devtools-filter'); check('絞り込みの欄でも、編集メニューが出る', m, m); sh('input keyevent BACK') if m else None; time.sleep(1)
+    else: print('  絞り込みの欄が見つからない', flush=True)
+    # 開発者ツールが自分のメニューを出す所は、今までどおりか
+    soft = lambda: d.eval(dt, f"{deep}('.soft-context-menu')?.innerText"); m = longpress(d, dt, deep + "('.console-user-command, .console-message-text, .console-message')", 'devtools-soft'); check('結果の行の長押しでは、開発者ツールのメニューが出る', soft(), soft())
+    check('落ちていない', pid()); sh('input keyevent BACK')
 
 
 def test_dtdiag(d):
@@ -661,7 +673,7 @@ def test_vdiag(d):
     cl = '/data/local/tmp/chrome-command-line'; before = sh(f'cat {cl}')
     for flag in ('', '--disable-accelerated-video-decode'):
         sh(f"echo '{before} {flag}' > {cl}"); sh(f'am force-stop {P}'); time.sleep(2); view('about:blank'); time.sleep(12); adb('forward', '--remove-all'); d = connect()
-        for f in ('mp4', 'webm'):
+        for f in ('mp4', 'base.mp4', 'webm'):
             adb('logcat', '-c'); u = f'{BASE}/codecs.html?{f}{len(flag)}'; view(u); t = wait(lambda: next((t for t in d.targets() if t['url'] == u), None), 30)['targetId']; wait(lambda: d.eval(t, "typeof judge === 'function'"), 20)
             d.eval(t, f"v.src = '/real.{f}', v.play().then(() => window.ok = 1, e => window.ok = String(e)), 1"); time.sleep(8); shot(f'vdiag-{f}{len(flag)}')
             r = d.eval(t, "[window.ok, v.readyState, v.currentTime, v.getVideoPlaybackQuality().totalVideoFrames, v.webkitVideoDecodedByteCount, v.webkitAudioDecodedByteCount, v.videoWidth, v.error && v.error.message]"); names = re.findall(r'decoder name (\S+?),', adb('logcat', '-d')); print('  結果', flag or 'そのまま', f, r, '復号の部品', names, flush=True)
