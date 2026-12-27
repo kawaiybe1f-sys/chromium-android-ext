@@ -633,6 +633,41 @@ def test_devtools(d):
     sh('input keyevent BACK')
 
 
+def test_dtdiag(d):
+    """開発者ツールの入力行の長押しで、どこまで知らせが届いているかを見る。"""
+    url = f'{BASE}/edit.html'; view(url); t = wait(lambda: next((t for t in d.targets() if t['url'] == url), None), 30)['targetId']; time.sleep(3)
+    menu_tap('開発者ツール|DevTools|Developer tools'); dt = wait(lambda: next((t for t in d.targets() if t['url'].startswith('devtools://')), None), 40)['targetId']; time.sleep(8)
+    deep = """(sel => { const walk = n => { if (n.nodeType === 1 && n.matches(sel) && n.getBoundingClientRect().height) return n; for (const c of [...n.childNodes, ...(n.shadowRoot ? [n.shadowRoot] : [])]) { const r = walk(c); if (r) return r; } return null; }; return walk(document.body); })"""
+    d.eval(dt, f"(() => {{ const e = {deep}('#tab-console'); e.dispatchEvent(new MouseEvent('mousedown', {{bubbles: true, button: 0}})); e.click(); }})()"); time.sleep(4); prompt = deep + "('.cm-content')"
+    print(d.eval(dt, """(() => { window.seen = []; for (const t of ['pointerdown', 'touchstart', 'pointercancel', 'pointerup', 'contextmenu', 'selectionchange', 'blur', 'focusin']) addEventListener(t, e => { const p = e.composedPath()[0]; seen.push([t, p.className || p.nodeName, e.defaultPrevented, e.isTrusted, e.button, e.x, e.y].join(' ')); }, true);
+      addEventListener('contextmenu', e => seen.push('contextmenu戻り ' + e.defaultPrevented)); const h = window.InspectorFrontendHost, d_ = window.DevToolsHost, r = [];
+      for (const [n, o] of [['InspectorFrontendHost', h], ['DevToolsHost', d_]]) { if (!o) { r.push(n + 'なし'); continue; } r.push(n + ' ' + typeof o.showContextMenuAtPoint); const f = o.showContextMenuAtPoint; if (f) try { o.showContextMenuAtPoint = function(...a) { seen.push(n + '.showContextMenuAtPoint ' + a[0] + ',' + a[1] + ' ' + (a[2] || []).map(i => i.label).join('/') + ' ' + (a[3] && a[3].nodeName)); return f.apply(this, a); }; } catch (e) { r.push(String(e)); } }
+      return r.join(' | ') + ' hosted=' + (h && h.isHostedMode && h.isHostedMode()) + ' touch=' + navigator.maxTouchPoints; })()"""), flush=True)
+    for name, js in (('そのまま', '1'), ('先に入力行を1回押す', '1'), ('開発者ツールに渡さない', "addEventListener('contextmenu', e => e.stopImmediatePropagation(), true), 1")):
+        if '押す' in name: x, y, r = d.eval(dt, f"(() => {{ const q = {prompt}.getBoundingClientRect(); return [q.x + 40, q.y + q.height / 2, devicePixelRatio]; }})()"); top = int(re.search(r'control_container"[^>]*bounds="\[\d+,\d+\]\[\d+,(\d+)\]"', ui())[1]); sh(f'input tap {int(x * r)} {int(top + y * r)}'); time.sleep(3)
+        d.eval(dt, f'{js}; seen.length = 0'); m = longpress(d, dt, prompt, 'dt-' + str(len(name))); print(f'== {name}: メニュー', m, '知らせ', d.eval(dt, 'seen'), 'ソフトメニュー', d.eval(dt, f"!!{deep}('.soft-context-menu')"), flush=True); sh('input keyevent BACK') if m else None; time.sleep(2)
+    print(d.eval(dt, f"(() => {{ const e = {prompt}, c = e.getBoundingClientRect(); return [c.x, c.y, c.width, c.height, e.isContentEditable, document.elementFromPoint(c.x + 60, c.y + 9).className, visualViewport.scale, getComputedStyle(document.documentElement).zoom].join(); }})()"))
+    check('調べ終わった', True)
+
+
+def test_vdiag(d):
+    """動画の再生が、どの段で止まるかを、返事を待たずに少しずつ見る。"""
+    view(f'{BASE}/codecs.html'); t = wait(lambda: next((t for t in d.targets() if t['url'].endswith('/codecs.html')), None), 30)['targetId']; time.sleep(3)
+    ask = lambda js: print('  ', js[:60], '→', d.eval(t, js), flush=True)
+    ask("v.play().then(() => window.ok = 1, e => window.ok = String(e)), 1")
+    for i in range(6): time.sleep(2); ask("[window.ok, v.readyState, v.networkState, v.currentTime, v.getVideoPlaybackQuality().totalVideoFrames, v.webkitVideoDecodedByteCount, v.webkitAudioDecodedByteCount, v.videoWidth, v.error && v.error.message]")
+    shot('vdiag')
+    try: d.ws.settimeout(15); ask("(() => { const c = new OffscreenCanvas(8, 8).getContext('2d'); c.drawImage(v, 0, 0, 8, 8); return Array.from(c.getImageData(4, 4, 1, 1).data); })()")
+    except Exception as e: print('  canvasへの写しで止まった', repr(e)[:100], flush=True)
+    print('\n'.join(l[:220] for l in adb('logcat', '-d').splitlines() if re.search(r'MediaCodec|goldfish|C2|avc|VideoDecoder|CodecBridge|OMX', l))[-9000:]); check('調べ終わった', True)
+
+
+def renderer_pid(d, target):
+    """プロセスの番号。その中で1.5秒だけ計算させ、一番計算した物を選ぶ。"""
+    ps = renderers(d); used = lambda: {p: sum(map(int, (sh(f'cat /proc/{p}/stat').rsplit(')', 1)[-1].split() + ['0'] * 14)[11:13])) for p in ps}
+    a = used(); d.eval(target, '(() => { const e = Date.now() + 1500; while (Date.now() < e); return 1; })()'); b = used(); return max(ps, key=lambda p: b[p] - a[p])
+
+
 def crash(d, target):
     """プロセスが落ちたのと同じ形で終わらせる。返事は来ない。"""
     s = d.call('Target.attachToTarget', {'targetId': target, 'flatten': True})['sessionId']; d.n += 1
@@ -647,7 +682,9 @@ def backs(d, ctx=None):
 def test_crash(d):
     """uBlockのプロセスを終わらせ、自動で読み直すか、待つか、オフのままか、回数を守るかを見る。"""
     time.sleep(10); t0 = time.time(); used = [0]
-    def kill(d, target): crash(d, target); used[0] += 1
+    def kill(d, target):
+        """端末のメモリー不足で終わらされたときと同じく、すぐ終わらせる。落ちた記録を書く時間がある形はcrash()。"""
+        p = renderer_pid(d, target); print('  終わらせる:', p, sh(f'cat /proc/{p}/cmdline')[:80], flush=True); sh(f'kill -9 {p}'); used[0] += 1
     normal = next(iter(backs(d))); kill(d, normal); t = time.time(); view(f'{BASE}/t.html?name=crash-at-once'); r = marks(page('crash-at-once', 60)); check('落ちた直後に開いたページも、読み直しを待ってから進む', r == 'ooooo', f'{r} {time.time() - t:.1f}秒')
     b = wait(lambda: [k for k in backs(d) if k != normal], 20); check('uBlockが自動で読み直される', b); time.sleep(8)
     # シークレットの方だけが落ちたとき
