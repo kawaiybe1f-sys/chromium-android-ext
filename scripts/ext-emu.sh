@@ -16,6 +16,7 @@ case " $* " in *" codecs "*|"  ")      # H.264とAACの、短い試験の動画�
   sudo apt-get install -y -q ffmpeg > /dev/null 2>&1; export MP4="$HOME/real.mp4"
   ffmpeg -v error -y -f lavfi -i testsrc=size=640x360:rate=30 -f lavfi -i sine=frequency=440 -t 10 -c:v libx264 -profile:v high -level 3.1 -pix_fmt yuv420p -g 30 -c:a aac -ac 2 -movflags +frag_keyframe+empty_moov+default_base_moof "$MP4"; ls -l "$MP4";;
 esac
+case " $* " in *" devtools "*|"  ") sudo apt-get install -y -q tesseract-ocr > /dev/null 2>&1;; esac      # 画面の写真から、メニューの文字を読む
 export NEW_APK="$apk" ABI="$abi" FROM_APK="${FROM_APK:-}"      # FROM_APKがあれば先に入れ、upgradeの試験で$apkを上書きする
 adb install --abi "$abi" "${FROM_APK:-$apk}" 2>&1 | tail -1; adb root > /dev/null; adb wait-for-device
 adb shell pm grant $p android.permission.POST_NOTIFICATIONS 2> /dev/null; adb shell settings put global hide_error_dialogs 1; adb logcat -G 16M; adb logcat -c

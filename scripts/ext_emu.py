@@ -590,21 +590,30 @@ def test_codecs(d):
     r = d.eval(t, 'mse()'); check('少しずつ渡す方式（MSE）でも再生できる', not r.get('error') and r['time'] > 1 and r['frames'] > 10 and r['video'] and r['audio'], r)
 
 
-EDIT = r'text="(?:Paste|PASTE|Select all|SELECT ALL|貼り付け|すべて選択)"'
+def popup():
+    """文字の編集メニューなど、アプリの画面の上に浮いた小さな窓。画面の部品の一覧には出ない。"""
+    return re.findall(r'Window #\d+ Window\{\S+ \S+ ((?:Popup|Floating)\S*)\}', sh('dumpsys window windows'))
 
 
-def longpress(d, target, selector):
-    """画面の実際の位置で長押しし、出た編集メニューの項目を返す。"""
+def words(name):
+    """画面の写真から文字を読み、文字とその中心の位置を返す。"""
+    shot(name); out = subprocess.run(['tesseract', f'{OUT}/{name}.png', '-', '--psm', '11', 'tsv'], capture_output=True, text=True, timeout=60).stdout
+    rows = [r.split('\t') for r in out.splitlines()[1:]]; return [(r[11].strip(), int(r[6]) + int(r[8]) // 2, int(r[7]) + int(r[9]) // 2) for r in rows if len(r) > 11 and r[11].strip()]
+
+
+def longpress(d, target, selector, name):
+    """画面の実際の位置で長押しし、出た編集メニューの文字と位置を返す。"""
     x, y, ratio = d.eval(target, f"(() => {{ const e = {selector}; e.scrollIntoView({{block: 'center'}}); const r = e.getBoundingClientRect(); return [r.x + Math.min(60, r.width / 2), r.y + r.height / 2, devicePixelRatio]; }})()")
-    top = re.search(r'control_container"[^>]*bounds="\[\d+,\d+\]\[\d+,(\d+)\]"', ui()); px, py = int(x * ratio), int((int(top[1]) if top else 250) + y * ratio)
-    print('  長押しの位置:', (x, y, ratio), (px, py), flush=True); sh(f'input swipe {px} {py} {px} {py} 1500'); time.sleep(2); u = ui()
-    return re.findall(r'text="([^"]+)"', u) if re.search(EDIT, u) else [], u
+    top = re.search(r'control_container"[^>]*bounds="\[\d+,\d+\]\[\d+,(\d+)\]"', ui()); px, py = int(x * ratio), int((int(top[1]) if top else 250) + y * ratio); before = popup()
+    sh(f'input swipe {px} {py} {px} {py} 1500'); time.sleep(2); w = popup(); t = words(name); menu = [r for r in t if re.fullmatch('Paste|PASTE|Select|SELECT|all|ALL|Cut|CUT|Copy|COPY', r[0])]
+    print('  長押しの位置:', (x, y, ratio), (px, py), '浮いた窓:', before, w, '文字:', [r[0] for r in t][:60], flush=True)
+    return menu if w else []
 
 
 def test_devtools(d):
     """開発者ツールの入力行を長押しすると、編集メニューが出て、貼り付けられるか。"""
     url = f'{BASE}/edit.html'; view(url); t = wait(lambda: next((t for t in d.targets() if t['url'] == url), None), 30)['targetId']; time.sleep(3)
-    m, _ = longpress(d, t, 'document.getElementById("t")'); shot('edit-page'); check('比べる物: ふつうのページの入力欄では、編集メニューが出る', m, m)
+    m = longpress(d, t, 'document.getElementById("t")', 'edit-page'); check('比べる物: ふつうのページの入力欄では、編集メニューが出る', m, m)
     d.eval(t, "(async () => { const e = document.getElementById('t'); e.value = '6*7'; e.focus(); e.select(); return document.execCommand('copy'); })()"); sh('input keyevent BACK'); time.sleep(1)
     done, seen = menu_tap('開発者ツール|デベロッパー ツール|デベロッパーツール|DevTools|Developer tools'); check('メニューから開発者ツールを開ける', done, seen)
     dt = wait(lambda: next((t for t in d.targets() if t['url'].startswith('devtools://')), None), 40)
@@ -615,12 +624,12 @@ def test_devtools(d):
     if not wait(lambda: d.eval(dt, f'!!{prompt}'), 5):
         tab = deep + "('#tab-console, [aria-label=\"Console\"][role=tab]')"; print('  コンソールへ切り替える:', d.eval(dt, f"(() => {{ const e = {tab}; if (!e) return 'なし'; e.dispatchEvent(new MouseEvent('mousedown', {{bubbles: true, button: 0}})); e.click(); return e.id; }})()"), flush=True)
     if not wait(lambda: d.eval(dt, f'!!{prompt}'), 20): shot('devtools-none'); return check('コンソールの入力行がある', False, d.eval(dt, 'document.body.innerText.slice(0, 300)'))
-    shot('devtools-before'); m, u = longpress(d, dt, prompt); shot('devtools-press'); check('コンソールの入力行の長押しで、編集メニューが出る', m, m)
-    at = bounds(u, r'text="(?:Paste|PASTE|貼り付け)"')
-    if at: sh(f'input tap {at[0]} {at[1]}'); time.sleep(2)
+    shot('devtools-before'); m = longpress(d, dt, prompt, 'devtools-press'); check('コンソールの入力行の長押しで、編集メニューが出る', m, m)
+    at = next((r for r in m if r[0] in ('Paste', 'PASTE')), None)
+    if at: sh(f'input tap {at[1]} {at[2]}'); time.sleep(2)
     a = d.eval(dt, f'{prompt}.innerText'); check('編集メニューから貼り付けられる', at and '6*7' in a, a); shot('devtools-paste')
     sh('input keyevent ENTER'); time.sleep(2); a = d.eval(dt, deep + "('.console-user-command-result')?.innerText"); print('  貼り付けた式の結果:', a, flush=True)
-    m, u = longpress(d, dt, prompt); check('空の入力行でも、編集メニューが出る', m, m); check('落ちていない', pid())
+    m = longpress(d, dt, prompt, 'devtools-empty'); check('空の入力行でも、編集メニューが出る', m, m); check('落ちていない', pid())
     sh('input keyevent BACK')
 
 
