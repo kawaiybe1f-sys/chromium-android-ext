@@ -50,6 +50,18 @@ HEAVY = '''<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="w
 const v = document.createElement('video'), m = new MediaSource(); v.src = URL.createObjectURL(m); document.body.append(v);
 m.addEventListener('sourceopen', () => fetch('/m/mse.webm?%(k)s'));
 fetch('/m/other.json?%(k)s'); setTimeout(() => fetch('/report?name=heavy-%(k)s&width=' + document.getElementById('text').offsetHeight), 6000);</script>'''
+# H.264とAACの動画を、判定と、実際の再生の両方で見る。絵が動いた回数と、音の復号で出た量も数える。
+CODECS = '''<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><video id="v" src="/real.mp4" muted playsinline style="width:100%"></video>
+<script>const T = {h264: 'video/mp4; codecs="avc1.42E01E"', h264high: 'video/mp4; codecs="avc1.640028"', aac: 'audio/mp4; codecs="mp4a.40.2"', both: 'video/mp4; codecs="avc1.64001F, mp4a.40.2"', vp9: 'video/webm; codecs="vp9"', opus: 'audio/webm; codecs="opus"'};
+window.judge = () => Object.fromEntries(Object.entries(T).map(([k, t]) => [k, [v.canPlayType(t), MediaSource.isTypeSupported(t)]]));
+window.run = async () => { let error; try { await v.play(); } catch (e) { error = String(e); } await new Promise(r => setTimeout(r, 5000));
+  const c = new OffscreenCanvas(8, 8).getContext('2d'); let px = null; try { c.drawImage(v, 0, 0, 8, 8); px = Array.from(c.getImageData(4, 4, 1, 1).data); } catch (e) {}
+  return {error, code: v.error && v.error.message, time: v.currentTime, size: [v.videoWidth, v.videoHeight], frames: v.getVideoPlaybackQuality().totalVideoFrames, video: v.webkitVideoDecodedByteCount, audio: v.webkitAudioDecodedByteCount, px}; };
+window.mse = async () => { const m = new MediaSource(), w = document.createElement('video'); w.muted = true; w.src = URL.createObjectURL(m); document.body.append(w);
+  await new Promise(r => m.addEventListener('sourceopen', r)); let error; try { const b = m.addSourceBuffer(T.both); b.appendBuffer(await (await fetch('/real.mp4')).arrayBuffer());
+  await new Promise((r, x) => { b.addEventListener('updateend', r); b.addEventListener('error', () => x('error')); }); await w.play(); await new Promise(r => setTimeout(r, 3000)); } catch (e) { error = String(e); }
+  return {error, time: w.currentTime, frames: w.getVideoPlaybackQuality().totalVideoFrames, video: w.webkitVideoDecodedByteCount, audio: w.webkitAudioDecodedByteCount}; };
+</script>'''
 PNG = bytes.fromhex('89504e470d0a1a0a0000000d4948445200000001000000010806000000'
                     '1f15c4890000000d49444154789c63606060f80f00010401005fe5c34b0000000049454e44ae426082')
 
@@ -64,6 +76,9 @@ class Server(BaseHTTPRequestHandler):
         elif u.path == '/heavy.html': body = HEAVY % {'k': q.get('k', 'x')}
         elif u.path.startswith('/m/'): kind = {'png': 'image/png', 'webp': 'image/webp', 'mp4': 'video/mp4', 'mp3': 'audio/mpeg', 'woff2': 'font/woff2',
                                                'json': 'application/json', 'webm': 'video/webm'}[u.path.rsplit('.', 1)[1]]; body = PNG
+        elif u.path == '/codecs.html': body = CODECS
+        elif u.path == '/edit.html': body = '<!DOCTYPE html><meta name="viewport" content="width=device-width"><textarea id="t" style="width:90%;height:200px;font-size:20px">hello</textarea>'
+        elif u.path == '/real.mp4': kind, body = 'video/mp4', open(os.environ['MP4'], 'rb').read()
         elif u.path in ('/ubtblocked.js', '/pogoadkit.js'): kind, body = 'text/javascript', 'window.blockedRan = true;'
         elif u.path == '/report': reports.setdefault(q.pop('name'), []).append(q)
         self.send_response(200); self.send_header('Content-Type', kind); self.send_header('Cache-Control', 'no-store')
@@ -566,6 +581,92 @@ def test_press(d):
         sh('input keyevent BACK') if 'pointercancel' in seen else None; time.sleep(2)
 
 
+def test_codecs(d):
+    """H.264とAACに対応すると答え、実際に再生できるか。"""
+    view(f'{BASE}/codecs.html'); t = wait(lambda: next((t for t in d.targets() if t['url'].endswith('/codecs.html')), None), 30)['targetId']; time.sleep(3)
+    j = d.eval(t, 'judge()'); print('対応の判定（canPlayType、isTypeSupported）:', j, flush=True)
+    check('H.264とAACに対応すると答える', all(j[k][0] and j[k][1] for k in ('h264', 'h264high', 'aac', 'both')), j)
+    r = d.eval(t, 'run()'); shot('codecs'); check('H.264とAACのmp4を再生できる', not r.get('error') and r['time'] > 2 and r['frames'] > 20 and r['video'] and r['audio'], r)
+    r = d.eval(t, 'mse()'); check('少しずつ渡す方式（MSE）でも再生できる', not r.get('error') and r['time'] > 1 and r['frames'] > 10 and r['video'] and r['audio'], r)
+
+
+EDIT = r'text="(?:Paste|PASTE|Select all|SELECT ALL|貼り付け|すべて選択)"'
+
+
+def longpress(d, target, selector):
+    """画面の実際の位置で長押しし、出た編集メニューの項目を返す。"""
+    x, y, ratio = d.eval(target, f"(() => {{ const e = {selector}; e.scrollIntoView({{block: 'center'}}); const r = e.getBoundingClientRect(); return [r.x + Math.min(60, r.width / 2), r.y + r.height / 2, devicePixelRatio]; }})()")
+    top = re.search(r'control_container"[^>]*bounds="\[\d+,\d+\]\[\d+,(\d+)\]"', ui()); px, py = int(x * ratio), int((int(top[1]) if top else 250) + y * ratio)
+    print('  長押しの位置:', (x, y, ratio), (px, py), flush=True); sh(f'input swipe {px} {py} {px} {py} 1500'); time.sleep(2); u = ui()
+    return re.findall(r'text="([^"]+)"', u) if re.search(EDIT, u) else [], u
+
+
+def test_devtools(d):
+    """開発者ツールの入力行を長押しすると、編集メニューが出て、貼り付けられるか。"""
+    url = f'{BASE}/edit.html'; view(url); t = wait(lambda: next((t for t in d.targets() if t['url'] == url), None), 30)['targetId']; time.sleep(3)
+    m, _ = longpress(d, t, 'document.getElementById("t")'); shot('edit-page'); check('比べる物: ふつうのページの入力欄では、編集メニューが出る', m, m)
+    d.eval(t, "(async () => { const e = document.getElementById('t'); e.value = '6*7'; e.focus(); e.select(); return document.execCommand('copy'); })()"); sh('input keyevent BACK'); time.sleep(1)
+    done, seen = menu_tap('開発者ツール|デベロッパー ツール|デベロッパーツール|DevTools|Developer tools'); check('メニューから開発者ツールを開ける', done, seen)
+    dt = wait(lambda: next((t for t in d.targets() if t['url'].startswith('devtools://')), None), 40)
+    if not dt: return check('開発者ツールの画面がある', False, [t['url'][:60] for t in d.targets()])
+    dt = dt['targetId']; time.sleep(8)
+    deep = """(sel => { const walk = n => { if (n.nodeType === 1 && n.matches(sel) && n.getBoundingClientRect().height) return n; for (const c of [...n.childNodes, ...(n.shadowRoot ? [n.shadowRoot] : [])]) { const r = walk(c); if (r) return r; } return null; }; return walk(document.body); })"""
+    prompt = deep + "('.console-prompt .cm-content, #console-prompt .cm-content, .cm-content')"
+    if not wait(lambda: d.eval(dt, f'!!{prompt}'), 5):
+        tab = deep + "('#tab-console, [aria-label=\"Console\"][role=tab]')"; print('  コンソールへ切り替える:', d.eval(dt, f"(() => {{ const e = {tab}; if (!e) return 'なし'; e.dispatchEvent(new MouseEvent('mousedown', {{bubbles: true, button: 0}})); e.click(); return e.id; }})()"), flush=True)
+    if not wait(lambda: d.eval(dt, f'!!{prompt}'), 20): shot('devtools-none'); return check('コンソールの入力行がある', False, d.eval(dt, 'document.body.innerText.slice(0, 300)'))
+    shot('devtools-before'); m, u = longpress(d, dt, prompt); shot('devtools-press'); check('コンソールの入力行の長押しで、編集メニューが出る', m, m)
+    at = bounds(u, r'text="(?:Paste|PASTE|貼り付け)"')
+    if at: sh(f'input tap {at[0]} {at[1]}'); time.sleep(2)
+    a = d.eval(dt, f'{prompt}.innerText'); check('編集メニューから貼り付けられる', at and '6*7' in a, a); shot('devtools-paste')
+    sh('input keyevent ENTER'); time.sleep(2); a = d.eval(dt, deep + "('.console-user-command-result')?.innerText"); print('  貼り付けた式の結果:', a, flush=True)
+    m, u = longpress(d, dt, prompt); check('空の入力行でも、編集メニューが出る', m, m); check('落ちていない', pid())
+    sh('input keyevent BACK')
+
+
+def crash(d, target):
+    """プロセスが落ちたのと同じ形で終わらせる。返事は来ない。"""
+    s = d.call('Target.attachToTarget', {'targetId': target, 'flatten': True})['sessionId']; d.n += 1
+    d.ws.send(json.dumps({'id': d.n, 'method': 'Page.crash', 'sessionId': s}))
+
+
+def backs(d, ctx=None):
+    """uBlockの裏のページ。シークレットの物も含む。"""
+    return {t['targetId']: t for t in d.targets() if t['url'].startswith(f'chrome-extension://{UBO}/background') and (ctx is None or t.get('browserContextId') == ctx)}
+
+
+def test_crash(d):
+    """uBlockのプロセスを終わらせ、自動で読み直すか、待つか、オフのままか、回数を守るかを見る。"""
+    time.sleep(10); t0 = time.time(); used = [0]
+    def kill(d, target): crash(d, target); used[0] += 1
+    normal = next(iter(backs(d))); kill(d, normal); t = time.time(); view(f'{BASE}/t.html?name=crash-at-once'); r = marks(page('crash-at-once', 60)); check('落ちた直後に開いたページも、読み直しを待ってから進む', r == 'ooooo', f'{r} {time.time() - t:.1f}秒')
+    b = wait(lambda: [k for k in backs(d) if k != normal], 20); check('uBlockが自動で読み直される', b); time.sleep(8)
+    # シークレットの方だけが落ちたとき
+    tab = incognito_tab(d, d.targets()); d.navigate(tab['targetId'], f'{BASE}/t.html?name=crash-inc0'); check('シークレットの前提', marks(page('crash-inc0', 60)) == 'ooooo'); time.sleep(5)
+    ctx = next(t.get('browserContextId') for t in d.targets() if t['targetId'] == tab['targetId']); inc = next(iter(backs(d, ctx)), None)
+    check('シークレットの裏のページがある', inc)
+    if inc:
+        kill(d, inc); time.sleep(.3); d.navigate(tab['targetId'], f'{BASE}/t.html?name=crash-inc1'); r = marks(page('crash-inc1', 60)); check('シークレットのuBlockが落ちた直後のページ', r == 'ooooo', r)
+        view(f'{BASE}/t.html?name=crash-inc-normal'); r = marks(page('crash-inc-normal', 60)); check('そのときの、ふつうのタブ', r == 'ooooo', r)
+    time.sleep(10)
+    # 裏に回っている間に落ちたとき
+    b = [k for k, t in backs(d).items() if t.get('browserContextId') != ctx]; sh('input keyevent HOME'); time.sleep(4); kill(d, b[0]); time.sleep(25)
+    gone = [k for k, t in backs(d).items() if t.get('browserContextId') != ctx]; check('アプリが裏にある間は、読み直さない', not gone, gone)
+    view(f'{BASE}/t.html?name=crash-back'); r = marks(page('crash-back', 60)); check('前に戻すと読み直し、戻った直後のページにも効く', r == 'ooooo', r); time.sleep(10)
+    # 10分に3回まで。ここまでで3回使っている。
+    b = [k for k, t in backs(d).items() if t.get('browserContextId') != ctx]; kill(d, b[0]); time.sleep(15); left = list(backs(d)); check(f'{used[0]}回目（{time.time() - t0:.0f}秒の間）は、読み直さずに止まる', not left, left)
+    t = time.time(); view(f'{BASE}/first.html?name=crash-limit'); r = page('crash-limit', 40); check('止まった後も、ページは開ける', r and time.time() - t < 20, f'{r} {time.time() - t:.1f}秒')
+    act = manage(d); print('  管理画面の一覧:', act('list'), flush=True); r = act('reload'); time.sleep(12); check('管理画面のボタンなら、読み直せる', backs(d), r)
+
+
+def test_crashoff(d):
+    """落ちた直後に本人がオフにしたら、読み直さない。はじめからオフなら、何も起きない。"""
+    time.sleep(10); act = manage(d); b = next(iter(backs(d))); act('list'); crash(d, b); time.sleep(.2); r = act('off'); time.sleep(12)
+    check('落ちた直後にオフにすると、読み直さない', not backs(d), (r, list(backs(d)))); print('  一覧:', act('list'), flush=True)
+    t = time.time(); view(f'{BASE}/t.html?name=crashoff'); r = marks(page('crashoff', 40)); check('そのときのページは、すぐ開く', r == 'xxxxx' and time.time() - t < 12, f'{r} {time.time() - t:.1f}秒')
+    act = manage(d); r = act('on'); time.sleep(12); check('オンに戻せる', backs(d), r); view(f'{BASE}/t.html?name=crashon'); r = marks(page('crashon', 60)); check('戻した後のページ', r == 'ooooo', r)
+
+
 def bounds(xml, pattern):
     """画面の部品の一覧から、文字かidが合う部品の中心を返す。"""
     for node in re.findall(r'<node [^>]*>', xml):
@@ -627,7 +728,7 @@ def test_names(d):
 def main():
     threading.Thread(target=ThreadingHTTPServer(('127.0.0.1', PORT), Server).serve_forever, daemon=True).start()
     adb('reverse', f'tcp:{PORT}', f'tcp:{PORT}'); view('about:blank'); time.sleep(10)
-    which = sys.argv[2:] or ['setup', 'normal', 'press', 'incognito', 'reopen', 'window', 'media', 'names', 'cold', 'typed']
+    which = sys.argv[2:] or ['setup', 'normal', 'press', 'incognito', 'reopen', 'window', 'media', 'names', 'cold', 'typed', 'late', 'devtools', 'codecs', 'crash', 'crashoff']
     for w in which:
         print(f'=== {w}', flush=True)
         try: adb('forward', '--remove-all'); d = connect(); globals()['test_' + w](d)
