@@ -7,6 +7,7 @@ on:
       patches: { description: "patchesフォルダーのパッチを当てる", type: boolean, default: true }
       extra_args: { description: "GNに足す設定（; 区切り）", default: "" }
       profile: { description: "設定の組（build-args）", type: choice, options: ["", debug, debug-arm, debug-x64, release], default: debug }
+      codecs: { description: 動画の設定の確認だけをする（関係する対象だけコンパイル）, type: boolean, default: false }
 
 permissions:
   contents: read
@@ -18,7 +19,7 @@ concurrency:
 jobs:
   plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 150
     env: { CR_ROOT: /cr, CR_EXTRA_ARGS: "${{ inputs.extra_args }}", CR_PROFILE: "${{ inputs.profile }}", CR_PATCHES: "${{ inputs.patches && '/tmp/all-patches' || '' }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,7 +29,10 @@ jobs:
         with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
       - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
       - run: timeout 2400 scripts/stage.sh fetch
-      - run: |
+      - if: inputs.codecs
+        run: scripts/codec-look.sh "$CR_PROFILE" 5400
+      - if: "!inputs.codecs"
+        run: |
           bash scripts/apk-dist.sh configure
           cd /cr/src; export PATH="$PATH:/cr/depot_tools"; for a in is_official_build use_thin_lto exclude_unwind_tables enable_resource_allowlist_generation enable_pseudolocales chrome_apk_locales enable_desktop_android_extensions; do gn args out/Stock --list=$a --short || true; done
           cp out/Stock/siso_metrics.json /tmp/old.json 2>/dev/null || true

@@ -35,6 +35,10 @@ jobs:
         with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
       - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
       - run: timeout 2400 scripts/stage.sh fetch
+      - name: ソースの変更が今のパッチの分だけかを確かめる
+        run: |
+          cd /cr/src; git status --porcelain -uall --ignore-submodules=all | cut -c4- | sort -u > /tmp/changed; grep -hoP '^\+\+\+ b/\K\S+' /tmp/all-patches/*.patch | sort -u > /tmp/want
+          echo "変わったファイル $(wc -l < /tmp/changed)、パッチのファイル $(wc -l < /tmp/want)"; echo "パッチにない変更:"; comm -23 /tmp/changed /tmp/want | head -20; echo "今の日時が付いたファイル:"; sort -t"$(printf '\t')" -k3 /cr/state/mtimes.tsv | tail -12
       - id: b
         run: |
           bash scripts/apk-dist.sh configure; cd /cr/src; s=third_party/siso/cipd/siso
@@ -42,6 +46,8 @@ jobs:
           $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true
           python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | tee /tmp/c; c=$(sed -n 's/^C\/C++ //p' /tmp/c)
           if (( c > MAX )); then echo "::notice::C/C++が最大${c}個なので、分散で作る"; exit 0; fi
+          codecs() { echo "動画の設定（$1）:"; for a in proprietary_codecs ffmpeg_branding enable_hls_demuxer enable_platform_hevc media_use_openh264 enable_platform_ac3_eac3_audio enable_platform_ac4_audio; do PATH="$PATH:/cr/depot_tools" gn args out/Stock --list=$a --short || true; done; grep -hE '(PROPRIETARY|HEVC|HLS|OPENH264|AC3|AC4|DOLBY)' out/Stock/gen/media/media_buildflags.h | grep '^#define' || true; }
+          codecs "作る前。上は新しい設定、下は前のビルドの値"
           python3 -I "$GITHUB_WORKSPACE/scripts/patch_in_apk.py" keep out/Stock /tmp/keep || true
           python3 -I "$GITHUB_WORKSPACE/scripts/marks_in_apk.py" keep out/Stock /tmp/keep /tmp/all-patches || true
           t=$(date +%s); rc=0; timeout --signal=INT --kill-after=300 14400 env --default-signal=INT $s ninja -C out/Stock -offline chrome_public_apk > /tmp/b.log 2>&1 || rc=$?
@@ -50,6 +56,7 @@ jobs:
           v=third_party/ublock_origin/version.json; if [[ -f $v ]]; then python3 "$GITHUB_WORKSPACE/scripts/ublock-in-apk.py" out/Stock/apks/ChromePublic.apk $v; fi
           python3 -I "$GITHUB_WORKSPACE/scripts/patch_in_apk.py" check out/Stock /tmp/keep "$(ls -d third_party/android_sdk/public/build-tools/*/dexdump | tail -1)" /tmp/all-patches || true
           if [[ -f third_party/androidx/local_modifications/pdf/BUILD.gn ]]; then echo "PDFの部品の差し替え:"; python3 -I "$GITHUB_WORKSPACE/scripts/class_in_apk.py" out/Stock /tmp/keep "$(ls -d third_party/android_sdk/public/build-tools/*/dexdump | tail -1)" androidx.pdf.adapter.PdfRendererCompatAdapter 'Semaphore;.acquireUninterruptibly' isPdfTextSupported isPlatformSupported || true; fi
+          codecs "作った後"
           echo "パッチごとの目印:"; python3 -I "$GITHUB_WORKSPACE/scripts/marks_in_apk.py" check out/Stock /tmp/keep /tmp/all-patches || true
           $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n2.log 2>&1 || true; echo "作った後に残る工程:"; python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | head -4
           mkdir -p /tmp/art; cp out/Stock/apks/ChromePublic.apk "/tmp/art/ChromePublic${LABEL:+-$LABEL}.apk"; sha256sum /tmp/art/*

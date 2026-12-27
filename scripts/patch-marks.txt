@@ -1,4 +1,4 @@
-# パッチごとの目印。種類: sym=本体の部品の関数名（部分をすべて含む）、str=本体の部品の文字列、map=Javaのメソッド名（難読化の対応表）
+# パッチごとの目印。種類: sym=本体の部品の関数名（部分をすべて含む）、str=本体の部品の文字列、str16=UTF-16の文字列、map=Javaのメソッド名（難読化の対応表）、obj=今のパッチにはないが .o を比べるソース（.ccは書かない）。「旧」は今はないはずの物
 0014 str ublock_origin.crx
 0020 sym devtools_tab FindTabModel
 0020 sym devtools_tab OpenUrlInOtherTab
@@ -25,3 +25,16 @@
 0031 sym ManagementPolicy HasEnterpriseForcedAccess
 0031 sym ManagementPolicy ShouldRepairIfCorrupted
 0031 sym StandardManagementPolicyProvider MustRemainInstalled
+0032 sym UblockOriginGate OnStorageWritten
+0033 str16 // The console shows a menu without items for its prompt.
+旧33 sym ContextMenuController ShowEditMenuAtPoint
+旧33 obj third_party/blink/renderer/core/page/context_menu_controller
+旧33 obj third_party/blink/renderer/core/inspector/dev_tools_host
+0034 sym UblockOriginGate ReloadAfterCrash
+0034 sym UblockOriginGate WillReloadAfterCrash
+0034 sym UblockOriginGate MaybeCreateAndAddThrottle
+動画 sym aac_decode_frame
+動画 sym media H265Parser
+動画 sym media HlsManifestDemuxerEngine
+動画 sym media MP4StreamParser
+動画 sym media H264Parser

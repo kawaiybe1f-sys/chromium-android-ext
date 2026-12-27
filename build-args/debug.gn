@@ -1,3 +1,6 @@
 # デバッグ用: 日本語と英語だけ
 enable_desktop_android_extensions = true
 chrome_apk_locales = [ "en-US", "ja" ]
+# 動画と音声: H.264とAACを再生できるようにする（特許の対象）。HEVCとHLSも一緒に有効になる。AC-3などは足さない
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"

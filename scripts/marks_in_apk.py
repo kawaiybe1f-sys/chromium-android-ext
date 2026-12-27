@@ -11,14 +11,16 @@ def sections(m):
     name = lambda x: m[s[ix][4] + x:m.find(b"\0", s[ix][4] + x)].decode()
     return {name(x[0]): (x[4], x[5]) for x in s}
 def look():
-    r = {"o": {}, "sym": {}, "str": {}, "map": {}}
-    for p in sorted(glob.glob(patches + "/*.patch")):
-        for f in re.findall(r"^\+\+\+ b/(\S+)\.cc$", open(p, errors="replace").read(), re.M):
+    r = {"o": {}, "sym": {}, "str": {}, "str16": {}, "map": {}}
+    src = [(os.path.basename(p)[:4], f) for p in sorted(glob.glob(patches + "/*.patch")) for f in re.findall(r"^\+\+\+ b/(\S+)\.cc$", open(p, errors="replace").read(), re.M)]
+    src += [(p, t) for p, k, t in marks if k == "obj"]
+    for p, f in src:
+        if f:
             d, b, hit = os.path.dirname(f), os.path.basename(f), []
             while d and not hit: hit = glob.glob(f"{out}/obj/{d}/*/{b}.o") + glob.glob(f"{out}/obj/{d}/{b}.o"); d = os.path.dirname(d)     # 親のBUILD.gnに書かれた物もある
             if not hit: r.setdefault("missing", []).append(f)
             for o in hit:
-                r["o"].setdefault(os.path.relpath(o, out), [[], hashlib.sha256(open(o, "rb").read()).hexdigest()[:12], os.path.getmtime(o)])[0].append(os.path.basename(p)[:4])
+                r["o"].setdefault(os.path.relpath(o, out), [[], hashlib.sha256(open(o, "rb").read()).hexdigest()[:12], os.path.getmtime(o)])[0].append(p)
     with zipfile.ZipFile(apk) as z: so = next(z.read(n) for n in z.namelist() if n.endswith("/libchrome.so"))
     bid = lambda m: [m[a:a + n].hex()[-40:] for x, (a, n) in sections(m).items() if x == ".note.gnu.build-id"] + [sections(m)[".text"][1]]
     r["text"] = bid(so)     # 名前つきの部品は命令の中身を持たないので、番号と大きさで照合する
@@ -41,6 +43,7 @@ def look():
                     r["sym"][t] = hit
     for p, k, t in marks:
         if k == "str": r["str"][t] = so.count(t.encode())
+        if k == "str16": r["str16"][t] = so.count(t.encode("utf-16-le"))
     mp = apk + ".mapping"; t = open(mp, errors="replace").read() if os.path.exists(mp) else ""
     for p, k, w in marks:
         if k == "map": r["map"][w] = len(re.findall(r"\b" + re.escape(w) + r"\(", t))
@@ -55,4 +58,5 @@ for o, (p, h, t) in now["o"].items():
     s = "新しい" if o not in old["o"] else "変わった" if old["o"][o][1] != h else "同じ"; c[s] += 1
     if s != "同じ": print("  .o", s, ",".join(p), o, "" if t <= now.get("lib_time", 9e18) else "（ライブラリより後）")
 print(".oの集計", dict(c), ".oがないソース:", now.get("missing", []))
-for p, k, t in marks: print("目印", p, k, t, "| 前", old[k].get(t), "| 今", now[k].get(t))
+for p, k, t in marks:
+    if k != "obj": print("目印", p, k, t, "| 前", old[k].get(t), "| 今", now[k].get(t))
