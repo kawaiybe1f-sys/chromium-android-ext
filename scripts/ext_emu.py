@@ -78,6 +78,7 @@ class Server(BaseHTTPRequestHandler):
                                                'json': 'application/json', 'webm': 'video/webm'}[u.path.rsplit('.', 1)[1]]; body = PNG
         elif u.path == '/codecs.html': body = CODECS
         elif u.path == '/edit.html': body = '<!DOCTYPE html><meta name="viewport" content="width=device-width"><textarea id="t" style="width:90%;height:200px;font-size:20px">hello</textarea>'
+        elif u.path == '/real.webm': kind, body = 'video/webm', open(os.environ['MP4'].replace('.mp4', '.webm'), 'rb').read()
         elif u.path == '/real.mp4': kind, body = 'video/mp4', open(os.environ['MP4'], 'rb').read()
         elif u.path in ('/ubtblocked.js', '/pogoadkit.js'): kind, body = 'text/javascript', 'window.blockedRan = true;'
         elif u.path == '/report': reports.setdefault(q.pop('name'), []).append(q)
@@ -644,23 +645,28 @@ def test_dtdiag(d):
       addEventListener('contextmenu', e => seen.push('contextmenu戻り ' + e.defaultPrevented)); const h = window.InspectorFrontendHost, d_ = window.DevToolsHost, r = [];
       for (const [n, o] of [['InspectorFrontendHost', h], ['DevToolsHost', d_]]) { if (!o) { r.push(n + 'なし'); continue; } r.push(n + ' ' + typeof o.showContextMenuAtPoint); const f = o.showContextMenuAtPoint; if (f) try { o.showContextMenuAtPoint = function(...a) { seen.push(n + '.showContextMenuAtPoint ' + a[0] + ',' + a[1] + ' ' + (a[2] || []).map(i => i.label).join('/') + ' ' + (a[3] && a[3].nodeName)); return f.apply(this, a); }; } catch (e) { r.push(String(e)); } }
       return r.join(' | ') + ' hosted=' + (h && h.isHostedMode && h.isHostedMode()) + ' touch=' + navigator.maxTouchPoints; })()"""), flush=True)
-    for name, js in (('そのまま', '1'), ('先に入力行を1回押す', '1'), ('開発者ツールに渡さない', "addEventListener('contextmenu', e => e.stopImmediatePropagation(), true), 1")):
-        if '押す' in name: x, y, r = d.eval(dt, f"(() => {{ const q = {prompt}.getBoundingClientRect(); return [q.x + 40, q.y + q.height / 2, devicePixelRatio]; }})()"); top = int(re.search(r'control_container"[^>]*bounds="\[\d+,\d+\]\[\d+,(\d+)\]"', ui())[1]); sh(f'input tap {int(x * r)} {int(top + y * r)}'); time.sleep(3)
-        d.eval(dt, f'{js}; seen.length = 0'); m = longpress(d, dt, prompt, 'dt-' + str(len(name))); print(f'== {name}: メニュー', m, '知らせ', d.eval(dt, 'seen'), 'ソフトメニュー', d.eval(dt, f"!!{deep}('.soft-context-menu')"), flush=True); sh('input keyevent BACK') if m else None; time.sleep(2)
-    print(d.eval(dt, f"(() => {{ const e = {prompt}, c = e.getBoundingClientRect(); return [c.x, c.y, c.width, c.height, e.isContentEditable, document.elementFromPoint(c.x + 60, c.y + 9).className, visualViewport.scale, getComputedStyle(document.documentElement).zoom].join(); }})()"))
+    d.eval(dt, """for (const k of ['preventDefault', 'stopPropagation', 'stopImmediatePropagation']) { const f = Event.prototype[k]; Event.prototype[k] = function() { if (this.type === 'contextmenu') seen.push(k + ' ' + new Error().stack.split('\\n').slice(2, 9).map(l => l.trim()).join(' < ')); return f.apply(this, arguments); }; } 1""")
+    d.eval(dt, 'seen.length = 0'); m = longpress(d, dt, prompt, 'dt'); got = d.eval(dt, 'seen'); print('メニュー', m, flush=True); [print('  知らせ', g, flush=True) for g in got]
+    urls = sorted({u for g in got for u in re.findall(r'(devtools://[^\s():]+\.js)', g)} | {'devtools://devtools/bundled/ui/legacy/legacy.js'})
+    for u in urls:
+        r = d.eval(dt, f"""fetch('{u}').then(r => r.text()).then(t => {{ const o = []; for (const w of ['showContextMenuAtPoint', 'useSoftMenu', 'isHostedMode()']) {{ let i = -1; while ((i = t.indexOf(w, i + 1)) >= 0 && o.length < 14) o.push(w + '@' + i + ': ' + t.slice(Math.max(0, i - 900), i + 500)); }} return [t.length, o]; }})"""); print('==', u, r[0], flush=True); [print('  >>', x.replace('\n', ' ')[:1500], flush=True) for x in r[1]]
+    for g in got:
+        for u, l, c in re.findall(r'(devtools://[^\s()]+\.js):(\d+):(\d+)', g)[:6]:
+            print('  位置', u.split('/bundled/')[1], l, c, d.eval(dt, f"fetch('{u}').then(r => r.text()).then(t => t.split('\\n')[{int(l) - 1}].slice({max(0, int(c) - 500)}, {int(c) + 300}))"), flush=True)
     check('調べ終わった', True)
 
 
 def test_vdiag(d):
-    """動画の再生が、どの段で止まるかを、返事を待たずに少しずつ見る。"""
-    view(f'{BASE}/codecs.html'); t = wait(lambda: next((t for t in d.targets() if t['url'].endswith('/codecs.html')), None), 30)['targetId']; time.sleep(3)
-    ask = lambda js: print('  ', js[:60], '→', d.eval(t, js), flush=True)
-    ask("v.play().then(() => window.ok = 1, e => window.ok = String(e)), 1")
-    for i in range(6): time.sleep(2); ask("[window.ok, v.readyState, v.networkState, v.currentTime, v.getVideoPlaybackQuality().totalVideoFrames, v.webkitVideoDecodedByteCount, v.webkitAudioDecodedByteCount, v.videoWidth, v.error && v.error.message]")
-    shot('vdiag')
-    try: d.ws.settimeout(15); ask("(() => { const c = new OffscreenCanvas(8, 8).getContext('2d'); c.drawImage(v, 0, 0, 8, 8); return Array.from(c.getImageData(4, 4, 1, 1).data); })()")
-    except Exception as e: print('  canvasへの写しで止まった', repr(e)[:100], flush=True)
-    print('\n'.join(l[:220] for l in adb('logcat', '-d').splitlines() if re.search(r'MediaCodec|goldfish|C2|avc|VideoDecoder|CodecBridge|OMX', l))[-9000:]); check('調べ終わった', True)
+    """動画の再生が、どの部品で止まるかを、形式と復号の部品を変えて比べる。"""
+    cl = '/data/local/tmp/chrome-command-line'; before = sh(f'cat {cl}')
+    for flag in ('', '--disable-accelerated-video-decode'):
+        sh(f"echo '{before} {flag}' > {cl}"); sh(f'am force-stop {P}'); time.sleep(2); view('about:blank'); time.sleep(12); adb('forward', '--remove-all'); d = connect()
+        for f in ('mp4', 'webm'):
+            adb('logcat', '-c'); u = f'{BASE}/codecs.html?{f}{len(flag)}'; view(u); t = wait(lambda: next((t for t in d.targets() if t['url'] == u), None), 30)['targetId']; wait(lambda: d.eval(t, "typeof judge === 'function'"), 20)
+            d.eval(t, f"v.src = '/real.{f}', v.play().then(() => window.ok = 1, e => window.ok = String(e)), 1"); time.sleep(8); shot(f'vdiag-{f}{len(flag)}')
+            r = d.eval(t, "[window.ok, v.readyState, v.currentTime, v.getVideoPlaybackQuality().totalVideoFrames, v.webkitVideoDecodedByteCount, v.webkitAudioDecodedByteCount, v.videoWidth, v.error && v.error.message]"); names = re.findall(r'decoder name (\S+?),', adb('logcat', '-d')); print('  結果', flag or 'そのまま', f, r, '復号の部品', names, flush=True)
+            check(f'{f} {flag or "そのまま"}', r[2] > 2 and r[3] > 20, names)
+    sh(f"echo '{before}' > {cl}")
 
 
 def renderer_pid(d, target):
