@@ -613,10 +613,7 @@ def longpress(d, target, selector, name):
     return menu if w else []
 
 
-def test_devtoolsjs(d): test_devtools(d, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'devtools-edit-menu-try.js')).read())
-
-
-def test_devtools(d, inject=None):
+def test_devtools(d):
     """開発者ツールの入力行を長押しすると、編集メニューが出て、貼り付けられるか。"""
     url = f'{BASE}/edit.html'; view(url); t = wait(lambda: next((t for t in d.targets() if t['url'] == url), None), 30)['targetId']; time.sleep(3)
     m = longpress(d, t, 'document.getElementById("t")', 'edit-page'); check('比べる物: ふつうのページの入力欄では、編集メニューが出る', m, m)
@@ -625,7 +622,6 @@ def test_devtools(d, inject=None):
     dt = wait(lambda: next((t for t in d.targets() if t['url'].startswith('devtools://')), None), 40)
     if not dt: return check('開発者ツールの画面がある', False, [t['url'][:60] for t in d.targets()])
     dt = dt['targetId']; time.sleep(8)
-    if inject: d.eval(dt, '{' + inject + '} 1')
     deep = """(sel => { const walk = n => { if (n.nodeType === 1 && n.matches(sel) && n.getBoundingClientRect().height) return n; for (const c of [...n.childNodes, ...(n.shadowRoot ? [n.shadowRoot] : [])]) { const r = walk(c); if (r) return r; } return null; }; return walk(document.body); })"""
     prompt = deep + "('.console-prompt .cm-content, #console-prompt .cm-content, .cm-content')"
     if not wait(lambda: d.eval(dt, f'!!{prompt}'), 5):
@@ -666,27 +662,6 @@ def test_devtools(d, inject=None):
     # 開発者ツールが自分のメニューを出す所は、今までどおりか
     soft = lambda: d.eval(dt, f"{deep}('.soft-context-menu')?.innerText"); m = press('devtools-soft', deep + "('.console-user-command, .console-message-text, .console-message')", 'pointerdown'); check('結果の行の長押しでは、開発者ツールのメニューが出る', soft(), soft())
     check('落ちていない', pid())
-
-
-def test_dtdiag(d):
-    """開発者ツールの入力行の長押しで、どこまで知らせが届いているかを見る。"""
-    url = f'{BASE}/edit.html'; view(url); t = wait(lambda: next((t for t in d.targets() if t['url'] == url), None), 30)['targetId']; time.sleep(3)
-    menu_tap('開発者ツール|DevTools|Developer tools'); dt = wait(lambda: next((t for t in d.targets() if t['url'].startswith('devtools://')), None), 40)['targetId']; time.sleep(8)
-    deep = """(sel => { const walk = n => { if (n.nodeType === 1 && n.matches(sel) && n.getBoundingClientRect().height) return n; for (const c of [...n.childNodes, ...(n.shadowRoot ? [n.shadowRoot] : [])]) { const r = walk(c); if (r) return r; } return null; }; return walk(document.body); })"""
-    d.eval(dt, f"(() => {{ const e = {deep}('#tab-console'); e.dispatchEvent(new MouseEvent('mousedown', {{bubbles: true, button: 0}})); e.click(); }})()"); time.sleep(4); prompt = deep + "('.cm-content')"
-    print(d.eval(dt, """(() => { window.seen = []; for (const t of ['pointerdown', 'touchstart', 'pointercancel', 'pointerup', 'contextmenu', 'selectionchange', 'blur', 'focusin']) addEventListener(t, e => { const p = e.composedPath()[0]; seen.push([t, p.className || p.nodeName, e.defaultPrevented, e.isTrusted, e.button, e.x, e.y].join(' ')); }, true);
-      addEventListener('contextmenu', e => seen.push('contextmenu戻り ' + e.defaultPrevented)); const h = window.InspectorFrontendHost, d_ = window.DevToolsHost, r = [];
-      for (const [n, o] of [['InspectorFrontendHost', h], ['DevToolsHost', d_]]) { if (!o) { r.push(n + 'なし'); continue; } r.push(n + ' ' + typeof o.showContextMenuAtPoint); const f = o.showContextMenuAtPoint; if (f) try { o.showContextMenuAtPoint = function(...a) { seen.push(n + '.showContextMenuAtPoint ' + a[0] + ',' + a[1] + ' ' + (a[2] || []).map(i => i.label).join('/') + ' ' + (a[3] && a[3].nodeName)); return f.apply(this, a); }; } catch (e) { r.push(String(e)); } }
-      return r.join(' | ') + ' hosted=' + (h && h.isHostedMode && h.isHostedMode()) + ' touch=' + navigator.maxTouchPoints; })()"""), flush=True)
-    d.eval(dt, """for (const k of ['preventDefault', 'stopPropagation', 'stopImmediatePropagation']) { const f = Event.prototype[k]; Event.prototype[k] = function() { if (this.type === 'contextmenu') seen.push(k + ' ' + new Error().stack.split('\\n').slice(2, 9).map(l => l.trim()).join(' < ')); return f.apply(this, arguments); }; } 1""")
-    d.eval(dt, 'seen.length = 0'); m = longpress(d, dt, prompt, 'dt'); got = d.eval(dt, 'seen'); print('メニュー', m, flush=True); [print('  知らせ', g, flush=True) for g in got]
-    urls = sorted({u for g in got for u in re.findall(r'(devtools://[^\s():]+\.js)', g)} | {'devtools://devtools/bundled/ui/legacy/legacy.js'})
-    for u in urls:
-        r = d.eval(dt, f"""fetch('{u}').then(r => r.text()).then(t => {{ const o = []; for (const w of ['showContextMenuAtPoint', 'useSoftMenu', 'isHostedMode()']) {{ let i = -1; while ((i = t.indexOf(w, i + 1)) >= 0 && o.length < 14) o.push(w + '@' + i + ': ' + t.slice(Math.max(0, i - 900), i + 500)); }} return [t.length, o]; }})"""); print('==', u, r[0], flush=True); [print('  >>', x.replace('\n', ' ')[:1500], flush=True) for x in r[1]]
-    for g in got:
-        for u, l, c in re.findall(r'(devtools://[^\s()]+\.js):(\d+):(\d+)', g)[:6]:
-            print('  位置', u.split('/bundled/')[1], l, c, d.eval(dt, f"fetch('{u}').then(r => r.text()).then(t => t.split('\\n')[{int(l) - 1}].slice({max(0, int(c) - 500)}, {int(c) + 300}))"), flush=True)
-    check('調べ終わった', True)
 
 
 def test_vdiag(d):
@@ -825,7 +800,7 @@ def test_names(d):
 def main():
     threading.Thread(target=ThreadingHTTPServer(('127.0.0.1', PORT), Server).serve_forever, daemon=True).start()
     adb('reverse', f'tcp:{PORT}', f'tcp:{PORT}'); view('about:blank'); time.sleep(10)
-    which = sys.argv[2:] or ['setup', 'normal', 'press', 'incognito', 'reopen', 'window', 'media', 'names', 'cold', 'typed', 'late', 'devtools', 'codecs', 'crash', 'crashoff']
+    which = sys.argv[2:] or ['setup', 'normal', 'press', 'incognito', 'reopen', 'window', 'media', 'names', 'cold', 'typed', 'late', 'devtools', 'codecs', 'crash', 'crashback', 'crashoff']
     for w in which:
         print(f'=== {w}', '端末の時刻', sh('date +%H:%M:%S'), flush=True)
         try: adb('forward', '--remove-all'); d = connect(); globals()['test_' + w](d)
