@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 13:01:43 +0000
+Subject: [PATCH 34/34] Load uBlock Origin again after its process has died
+
+On Android nothing loads an extension again after a crash, and the only hint is
+a button on chrome://extensions. Until the user found it, pages were loaded
+without filters. Load uBlock Origin again by itself and hold pages meanwhile, at
+most three times in ten minutes. If the app is in the background, wait until it
+is back. Leave uBlock Origin alone if the user has turned it off.
+---
+ .../browser/extensions/ublock_origin_gate.cc  | 70 +++++++++++++++++++
+ .../browser/extensions/ublock_origin_gate.h   | 29 ++++++++
+ 2 files changed, 99 insertions(+)
+
+diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
+index 7efc28e859..118544dfa6 100644
+--- a/chrome/browser/extensions/ublock_origin_gate.cc
++++ b/chrome/browser/extensions/ublock_origin_gate.cc
+@@ -23,6 +23,7 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_contents.h"
++#include "extensions/browser/extension_registrar.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/browser/extension_web_contents_observer.h"
+ #include "extensions/browser/process_manager.h"
+@@ -205,6 +206,10 @@ void UblockOriginGate::Shutdown() {
+   held_documents_.clear();
+   timer_.Stop();
+   write_timer_.Stop();
++  reload_timer_.Stop();
++#if BUILDFLAG(IS_ANDROID)
++  app_status_listener_.reset();
++#endif
+   throttles_.clear();
+   weak_factory_.InvalidateWeakPtrs();
+ }
+@@ -221,6 +226,15 @@ void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
+                                            UnloadedExtensionReason reason) {
+   if (IsUblockOrigin(extension->id())) {
+     write_timer_.Stop();
++    if (reason == UnloadedExtensionReason::TERMINATE && RunsHere(*extension)) {
++      UblockOriginGate* regular_gate =
++          Get(Profile::FromBrowserContext(context_)->GetOriginalProfile());
++      if (regular_gate && regular_gate->ReloadAfterCrash(extension->id())) {
++        // Pages wait for its return.
++        Close();
++        return;
++      }
++    }
+   }
+   // WebRequestAPI hears of this too, and then drops the network connections of
+   // the profile. A request that started before that would be lost without an
+@@ -385,6 +399,62 @@ void UblockOriginGate::StartBackgroundPage(const ExtensionId& id) {
+       extension, BackgroundInfo::GetBackgroundURL(extension));
+ }
+ 
++bool UblockOriginGate::ReloadAfterCrash(const ExtensionId& id) {
++  // The gate of the Incognito profile may ask as well.
++  if (crashed_id_ == id) {
++    return true;
++  }
++  const base::TimeTicks now = base::TimeTicks::Now();
++  while (!reloads_.empty() && now - reloads_.front() > kReloadPeriod) {
++    reloads_.pop_front();
++  }
++  if (reloads_.size() >= kMaxReloads) {
++    LOG(WARNING) << "uBlock Origin keeps crashing. Not loading it again.";
++    return false;
++  }
++  reloads_.push_back(now);
++  crashed_id_ = id;
++  // ExtensionRegistrar is still busy with unloading it.
++  reload_timer_.Start(FROM_HERE, kReloadDelay, this,
++                      &UblockOriginGate::ReloadIfInForeground);
++  return true;
++}
++
++void UblockOriginGate::ReloadIfInForeground() {
++#if BUILDFLAG(IS_ANDROID)
++  // Android ends processes to get memory while the app is in the background. It
++  // would do so again.
++  if (!base::android::ApplicationStatusListener::HasVisibleActivities()) {
++    if (!app_status_listener_) {
++      // Outlived by `this`.
++      app_status_listener_ = base::android::ApplicationStatusListener::New(
++          base::BindRepeating(
++              [](UblockOriginGate* gate, base::android::ApplicationState) {
++                if (gate->crashed_id_ && !gate->reload_timer_.IsRunning()) {
++                  gate->ReloadIfInForeground();
++                }
++              },
++              base::Unretained(this)));
++    }
++    return;
++  }
++#endif
++  const std::optional<ExtensionId> id = std::exchange(crashed_id_, {});
++  // The user may have turned it off or loaded it again in the meantime.
++  if (id && ExtensionRegistry::Get(context_)->terminated_extensions().Contains(
++                *id)) {
++    Profile* profile = Profile::FromBrowserContext(context_);
++    Close();
++    if (profile->HasPrimaryOTRProfile() &&
++        util::IsIncognitoEnabled(*id, context_)) {
++      Get(profile->GetPrimaryOTRProfile(/*create_if_needed=*/false))->Close();
++    }
++    ExtensionRegistrar::Get(context_)->ReloadExtensionWithQuietFailure(*id);
++  } else {
++    OpenUnlessLoaded();
++  }
++}
++
+ void UblockOriginGate::OnTimeout() {
+   LOG(WARNING) << "uBlock Origin is taking long to start. Loading pages "
+                   "without waiting for it.";
+diff --git a/chrome/browser/extensions/ublock_origin_gate.h b/chrome/browser/extensions/ublock_origin_gate.h
+index 8381957605..d94121f052 100644
+--- a/chrome/browser/extensions/ublock_origin_gate.h
++++ b/chrome/browser/extensions/ublock_origin_gate.h
+@@ -5,10 +5,12 @@
+ #ifndef CHROME_BROWSER_EXTENSIONS_UBLOCK_ORIGIN_GATE_H_
+ #define CHROME_BROWSER_EXTENSIONS_UBLOCK_ORIGIN_GATE_H_
+ 
++#include <memory>
+ #include <optional>
+ #include <string>
+ #include <vector>
+ 
++#include "base/containers/circular_deque.h"
+ #include "base/containers/flat_map.h"
+ #include "base/containers/span.h"
+ #include "base/functional/function_ref.h"
+@@ -17,6 +19,7 @@
+ #include "base/scoped_observation.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
++#include "build/build_config.h"
+ #include "components/keyed_service/core/keyed_service.h"
+ #include "content/public/browser/weak_document_ptr.h"
+ #include "extensions/browser/event_router.h"
+@@ -28,6 +31,10 @@
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/extension_id.h"
+ 
++#if BUILDFLAG(IS_ANDROID)
++#include "base/android/application_status_listener.h"
++#endif
++
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ namespace content {
+@@ -60,6 +67,10 @@ class Extension;
+ // separately, and only if the user allowed it to. It reads the filters of the
+ // user there when it starts, and doesn't hear of later changes. So the gate
+ // starts it again when the uBlock Origin of the regular profile has changed them.
++//
++// When the process of uBlock Origin has died, the gate of the regular profile
++// loads it again, as the button on chrome://extensions would, and pages wait for
++// it. It gives up after `kMaxReloads` times within `kReloadPeriod`.
+ class UblockOriginGate : public KeyedService,
+                          public ExtensionRegistryObserver,
+                          public ExtensionHostObserver,
+@@ -73,6 +84,10 @@ class UblockOriginGate : public KeyedService,
+   static constexpr base::TimeDelta kQuietTime = base::Milliseconds(1500);
+   static constexpr base::TimeDelta kMaxWriteTime = base::Seconds(6);
+ 
++  static constexpr base::TimeDelta kReloadDelay = base::Seconds(1);
++  static constexpr size_t kMaxReloads = 3;
++  static constexpr base::TimeDelta kReloadPeriod = base::Minutes(10);
++
+   explicit UblockOriginGate(content::BrowserContext* context);
+   UblockOriginGate(const UblockOriginGate&) = delete;
+   UblockOriginGate& operator=(const UblockOriginGate&) = delete;
+@@ -137,6 +152,11 @@ class UblockOriginGate : public KeyedService,
+   void StopBackgroundPage();
+   void StartBackgroundPage(const ExtensionId& id);
+ 
++  // Loads `id` again soon, once the app is in the foreground. Returns false if
++  // that has happened too often lately. Only for the regular profile.
++  bool ReloadAfterCrash(const ExtensionId& id);
++  void ReloadIfInForeground();
++
+   const raw_ptr<content::BrowserContext> context_;
+   base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
+       registry_observation_{this};
+@@ -158,6 +178,15 @@ class UblockOriginGate : public KeyedService,
+   base::OneShotTimer write_timer_;
+   base::TimeTicks write_start_;
+ 
++  // uBlock Origin while it is to be loaded again after a crash.
++  std::optional<ExtensionId> crashed_id_;
++  base::OneShotTimer reload_timer_;
++  // The latest reloads after a crash, oldest first.
++  base::circular_deque<base::TimeTicks> reloads_;
++#if BUILDFLAG(IS_ANDROID)
++  std::unique_ptr<base::android::ApplicationStatusListener> app_status_listener_;
++#endif
++
+   base::ScopedObservation<ExtensionHost, ExtensionHostObserver>
+       host_observation_{this};
+   // The event sent by the running DispatchCommit(), if any.

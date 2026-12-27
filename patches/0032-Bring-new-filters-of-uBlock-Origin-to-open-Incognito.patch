@@ -1,0 +1,442 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 12:59:10 +0000
+Subject: [PATCH 32/34] Bring new filters of uBlock Origin to open Incognito
+ tabs
+
+uBlock Origin runs separately in Incognito. It reads the filters of the user
+when it starts, so filters that were added or removed later had no effect in
+Incognito tabs until all of them were closed. Start its Incognito background
+page again once the one of the regular profile has stored new filters, and hold
+new pages until it is ready. The copies of compiled filters that it keeps in
+the storage of the Incognito profile are out of date by then, so drop them.
+---
+ .../chrome_extensions_browser_client.cc       |   8 ++
+ .../chrome_extensions_browser_client.h        |   4 +
+ .../browser/extensions/ublock_origin_gate.cc  | 104 ++++++++++++++++--
+ .../browser/extensions/ublock_origin_gate.h   |  30 ++++-
+ extensions/browser/api/storage/storage_api.cc |  16 +++
+ extensions/browser/api/storage/storage_api.h  |   3 +
+ .../browser/extensions_browser_client.cc      |   5 +
+ .../browser/extensions_browser_client.h       |   7 ++
+ 8 files changed, 169 insertions(+), 8 deletions(-)
+
+diff --git a/chrome/browser/extensions/chrome_extensions_browser_client.cc b/chrome/browser/extensions/chrome_extensions_browser_client.cc
+index d9136afa41..6d6a150aa7 100644
+--- a/chrome/browser/extensions/chrome_extensions_browser_client.cc
++++ b/chrome/browser/extensions/chrome_extensions_browser_client.cc
+@@ -71,6 +71,7 @@
+ #include "chrome/browser/extensions/service_worker_startup_deferral.h"
+ #include "chrome/browser/extensions/shared_module_service_factory.h"
+ #include "chrome/browser/extensions/tab_helper.h"
++#include "chrome/browser/extensions/ublock_origin_gate.h"
+ #include "chrome/browser/extensions/updater/chrome_update_client_config.h"
+ #include "chrome/browser/extensions/updater/extension_updater.h"
+ #include "chrome/browser/extensions/user_script_listener.h"
+@@ -1447,6 +1448,13 @@ bool ChromeExtensionsBrowserClient::IsDeferringServiceWorkerStartup() const {
+          service_worker_startup_deferral_->is_deferring();
+ }
+ 
++void ChromeExtensionsBrowserClient::OnExtensionStorageWritten(
++    content::BrowserContext* context,
++    const ExtensionId& extension_id,
++    base::span<const std::string> keys) {
++  UblockOriginGate::OnStorageWritten(context, extension_id, keys);
++}
++
+ base::CallbackListSubscription
+ ChromeExtensionsBrowserClient::RegisterOnServiceWorkerStartupDeferralComplete(
+     base::OnceClosure callback) {
+diff --git a/chrome/browser/extensions/chrome_extensions_browser_client.h b/chrome/browser/extensions/chrome_extensions_browser_client.h
+index 2263386861..2d4a66719c 100644
+--- a/chrome/browser/extensions/chrome_extensions_browser_client.h
++++ b/chrome/browser/extensions/chrome_extensions_browser_client.h
+@@ -10,6 +10,7 @@
+ #include <vector>
+ 
+ #include "base/callback_list.h"
++#include "base/containers/span.h"
+ #include "base/functional/callback.h"
+ #include "base/lazy_instance.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -360,6 +361,9 @@ class ChromeExtensionsBrowserClient : public ExtensionsBrowserClient {
+   bool IsLazySocketAndUsbKeyedServiceInstantiationEnabled() const override;
+   bool IsLazyChromeOSResourceKeyedServiceInstantiationEnabled() const override;
+   bool IsDeferringServiceWorkerStartup() const override;
++  void OnExtensionStorageWritten(content::BrowserContext* context,
++                                 const ExtensionId& extension_id,
++                                 base::span<const std::string> keys) override;
+   [[nodiscard]] base::CallbackListSubscription
+   RegisterOnServiceWorkerStartupDeferralComplete(
+       base::OnceClosure callback) override;
+diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
+index 7fb9093232..7efc28e859 100644
+--- a/chrome/browser/extensions/ublock_origin_gate.cc
++++ b/chrome/browser/extensions/ublock_origin_gate.cc
+@@ -13,12 +13,15 @@
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
+ #include "chrome/browser/extensions/ublock_origin_gate_factory.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/navigation_throttle.h"
+ #include "content/public/browser/navigation_throttle_registry.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_contents.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/browser/extension_web_contents_observer.h"
+@@ -26,8 +29,10 @@
+ #include "extensions/common/extension.h"
+ #include "extensions/common/extension_id.h"
+ #include "extensions/common/extension_set.h"
++#include "extensions/common/manifest_handlers/background_info.h"
+ #include "extensions/common/mojom/frame.mojom.h"
+ #include "extensions/common/ublock_origin.h"
++#include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "url/gurl.h"
+ 
+ namespace extensions {
+@@ -40,6 +45,10 @@ namespace {
+ constexpr char kNavigationEvent[] = "webNavigation.onCommitted";
+ constexpr char kRequestEvent[] = "webRequest.onHeadersReceived";
+ 
++// Where uBlock Origin stores the filters of the user, and which lists are on.
++constexpr std::string_view kFilterKeys[] = {"user-filters",
++                                            "selectedFilterLists"};
++
+ }  // namespace
+ 
+ class UblockOriginGate::Throttle : public content::NavigationThrottle {
+@@ -162,6 +171,25 @@ void UblockOriginGate::ReleaseDocument(content::RenderFrameHost* frame) {
+   }
+ }
+ 
++// static
++void UblockOriginGate::OnStorageWritten(content::BrowserContext* context,
++                                        const ExtensionId& extension_id,
++                                        base::span<const std::string> keys) {
++  Profile* profile = Profile::FromBrowserContext(context);
++  if (!IsUblockOrigin(extension_id) || profile->IsOffTheRecord() ||
++      !profile->HasPrimaryOTRProfile()) {
++    return;
++  }
++  UblockOriginGate* gate =
++      Get(profile->GetPrimaryOTRProfile(/*create_if_needed=*/false));
++  if (gate) {
++    gate->OnRegularProfileWrote(
++        std::ranges::any_of(keys, [](const std::string& key) {
++          return std::ranges::contains(kFilterKeys, key);
++        }));
++  }
++}
++
+ void UblockOriginGate::OnInstallStarted() {
+   Close();
+ }
+@@ -176,6 +204,7 @@ void UblockOriginGate::Shutdown() {
+   host_observation_.Reset();
+   held_documents_.clear();
+   timer_.Stop();
++  write_timer_.Stop();
+   throttles_.clear();
+   weak_factory_.InvalidateWeakPtrs();
+ }
+@@ -190,6 +219,9 @@ void UblockOriginGate::OnExtensionLoaded(content::BrowserContext* context,
+ void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
+                                            const Extension* extension,
+                                            UnloadedExtensionReason reason) {
++  if (IsUblockOrigin(extension->id())) {
++    write_timer_.Stop();
++  }
+   // WebRequestAPI hears of this too, and then drops the network connections of
+   // the profile. A request that started before that would be lost without an
+   // error, and its page would never load. So let go of the pages afterwards. By
+@@ -252,10 +284,7 @@ bool UblockOriginGate::RunsHere(const Extension& extension) const {
+           util::IsIncognitoEnabled(&extension, context_));
+ }
+ 
+-bool UblockOriginGate::ObserveBackgroundPage() {
+-  if (host_observation_.IsObserving()) {
+-    return true;
+-  }
++ExtensionHost* UblockOriginGate::GetBackgroundPage() const {
+   ProcessManager* process_manager = ProcessManager::Get(context_);
+   for (std::string_view id : kUblockOriginIds) {
+     ExtensionHost* host =
+@@ -263,11 +292,21 @@ bool UblockOriginGate::ObserveBackgroundPage() {
+             ? process_manager->GetBackgroundHostForExtension(ExtensionId(id))
+             : nullptr;
+     if (host) {
+-      host_observation_.Observe(host);
+-      return true;
++      return host;
+     }
+   }
+-  return false;
++  return nullptr;
++}
++
++bool UblockOriginGate::ObserveBackgroundPage() {
++  if (host_observation_.IsObserving()) {
++    return true;
++  }
++  ExtensionHost* host = GetBackgroundPage();
++  if (host) {
++    host_observation_.Observe(host);
++  }
++  return host != nullptr;
+ }
+ 
+ void UblockOriginGate::Close() {
+@@ -295,6 +334,57 @@ void UblockOriginGate::OpenUnlessLoaded() {
+   }
+ }
+ 
++void UblockOriginGate::OnRegularProfileWrote(bool filters) {
++  const base::TimeTicks now = base::TimeTicks::Now();
++  if (!write_timer_.IsRunning()) {
++    // A background page that is still to come will read the filters anyway.
++    if (!filters || !GetBackgroundPage()) {
++      return;
++    }
++    write_start_ = now;
++    // The pages that the user opens from now on expect the new filters.
++    Close();
++  }
++  write_timer_.Start(FROM_HERE,
++                     std::clamp(write_start_ + kMaxWriteTime - now,
++                                base::TimeDelta(), kQuietTime),
++                     this, &UblockOriginGate::StopBackgroundPage);
++}
++
++void UblockOriginGate::StopBackgroundPage() {
++  ExtensionHost* host = GetBackgroundPage();
++  if (!host) {
++    OpenUnlessLoaded();
++    return;
++  }
++  Close();
++  const ExtensionId id = host->extension_id();
++  host->Close();  // Deletes `host`.
++
++  // uBlock Origin copies what it has compiled from its storage to these, since
++  // they are faster to read. The copies of this profile are out of date.
++  util::GetStoragePartitionForExtensionId(id, context_)
++      ->ClearData(content::StoragePartition::REMOVE_DATA_MASK_INDEXEDDB |
++                      content::StoragePartition::REMOVE_DATA_MASK_CACHE_STORAGE,
++                  blink::StorageKey::CreateFirstParty(
++                      Extension::CreateOriginFromExtensionId(id)),
++                  base::Time(), base::Time::Max(),
++                  base::BindOnce(&UblockOriginGate::StartBackgroundPage,
++                                 weak_factory_.GetWeakPtr(), id));
++}
++
++void UblockOriginGate::StartBackgroundPage(const ExtensionId& id) {
++  const Extension* extension =
++      ExtensionRegistry::Get(context_)->enabled_extensions().GetByID(id);
++  if (!extension || !RunsHere(*extension) ||
++      !BackgroundInfo::HasPersistentBackgroundPage(extension)) {
++    OpenUnlessLoaded();
++    return;
++  }
++  ProcessManager::Get(context_)->CreateBackgroundHost(
++      extension, BackgroundInfo::GetBackgroundURL(extension));
++}
++
+ void UblockOriginGate::OnTimeout() {
+   LOG(WARNING) << "uBlock Origin is taking long to start. Loading pages "
+                   "without waiting for it.";
+diff --git a/chrome/browser/extensions/ublock_origin_gate.h b/chrome/browser/extensions/ublock_origin_gate.h
+index ffcc6ed5a8..8381957605 100644
+--- a/chrome/browser/extensions/ublock_origin_gate.h
++++ b/chrome/browser/extensions/ublock_origin_gate.h
+@@ -10,6 +10,7 @@
+ #include <vector>
+ 
+ #include "base/containers/flat_map.h"
++#include "base/containers/span.h"
+ #include "base/functional/function_ref.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+@@ -25,6 +26,7 @@
+ #include "extensions/browser/extension_registry_observer.h"
+ #include "extensions/browser/unloaded_extension_reason.h"
+ #include "extensions/buildflags/buildflags.h"
++#include "extensions/common/extension_id.h"
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+@@ -55,7 +57,9 @@ class Extension;
+ // scriptlets.
+ //
+ // An Incognito profile has a gate of its own, since uBlock Origin runs there
+-// separately, and only if the user allowed it to.
++// separately, and only if the user allowed it to. It reads the filters of the
++// user there when it starts, and doesn't hear of later changes. So the gate
++// starts it again when the uBlock Origin of the regular profile has changed them.
+ class UblockOriginGate : public KeyedService,
+                          public ExtensionRegistryObserver,
+                          public ExtensionHostObserver,
+@@ -63,6 +67,12 @@ class UblockOriginGate : public KeyedService,
+  public:
+   static constexpr base::TimeDelta kTimeout = base::Seconds(15);
+ 
++  // uBlock Origin stores new filters in several steps. They are complete once it
++  // has written nothing for `kQuietTime`. Don't wait for longer than
++  // `kMaxWriteTime`.
++  static constexpr base::TimeDelta kQuietTime = base::Milliseconds(1500);
++  static constexpr base::TimeDelta kMaxWriteTime = base::Seconds(6);
++
+   explicit UblockOriginGate(content::BrowserContext* context);
+   UblockOriginGate(const UblockOriginGate&) = delete;
+   UblockOriginGate& operator=(const UblockOriginGate&) = delete;
+@@ -83,6 +93,11 @@ class UblockOriginGate : public KeyedService,
+   // Releases a document that no extension hears of.
+   static void ReleaseDocument(content::RenderFrameHost* frame);
+ 
++  // Called when an extension page in `context` has written to its storage.
++  static void OnStorageWritten(content::BrowserContext* context,
++                               const ExtensionId& extension_id,
++                               base::span<const std::string> keys);
++
+   // The first installation counts as a part of the start.
+   void OnInstallStarted();
+   void OnInstallFailed();
+@@ -116,10 +131,19 @@ class UblockOriginGate : public KeyedService,
+   void OpenUnlessLoaded();
+   void OnTimeout();
+ 
++  // Starts the background page of this Incognito profile again, to make it read
++  // the filters that the regular profile has written.
++  void OnRegularProfileWrote(bool filters);
++  void StopBackgroundPage();
++  void StartBackgroundPage(const ExtensionId& id);
++
+   const raw_ptr<content::BrowserContext> context_;
+   base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
+       registry_observation_{this};
+ 
++  // The background page of uBlock Origin, or null.
++  ExtensionHost* GetBackgroundPage() const;
++
+   // Observes the background page of uBlock Origin. Returns whether there is one.
+   bool ObserveBackgroundPage();
+ 
+@@ -130,6 +154,10 @@ class UblockOriginGate : public KeyedService,
+   base::OneShotTimer timer_;
+   std::vector<base::WeakPtr<Throttle>> throttles_;
+ 
++  // Runs while the regular profile is writing new filters.
++  base::OneShotTimer write_timer_;
++  base::TimeTicks write_start_;
++
+   base::ScopedObservation<ExtensionHost, ExtensionHostObserver>
+       host_observation_{this};
+   // The event sent by the running DispatchCommit(), if any.
+diff --git a/extensions/browser/api/storage/storage_api.cc b/extensions/browser/api/storage/storage_api.cc
+index c210e763fe..985ebb9d55 100644
+--- a/extensions/browser/api/storage/storage_api.cc
++++ b/extensions/browser/api/storage/storage_api.cc
+@@ -25,6 +25,7 @@
+ #include "extensions/browser/api/storage/session_storage_manager.h"
+ #include "extensions/browser/api/storage/storage_frontend.h"
+ #include "extensions/browser/api/storage/storage_utils.h"
++#include "extensions/browser/extensions_browser_client.h"
+ #include "extensions/browser/quota_service.h"
+ #include "extensions/common/api/storage.h"
+ #include "extensions/common/extension_features.h"
+@@ -219,6 +220,11 @@ void SettingsFunction::OnWriteOperationFinished(
+     return;
+   }
+ 
++  if (!written_keys_.empty()) {
++    ExtensionsBrowserClient::Get()->OnExtensionStorageWritten(
++        browser_context(), extension_id(), written_keys_);
++  }
++
+   Respond(NoArguments());
+ }
+ 
+@@ -454,6 +460,12 @@ ExtensionFunction::ResponseAction StorageStorageAreaSetFunction::Run() {
+   base::Value input = std::move(mutable_args[0]);
+   mutable_args.erase(args().begin());
+ 
++  if (storage_area() == StorageAreaNamespace::kLocal) {
++    for (const auto [key, value] : input.GetDict()) {
++      written_keys_.push_back(key);
++    }
++  }
++
+   StorageFrontend* frontend = StorageFrontend::Get(browser_context());
+   frontend->Set(
+       extension(), storage_area(), std::move(input).TakeDict(),
+@@ -489,6 +501,10 @@ ExtensionFunction::ResponseAction StorageStorageAreaRemoveFunction::Run() {
+       return RespondNow(BadMessage());
+   }
+ 
++  if (storage_area() == StorageAreaNamespace::kLocal) {
++    written_keys_ = keys;
++  }
++
+   StorageFrontend* frontend = StorageFrontend::Get(browser_context());
+   frontend->Remove(
+       extension(), storage_area(), keys,
+diff --git a/extensions/browser/api/storage/storage_api.h b/extensions/browser/api/storage/storage_api.h
+index f0af049db0..790bac6169 100644
+--- a/extensions/browser/api/storage/storage_api.h
++++ b/extensions/browser/api/storage/storage_api.h
+@@ -34,6 +34,9 @@ class SettingsFunction : public ExtensionFunction {
+ 
+   void OnWriteOperationFinished(StorageFrontend::ResultStatus status);
+ 
++  // What the call writes to chrome.storage.local, or removes.
++  std::vector<std::string> written_keys_;
++
+  private:
+   // The Storage Area the call was for. For example: kLocal if the API call was
+   // chrome.storage.local, kSync if the API call was chrome.storage.sync, etc.
+diff --git a/extensions/browser/extensions_browser_client.cc b/extensions/browser/extensions_browser_client.cc
+index 88e20a80d9..cbab96b3b4 100644
+--- a/extensions/browser/extensions_browser_client.cc
++++ b/extensions/browser/extensions_browser_client.cc
+@@ -448,6 +448,11 @@ bool ExtensionsBrowserClient::IsDeferringServiceWorkerStartup() const {
+   return false;
+ }
+ 
++void ExtensionsBrowserClient::OnExtensionStorageWritten(
++    content::BrowserContext* context,
++    const ExtensionId& extension_id,
++    base::span<const std::string> keys) {}
++
+ base::CallbackListSubscription
+ ExtensionsBrowserClient::RegisterOnServiceWorkerStartupDeferralComplete(
+     base::OnceClosure callback) {
+diff --git a/extensions/browser/extensions_browser_client.h b/extensions/browser/extensions_browser_client.h
+index 4303bc4d20..1a1ee5e224 100644
+--- a/extensions/browser/extensions_browser_client.h
++++ b/extensions/browser/extensions_browser_client.h
+@@ -11,6 +11,7 @@
+ #include <vector>
+ 
+ #include "base/callback_list.h"
++#include "base/containers/span.h"
+ #include "base/functional/callback_forward.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/types/expected.h"
+@@ -755,6 +756,12 @@ class ExtensionsBrowserClient {
+   // `RegisterOnServiceWorkerStartupDeferralComplete()` unless shutting down.
+   virtual bool IsDeferringServiceWorkerStartup() const;
+ 
++  // Called when a page of `extension_id` in `context` has written `keys` to
++  // chrome.storage.local, or removed them.
++  virtual void OnExtensionStorageWritten(content::BrowserContext* context,
++                                         const ExtensionId& extension_id,
++                                         base::span<const std::string> keys);
++
+   // Registers `callback` to run on the UI thread once initial extension
+   // service worker startup deferral completes. Must only be called while
+   // `IsDeferringServiceWorkerStartup()` is true, and must be overridden by any
