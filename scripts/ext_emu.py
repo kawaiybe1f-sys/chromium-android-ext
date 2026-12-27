@@ -606,7 +606,7 @@ def words(name):
 
 def longpress(d, target, selector, name):
     """画面の実際の位置で長押しし、出た編集メニューの文字と位置を返す。"""
-    x, y, ratio = d.eval(target, f"(() => {{ const e = {selector}; e.scrollIntoView({{block: 'center'}}); const r = e.getBoundingClientRect(); return [r.x + Math.min(60, r.width / 2), r.y + r.height / 2, devicePixelRatio]; }})()")
+    x, y, ratio = d.eval(target, f"(() => {{ const e = {selector}; if (!location.href.startsWith('devtools:')) e.scrollIntoView({{block: 'center'}}); const r = e.getBoundingClientRect(); return [r.x + Math.min(60, r.width / 2), r.y + r.height / 2, devicePixelRatio]; }})()")
     top = re.search(r'control_container"[^>]*bounds="\[\d+,\d+\]\[\d+,(\d+)\]"', ui()); px, py = int(x * ratio), int((int(top[1]) if top else 250) + y * ratio); before = popup()
     sh(f'input swipe {px} {py} {px} {py} 1500'); time.sleep(2); w = popup(); t = words(name); menu = [r for r in t if re.fullmatch('Paste|PASTE|Select|SELECT|all|ALL|Cut|CUT|Copy|COPY', r[0])]
     print('  長押しの位置:', (x, y, ratio), (px, py), '浮いた窓:', before, w, '文字:', [r[0] for r in t][:60], flush=True)
@@ -635,8 +635,8 @@ def test_devtools(d, inject=None):
     tell = lambda n: print('  知らせ', n, d.eval(dt, "seen.splice(0).concat('焦点 ' + (() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a && (a.className || a.nodeName); })())"), flush=True)
     # 開発者ツールは、初めて貼り付けるときに警告を出して止める。その警告の指示どおりに打つと、次から貼り付けられる
     m = longpress(d, dt, prompt, 'devtools-first'); at = next((r for r in m if r[0] in ('Paste', 'PASTE')), None); tell('1回目')
-    if at: sh(f'input tap {at[1]} {at[2]}'); time.sleep(3); w = d.eval(dt, f"{deep}('.console-warning-level, .console-message-text')?.innerText"); print('  貼り付けの警告:', w, flush=True)
-    if at and w and 'allow pasting' in w: sh("input text 'allow%spasting'"); time.sleep(1); sh('input keyevent ENTER'); time.sleep(3)
+    if at: sh(f'input tap {at[1]} {at[2]}'); time.sleep(3); w = d.eval(dt, f"{deep}('#console-messages')?.innerText") or ''; w = w if 'allow pasting' in w else ''; print('  貼り付けの警告:', w[:400].replace('\n', ' '), flush=True)
+    if w: sh("input text 'allow%spasting'"); time.sleep(1); sh('input keyevent ENTER'); time.sleep(3)
     tell('警告の後'); shot('devtools-before'); m = longpress(d, dt, prompt, 'devtools-press'); tell('2回目'); check('コンソールの入力行の長押しで、編集メニューが出る', m, m)
     at = next((r for r in m if r[0] in ('Paste', 'PASTE')), None)
     if at: sh(f'input tap {at[1]} {at[2]}'); time.sleep(2)
@@ -644,13 +644,13 @@ def test_devtools(d, inject=None):
     sh('input keyevent ENTER'); time.sleep(2); a = d.eval(dt, deep + "('.console-user-command-result')?.innerText"); print('  貼り付けた式の結果:', a, flush=True)
     m = longpress(d, dt, prompt, 'devtools-empty'); check('空の入力行でも、編集メニューが出る', m, m)
     print('  入力行の親:', d.eval(dt, f"(() => {{ const r = []; for (let n = {prompt}; n && r.length < 14; n = n.parentNode || n.host) r.push(n.nodeName + (n.id ? '#' + n.id : '') + '.' + (n.className || '')); return r.join(' < '); }})()"), flush=True)
-    tell('空'); sh('input keyevent BACK') if m else None; time.sleep(1)
-    f = deep + "('input[type=text], input:not([type]), [contenteditable].toolbar-input-prompt, .toolbar-input-prompt')"
-    if d.eval(dt, f'!!{f}'): m = longpress(d, dt, f, 'devtools-filter'); tell('絞り込み'); check('絞り込みの欄でも、編集メニューが出る', m, m); sh('input keyevent BACK') if m else None; time.sleep(1)
-    else: print('  絞り込みの欄が見つからない', flush=True)
+    tell('空')
     # 開発者ツールが自分のメニューを出す所は、今までどおりか
     soft = lambda: d.eval(dt, f"{deep}('.soft-context-menu')?.innerText"); m = longpress(d, dt, deep + "('.console-user-command, .console-message-text, .console-message')", 'devtools-soft'); check('結果の行の長押しでは、開発者ツールのメニューが出る', soft(), soft())
-    check('落ちていない', pid()); sh('input keyevent BACK')
+    f = deep + "('input[type=text], input:not([type]), [contenteditable].toolbar-input-prompt, .toolbar-input-prompt')"
+    if d.eval(dt, f'!!{f}'): m = longpress(d, dt, f, 'devtools-filter'); tell('絞り込み'); check('絞り込みの欄でも、編集メニューが出る', m, m)
+    else: print('  絞り込みの欄が見つからない', flush=True)
+    check('落ちていない', pid())
 
 
 def test_dtdiag(d):
