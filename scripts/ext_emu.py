@@ -468,7 +468,20 @@ def test_upgrade(d):
 
 
 def manage_tab(d):
-    manage(d); time.sleep(3); return [x['targetId'] for x in d.targets() if x['type'] == 'page' and x['url'].startswith('chrome://extensions')][0]
+    """新しく開いた管理画面。前からあるタブは、裏で止まっていて返事をしないことがある。"""
+    pages = lambda: {x['targetId'] for x in d.targets() if x['type'] == 'page' and x['url'].startswith('chrome://extensions')}
+    old = pages(); manage(d); time.sleep(3); return (pages() - old).pop()
+
+
+def test_sitemenu(d):
+    """右上の拡張機能メニューで、サイトごとの切り替えが使えるか。組織の管理下のような表示が出ないか。"""
+    view(f'{BASE}/t.html?name=sitemenu'); page('sitemenu'); at = bounds(ui(), r'extensions_menu_button"')
+    if not at: return check('右上の拡張機能のボタンがある', False)
+    sh(f'input tap {at[0]} {at[1]}'); time.sleep(4); x = ui(); shot('sitemenu')
+    seen = {i: (t, d_) for t, i, d_ in re.findall(r'text="([^"]*)" resource-id="[^"]*:id/(extensions_menu[^"]*)"[^>]*content-desc="([^"]*)"', x)}; print('メニューの部品:', seen, flush=True)
+    check('サイトの全部の切り替えがある', 'extensions_menu_site_settings_toggle' in seen and 'not allowed' not in x, seen.get('extensions_menu_site_settings_toggle_text'))
+    check('uBlockのサイトごとの切り替えがある', 'extensions_menu_item_toggle' in seen); check('管理者の印がない', 'extensions_menu_item_site_permissions_enterprise_icon' not in seen and not re.search('administrator|organization', x))
+    sh('input keyevent BACK')
 
 
 def test_cold(d):

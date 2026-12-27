@@ -7,11 +7,17 @@ Once removed, it never came back, not even with an update of the app. It can
 still be turned off. No menu offers to remove it, and requests to do so from
 pages and other extensions are refused. A copy that the user added can be
 removed as before.
+
+No administrator is behind this, so the extensions menu must not treat it as
+installed by policy, which would hide the site access switches and say that
+extensions are not allowed on any site.
 ---
  .../extensions/bundled_ublock_origin_loader.h |  5 ++--
  .../extension_context_menu_model.cc           | 23 +++++++++++++++++--
  .../standard_management_policy_provider.cc    | 11 +++++++++
- 3 files changed, 35 insertions(+), 4 deletions(-)
+ .../ui/toolbar/toolbar_actions_model.cc       |  6 ++---
+ extensions/browser/management_policy.cc       | 13 +++++++++--
+ 5 files changed, 48 insertions(+), 10 deletions(-)
 
 diff --git a/chrome/browser/extensions/bundled_ublock_origin_loader.h b/chrome/browser/extensions/bundled_ublock_origin_loader.h
 index 83bbc26c0b..4470964407 100644
@@ -130,3 +136,70 @@ index 60924e6358..3d98a617db 100644
    ManagedInstallationMode mode = settings_->GetInstallationMode(extension);
    // Disallow removing of recommended extension, to avoid re-install it
    // again while policy is reload. But disabling of recommended extension is
+diff --git a/chrome/browser/ui/toolbar/toolbar_actions_model.cc b/chrome/browser/ui/toolbar/toolbar_actions_model.cc
+index 9fc1f566c9..99f3198534 100644
+--- a/chrome/browser/ui/toolbar/toolbar_actions_model.cc
++++ b/chrome/browser/ui/toolbar/toolbar_actions_model.cc
+@@ -137,8 +137,7 @@ void ToolbarActionsModel::OnExtensionInstalled(
+   extensions::ManagementPolicy* policy =
+       extensions::ExtensionSystem::Get(profile_)->management_policy();
+   const bool is_enterprise_extension =
+-      policy && (!policy->UserMayModifySettings(extension, nullptr) ||
+-                 policy->MustRemainInstalled(extension, nullptr));
++      policy && policy->HasEnterpriseForcedAccess(*extension);
+ 
+   auto* sync_service = ExtensionSyncService::Get(profile_);
+   const bool is_installed_from_sync =
+@@ -461,8 +460,7 @@ bool ToolbarActionsModel::IsPolicyBlockedHost(const GURL& url) const {
+       extensions::ExtensionSystem::Get(profile_)->management_policy();
+   auto is_enterprise_extension =
+       [policy](const extensions::Extension& extension) {
+-        return !policy->UserMayModifySettings(&extension, nullptr) ||
+-               policy->MustRemainInstalled(&extension, nullptr);
++        return policy->HasEnterpriseForcedAccess(extension);
+       };
+ 
+   // `url` is NOT a policy-blockedsite when there are no extensions installed.
+diff --git a/extensions/browser/management_policy.cc b/extensions/browser/management_policy.cc
+index 5bc02a6ae3..543916c995 100644
+--- a/extensions/browser/management_policy.cc
++++ b/extensions/browser/management_policy.cc
+@@ -6,6 +6,8 @@
+ 
+ #include "base/barrier_callback.h"
+ #include "base/logging.h"
++#include "extensions/common/mojom/manifest.mojom-shared.h"
++#include "extensions/common/ublock_origin.h"
+ 
+ namespace extensions {
+ 
+@@ -19,6 +21,13 @@ void GetExtensionNameAndId(const Extension* extension,
+   *name = extension ? extension->name() : "test";
+ }
+ 
++// Whether `extension` is the uBlock Origin that came with the app. The app keeps
++// it installed, but no administrator is behind that.
++bool IsKeptByApp(const Extension& extension) {
++  return extension.id() == kUblockOriginIds[0] &&
++         extension.location() == mojom::ManifestLocation::kExternalPref;
++}
++
+ // Context object for UserMayInstall, instead of passing a lot of arguments
+ // around.
+ struct UserMayInstallContext {
+@@ -242,13 +251,13 @@ bool ManagementPolicy::MustRemainIsolatedModeDisabled(
+ 
+ bool ManagementPolicy::ShouldRepairIfCorrupted(const Extension* extension) {
+   return MustRemainEnabled(extension, nullptr) ||
+-         MustRemainInstalled(extension, nullptr);
++         (!IsKeptByApp(*extension) && MustRemainInstalled(extension, nullptr));
+ }
+ 
+ bool ManagementPolicy::HasEnterpriseForcedAccess(
+     const extensions::Extension& extension) const {
+   return !UserMayModifySettings(&extension, nullptr) ||
+-         MustRemainInstalled(&extension, nullptr);
++         (!IsKeptByApp(extension) && MustRemainInstalled(&extension, nullptr));
+ }
+ 
+ void ManagementPolicy::UnregisterAllProviders() {
