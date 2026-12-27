@@ -658,7 +658,10 @@ def test_devtools(d, inject=None):
     m = press('devtools-empty'); check('空の入力行でも、編集メニューが出る', m, m)
     print('  入力行の親:', d.eval(dt, f"(() => {{ const r = []; for (let n = {prompt}; n && r.length < 14; n = n.parentNode || n.host) r.push(n.nodeName + (n.id ? '#' + n.id : '') + '.' + (n.className || '')); return r.join(' < '); }})()"), flush=True)
     f = deep + "('input[type=text], input:not([type]), [contenteditable].toolbar-input-prompt, .toolbar-input-prompt')"
-    if d.eval(dt, f'!!{f}'): m = press('devtools-filter', f, 'pointerdown toolbar-input'); check('絞り込みの欄でも、編集メニューが出る', m, m)
+    if d.eval(dt, f'!!{f}'):
+        m = press('devtools-filter', f, 'pointerdown toolbar-input'); again = not m
+        if again: m = longpress(d, dt, f, 'devtools-filter2'); tell('絞り込みの2回目')      # 1回目は、焦点が移るだけのことがある
+        check('絞り込みの欄でも、編集メニューが出る', m, ('2回目で' if again else '1回目で', m))
     else: print('  絞り込みの欄が見つからない', flush=True)
     # 開発者ツールが自分のメニューを出す所は、今までどおりか
     soft = lambda: d.eval(dt, f"{deep}('.soft-context-menu')?.innerText"); m = press('devtools-soft', deep + "('.console-user-command, .console-message-text, .console-message')", 'pointerdown'); check('結果の行の長押しでは、開発者ツールのメニューが出る', soft(), soft())
