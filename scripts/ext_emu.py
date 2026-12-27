@@ -374,7 +374,7 @@ def test_hold(d):
 
 # 管理画面の、部品の中に入った文字と、見えている削除のボタンまで全部集める。
 DEEP = """(() => { let text = [], remove = []; const walk = n => { if (n.nodeType === 3 && n.textContent.trim()) text.push(n.textContent.trim());
-  if (n.nodeType === 1 && ['STYLE', 'SCRIPT'].includes(n.tagName)) return; if (/^remove(-e|B)/.test(n.id || '')) { if (n.getBoundingClientRect().height) remove.push(n.id); }
+  if (n.nodeType === 1 && (['STYLE', 'SCRIPT'].includes(n.tagName) || !n.checkVisibility() && getComputedStyle(n).display !== 'contents')) return; if (/^remove(-e|B)/.test(n.id || '')) { if (n.getBoundingClientRect().height) remove.push(n.id); }
   for (const c of n.childNodes) walk(c); if (n.shadowRoot) walk(n.shadowRoot); }; walk(document.body); return {text: text.join(' | '), remove}; })()"""
 
 
@@ -384,16 +384,16 @@ def test_keep(d):
     info = lambda i=UBO: d.eval(t, f"chrome.developerPrivate.getExtensionInfo('{i}').then(e => ({{why: e.safetyCheckWarningReason, text: e.safetyCheckText, keep: e.mustRemainInstalled, may: e.userMayModify,"
                                    " admin: e.controlledInfo, state: e.state, incognito: e.incognitoAccess.isActive, from: e.location + ' ' + (e.locationText || '')}))")
     x = info(); print('管理画面が受け取る情報:', x, flush=True); page_ = d.eval(t, DEEP); print('管理画面の文字:', page_, flush=True); shot('keep-list')
-    check('uBlockに安全確認の警告がない', x['why'] in (None, 'NONE') and 'may be unsafe' not in page_['text'], (x['why'], x['text']))
+    check('uBlockに安全確認の警告がない', x.get('why') in (None, 'NONE') and 'may be unsafe' not in page_['text'], (x.get('why'), x.get('text')))
     check('一覧に削除のボタンがない', 'removeButton' not in page_['remove'], page_['remove'])
-    check('オンとオフは変えられ、管理者の表示がない', x['may'] and not x['admin'], x)
+    check('オンとオフは変えられ、管理者の表示がない', x['may'] and not x.get('admin'), x)
     check('シークレットの許可が残っている', x['incognito'])
     d.navigate(t, f'chrome://extensions/?id={UBO}'); time.sleep(4); page_ = d.eval(t, DEEP); print('詳細の文字:', page_, flush=True); shot('keep-detail')
     check('詳細に削除と警告がない', not page_['remove'] and 'unsafe' not in page_['text'] and 'administrator' not in page_['text'], page_['remove'])
     installed = lambda: 'uBlock' in act('list')
-    r = act('remove') if x['keep'] else '警告の画面が出るので試さない'; check('管理画面からの削除の依頼が断られる', x['keep'] and r != 'ok' and installed(), r)
+    r = act('remove') if x.get('keep') else '警告の画面が出るので試さない'; check('管理画面からの削除の依頼が断られる', x.get('keep') and r != 'ok' and installed(), r)
     u = d.call('Target.createTarget', {'url': f'chrome-extension://{UBO}/dashboard.html#about.html'})['targetId']; time.sleep(4)
-    if x['keep']: r = d.eval(u, "new Promise(r => chrome.management.uninstallSelf({}, () => r(chrome.runtime.lastError?.message || 'ok')))"); time.sleep(3); check('uBlock自身からの削除も断られる', r != 'ok' and installed(), r)
+    if x.get('keep'): r = d.eval(u, "new Promise(r => chrome.management.uninstallSelf({}, () => r(chrome.runtime.lastError?.message || 'ok')))"); time.sleep(3); check('uBlock自身からの削除も断られる', r != 'ok' and installed(), r)
     if installed(): act('off'); time.sleep(2); a = info()['state']; act('on'); time.sleep(6); b = info()['state']; check('オフとオンを切り替えられる', a == 'DISABLED' and b == 'ENABLED', (a, b))
     # 右上の拡張機能メニューの、uBlockの行のメニュー
     view(f'{BASE}/t.html?name=keep'); page('keep'); at = bounds(ui(), r'extensions_menu_button"')
@@ -409,7 +409,29 @@ def test_keep(d):
     except Exception as e: return print('  ほかの拡張機能は入れられなかった:', repr(e)[:200], flush=True)
     time.sleep(3); act = manage(d); t = next(x['targetId'] for x in d.targets() if x['type'] == 'page' and x['url'] == 'chrome://extensions/'); time.sleep(3)
     d.eval(t, "chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode: false})"); time.sleep(3); x = info(other); print('ほかの拡張機能:', x, flush=True); page_ = d.eval(t, DEEP); shot('keep-other')
-    check('ほかの拡張機能には、警告が残る', x['why'] == 'OFFSTORE' and 'may be unsafe' in page_['text'], x['why']); check('ほかの拡張機能は削除できる', not x['keep'] and 'removeButton' in page_['remove'], page_['remove'])
+    check('ほかの拡張機能には、警告が残る', x.get('why') == 'OFFSTORE' and 'may be unsafe' in page_['text'], x.get('why')); check('ほかの拡張機能は削除できる', not x.get('keep') and 'removeButton' in page_['remove'], page_['remove'])
+
+
+def test_hosts(d):
+    """何も設定していない状態で、ブラウザー自身がどこへ通信するかを、Chrome自身の通信の記録で見る。Javaの部品が直接出す通信は、ここには出ない。"""
+    f = f'/data/data/{P}/files/net.json'; cl = '/data/local/tmp/chrome-command-line'; before = sh(f'cat {cl}'); marks = []
+    sh(f"echo '{before} --log-net-log={f}' > {cl}"); sh(f'pm clear {P}'); sh(f'pm grant {P} android.permission.POST_NOTIFICATIONS'); time.sleep(2)
+    now = lambda n: marks.append((time.time(), n)); now('起動（新しいタブの画面）'); sh(f'am start -W -n {P}/{MAIN} -a android.intent.action.MAIN'); time.sleep(45); shot('hosts-ntp')
+    now('アドレスバーに文字を入れる'); at = bounds(ui(), r'(search_box_text|url_bar)"')
+    if at: sh(f'input tap {at[0]} {at[1]}'); time.sleep(4); sh('input text weather'); time.sleep(8); shot('hosts-typed'); sh('input keyevent BACK'); sh('input keyevent BACK')
+    now('手元のページを開く'); view(f'{BASE}/t.html?name=hosts'); page('hosts'); time.sleep(15); now('そのまま置く'); time.sleep(150)
+    d = connect(); u = d.call('Target.createTarget', {'url': f'chrome-extension://{UBO}/dashboard.html#about.html'})['targetId']; time.sleep(4)
+    print('chrome.privacyの値:', d.eval(u, """(async () => { const o = {}; if (!chrome.privacy) return 'なし'; for (const g of ['network', 'services', 'websites']) for (const k in chrome.privacy[g] || {}) {
+      try { const v = await new Promise(r => chrome.privacy[g][k].get({}, v => r(chrome.runtime.lastError ? {value: chrome.runtime.lastError.message} : v))); o[k] = [v.value, v.levelOfControl]; } catch (e) { o[k] = String(e).slice(0, 80); } } return o; })()"""), flush=True)
+    sh(f"echo '{before}' > {cl}"); sh(f'am force-stop {P}'); adb('pull', f, f'{OUT}/net.json', timeout=120); raw = open(f'{OUT}/net.json', errors='replace').read()
+    offset = int(re.search(r'"timeTickOffset":\s*"?(\d+)', raw)[1]); seen = {}
+    for line in raw.splitlines():
+        if '"url":' not in line or 'traffic_annotation' not in line: continue
+        url = re.search(r'"url":"([^"]+)', line)[1]; at = (int(re.search(r'"time":"?(\d+)', line)[1]) + offset) / 1000; ta = re.search(r'"traffic_annotation":(\d+)', line)[1]
+        if '127.0.0.1' in url or not url.startswith('http'): continue
+        stage = [n for t, n in marks if t <= at + 1] or ['?']; seen.setdefault((stage[-1], url.split('?')[0][:110], ta), []).append(re.search(r'"method":"(\w+)', line)[1] if '"method"' in line else '')
+    for (stage, url, ta), m in seen.items(): print(f'  通信 | {stage} | {url} | 注釈{ta} | {len(m)}回 {m[0]}', flush=True)
+    check('通信の記録を読めた', len(raw) > 1000, f'{len(raw)}文字')
 
 
 def test_cold(d):
