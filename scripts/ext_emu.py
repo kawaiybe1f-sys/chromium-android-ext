@@ -656,11 +656,11 @@ def test_devtools(d, inject=None):
     sh('input keyevent ENTER'); time.sleep(2); a = d.eval(dt, deep + "('.console-user-command-result')?.innerText"); print('  貼り付けた式の結果:', a, flush=True)
     m = press('devtools-empty'); check('空の入力行でも、編集メニューが出る', m, m)
     print('  入力行の親:', d.eval(dt, f"(() => {{ const r = []; for (let n = {prompt}; n && r.length < 14; n = n.parentNode || n.host) r.push(n.nodeName + (n.id ? '#' + n.id : '') + '.' + (n.className || '')); return r.join(' < '); }})()"), flush=True)
-    # 開発者ツールが自分のメニューを出す所は、今までどおりか
-    soft = lambda: d.eval(dt, f"{deep}('.soft-context-menu')?.innerText"); m = press('devtools-soft', deep + "('.console-user-command, .console-message-text, .console-message')", 'pointerdown'); check('結果の行の長押しでは、開発者ツールのメニューが出る', soft(), soft())
     f = deep + "('input[type=text], input:not([type]), [contenteditable].toolbar-input-prompt, .toolbar-input-prompt')"
     if d.eval(dt, f'!!{f}'): m = press('devtools-filter', f, 'pointerdown toolbar-input'); check('絞り込みの欄でも、編集メニューが出る', m, m)
     else: print('  絞り込みの欄が見つからない', flush=True)
+    # 開発者ツールが自分のメニューを出す所は、今までどおりか
+    soft = lambda: d.eval(dt, f"{deep}('.soft-context-menu')?.innerText"); m = press('devtools-soft', deep + "('.console-user-command, .console-message-text, .console-message')", 'pointerdown'); check('結果の行の長押しでは、開発者ツールのメニューが出る', soft(), soft())
     check('落ちていない', pid())
 
 
