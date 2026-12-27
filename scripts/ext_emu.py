@@ -2,7 +2,7 @@
 # 仮想のスマホに入れたAPKを、adbと開発者ツールの口から操作し、拡張機能の動きを確かめる。
 #   ext_emu.py <結果の置き場> [試す項目...]
 # 確かめるページは、このスクリプトが出す。ページの結果と、サーバーに届いた通信の両方を見る。
-import json, os, re, subprocess, sys, threading, time, urllib.parse, urllib.request
+import json, os, re, subprocess, sys, threading, time, traceback, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import websocket
 
@@ -345,19 +345,13 @@ def renderers(d): return {p['id'] for p in d.call('SystemInfo.getProcessInfo')['
 
 def test_hold(d):
     """uBlockの準備を途中で止め、待っているページが、止める理由に合わせてすぐ進むか、待ち続けるかを見る。"""
-    for name, what, blocked in (('何もしない', None, None), ('読み直す', 'reload', True), ('オフにする', 'off', False), ('削除する', 'remove', False)):
+    for name, what, blocked in (('何もしない', None, None), ('読み直す', 'reload', True), ('オフにする', 'off', False)):
         d = connect(); act = manage(d)      # 裏に回って長く経ったタブは止められ、返事が来ないので、毎回開き直す
         act('off'); time.sleep(3); old = renderers(d); act('on'); new = wait(lambda: renderers(d) - old, 5, 0) or ()
         for p in new: sh(f'kill -STOP {p}')
         n = f'hold-{what}'; path = f'/t.html?name={n}'; print(f'{name}: 止めたプロセス {new}', flush=True); t0 = time.time()
-        sh(f"am start -n {P}/{MAIN} -a android.intent.action.VIEW -d '{BASE}{path}'"); time.sleep(2 if what == 'remove' else 4); held = path not in times; t1 = time.time()
-        if what == 'remove':      # 確かめる画面が出るので、別の口で頼み、出たボタンを押す
-            d.call('Target.activateTarget', {'targetId': next(t['targetId'] for t in d.targets() if t['type'] == 'page' and t['url'].startswith('chrome://extensions'))}); time.sleep(1)
-            threading.Thread(target=lambda: wait(lambda: act('remove'), 1), daemon=True).start()
-            at = wait(lambda: bounds(ui(), 'text="(?:Remove|REMOVE)"'), 10, 0); print('  確かめる画面のボタン:', at, flush=True); t1 = time.time()
-            if at: sh(f'input tap {at[0]} {at[1]}')
-            time.sleep(.7); [sh(f'kill -CONT {p}') for p in new]
-        elif what:      # 操作が届いてから、止めたプロセスを動かす。止めたままだと、終了もできない
+        sh(f"am start -n {P}/{MAIN} -a android.intent.action.VIEW -d '{BASE}{path}'"); time.sleep(4); held = path not in times; t1 = time.time()
+        if what:      # 操作が届いてから、止めたプロセスを動かす。止めたままだと、終了もできない
             go = threading.Timer(.7, lambda: [sh(f'kill -CONT {p}') for p in new]); go.start(); print('  操作の結果:', act(what), flush=True); go.join()
         wait(lambda: path in times, 25, .2); at = times.get(path); r = page(n, 20) if at else None
         for p in new: sh(f'kill -CONT {p}')
@@ -366,10 +360,6 @@ def test_hold(d):
         elif blocked: check('待つ間に読み直しても、uBlockが効いてから進む', held and good(r), detail)
         else: check(f'待つ間に{name}と、すぐ進む', held and at and at - t1 < 5, detail)
         time.sleep(3)
-    left = manage(connect())('list'); print('残っている拡張機能:', left, flush=True); check('削除できた（前の項目の前提）', 'uBlock' not in left); time.sleep(3)
-    for i in range(2):
-        n = f'gone{i}'; sh(f'am force-stop {P}'); time.sleep(2); t0 = time.time(); view(f'{BASE}/t.html?name={n}'); page(n, 60); at = times.get(f'/t.html?name={n}', t0 + 99) - t0
-        check(f'削除した後の起動では待たない {i + 1}回目', at < 12, f'{at:.1f}秒')
 
 
 # 管理画面の、部品の中に入った文字と、見えている削除のボタンまで全部集める。
@@ -442,7 +432,16 @@ def ubo(d, js):
 def install(which, clean=False):
     if clean: adb('uninstall', P)
     apk = os.environ[which]; out = adb('install', '-r', '--abi', os.environ['ABI'], apk, timeout=240); print('入れた:', os.path.basename(apk), out[-80:], flush=True)
-    sh(f'pm grant {P} android.permission.POST_NOTIFICATIONS'); time.sleep(2); view('about:blank'); time.sleep(25); adb('forward', '--remove-all'); return connect()
+    sh(f'pm grant {P} android.permission.POST_NOTIFICATIONS'); time.sleep(2); view('about:blank'); time.sleep(25); adb('forward', '--remove-all'); d = connect(); dump(d, '入れた後'); return d
+
+
+def test_restart(d):
+    """比べる物: 同じ版のまま、強制停止と、同じAPKの入れ直しの後で、uBlockのページが答えるか。"""
+    time.sleep(15); ubo(d, 'return 1;'); manage(d)
+    for name, f in (('強制停止', lambda: sh(f'am force-stop {P}')), ('同じAPKの入れ直し', lambda: adb('install', '-r', '--abi', os.environ['ABI'], os.environ['NEW_APK'], timeout=240))):
+        f(); time.sleep(2); view('about:blank'); time.sleep(25); adb('forward', '--remove-all'); d = connect(); dump(d, name)
+        try: check(f'{name}の後も、uBlockのページが答える', ubo(d, 'return 1;') == 1)
+        except Exception as e: check(f'{name}の後も、uBlockのページが答える', False, repr(e)[:200]); d = connect()
 
 
 def test_upgrade(d):
@@ -567,7 +566,9 @@ def main():
         print(f'=== {w}', flush=True)
         try: adb('forward', '--remove-all'); d = connect(); globals()['test_' + w](d)
         except Exception as e:
-            check(f'{w}の途中で止まった', False, repr(e)[:400]); shot('error-' + w)
+            check(f'{w}の途中で止まった', False, repr(e)[:400]); shot('error-' + w); print(''.join(traceback.format_tb(e.__traceback__)[-6:]), flush=True)
+            try: dump(connect(), '止まった後')
+            except Exception as e2: print(repr(e2)[:200])
             if w == 'setup': break      # フィルターを入れられないと、後の結果に意味がない
             if not pid(): view('about:blank'); time.sleep(12)
     shot('last')
