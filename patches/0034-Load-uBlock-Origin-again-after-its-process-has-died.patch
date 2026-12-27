@@ -9,12 +9,12 @@ without filters. Load uBlock Origin again by itself and hold pages meanwhile, at
 most three times in ten minutes. If the app is in the background, wait until it
 is back. Leave uBlock Origin alone if the user has turned it off.
 ---
- .../browser/extensions/ublock_origin_gate.cc  | 70 +++++++++++++++++++
- .../browser/extensions/ublock_origin_gate.h   | 29 ++++++++
- 2 files changed, 99 insertions(+)
+ .../browser/extensions/ublock_origin_gate.cc  | 88 ++++++++++++++++++-
+ .../browser/extensions/ublock_origin_gate.h   | 30 +++++++
+ 2 files changed, 117 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/extensions/ublock_origin_gate.cc b/chrome/browser/extensions/ublock_origin_gate.cc
-index 7efc28e859..118544dfa6 100644
+index 7efc28e859..cedb443cac 100644
 --- a/chrome/browser/extensions/ublock_origin_gate.cc
 +++ b/chrome/browser/extensions/ublock_origin_gate.cc
 @@ -23,6 +23,7 @@
@@ -25,7 +25,26 @@ index 7efc28e859..118544dfa6 100644
  #include "extensions/browser/extension_util.h"
  #include "extensions/browser/extension_web_contents_observer.h"
  #include "extensions/browser/process_manager.h"
-@@ -205,6 +206,10 @@ void UblockOriginGate::Shutdown() {
+@@ -117,9 +118,17 @@ void UblockOriginGate::MaybeCreateAndAddThrottle(
+     return;
+   }
+   UblockOriginGate* gate = Get(handle.GetWebContents()->GetBrowserContext());
+-  if (!gate || !gate->timer_.IsRunning()) {
++  if (!gate) {
+     return;
+   }
++  if (!gate->timer_.IsRunning()) {
++    // The page that brings the app back to the foreground can get here before
++    // the reload starts.
++    if (!gate->WillReloadAfterCrash()) {
++      return;
++    }
++    gate->Close();
++  }
+   auto throttle = std::make_unique<Throttle>(registry);
+   gate->throttles_.push_back(throttle->AsWeakPtr());
+   registry.AddThrottle(std::move(throttle));
+@@ -205,6 +214,10 @@ void UblockOriginGate::Shutdown() {
    held_documents_.clear();
    timer_.Stop();
    write_timer_.Stop();
@@ -36,7 +55,7 @@ index 7efc28e859..118544dfa6 100644
    throttles_.clear();
    weak_factory_.InvalidateWeakPtrs();
  }
-@@ -221,6 +226,15 @@ void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
+@@ -221,6 +234,15 @@ void UblockOriginGate::OnExtensionUnloaded(content::BrowserContext* context,
                                             UnloadedExtensionReason reason) {
    if (IsUblockOrigin(extension->id())) {
      write_timer_.Stop();
@@ -52,7 +71,7 @@ index 7efc28e859..118544dfa6 100644
    }
    // WebRequestAPI hears of this too, and then drops the network connections of
    // the profile. A request that started before that would be lost without an
-@@ -385,6 +399,62 @@ void UblockOriginGate::StartBackgroundPage(const ExtensionId& id) {
+@@ -385,6 +407,70 @@ void UblockOriginGate::StartBackgroundPage(const ExtensionId& id) {
        extension, BackgroundInfo::GetBackgroundURL(extension));
  }
  
@@ -75,6 +94,14 @@ index 7efc28e859..118544dfa6 100644
 +  reload_timer_.Start(FROM_HERE, kReloadDelay, this,
 +                      &UblockOriginGate::ReloadIfInForeground);
 +  return true;
++}
++
++bool UblockOriginGate::WillReloadAfterCrash() const {
++  UblockOriginGate* regular_gate =
++      Get(Profile::FromBrowserContext(context_)->GetOriginalProfile());
++  return regular_gate && regular_gate->crashed_id_ &&
++         (!context_->IsOffTheRecord() ||
++          util::IsIncognitoEnabled(*regular_gate->crashed_id_, context_));
 +}
 +
 +void UblockOriginGate::ReloadIfInForeground() {
@@ -116,7 +143,7 @@ index 7efc28e859..118544dfa6 100644
    LOG(WARNING) << "uBlock Origin is taking long to start. Loading pages "
                    "without waiting for it.";
 diff --git a/chrome/browser/extensions/ublock_origin_gate.h b/chrome/browser/extensions/ublock_origin_gate.h
-index 8381957605..d94121f052 100644
+index 8381957605..9c7ee454b3 100644
 --- a/chrome/browser/extensions/ublock_origin_gate.h
 +++ b/chrome/browser/extensions/ublock_origin_gate.h
 @@ -5,10 +5,12 @@
@@ -173,19 +200,20 @@ index 8381957605..d94121f052 100644
    explicit UblockOriginGate(content::BrowserContext* context);
    UblockOriginGate(const UblockOriginGate&) = delete;
    UblockOriginGate& operator=(const UblockOriginGate&) = delete;
-@@ -137,6 +152,11 @@ class UblockOriginGate : public KeyedService,
+@@ -137,6 +152,12 @@ class UblockOriginGate : public KeyedService,
    void StopBackgroundPage();
    void StartBackgroundPage(const ExtensionId& id);
  
 +  // Loads `id` again soon, once the app is in the foreground. Returns false if
 +  // that has happened too often lately. Only for the regular profile.
 +  bool ReloadAfterCrash(const ExtensionId& id);
++  bool WillReloadAfterCrash() const;
 +  void ReloadIfInForeground();
 +
    const raw_ptr<content::BrowserContext> context_;
    base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
        registry_observation_{this};
-@@ -158,6 +178,15 @@ class UblockOriginGate : public KeyedService,
+@@ -158,6 +179,15 @@ class UblockOriginGate : public KeyedService,
    base::OneShotTimer write_timer_;
    base::TimeTicks write_start_;
  

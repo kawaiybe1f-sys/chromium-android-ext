@@ -78,6 +78,8 @@ class Server(BaseHTTPRequestHandler):
                                                'json': 'application/json', 'webm': 'video/webm'}[u.path.rsplit('.', 1)[1]]; body = PNG
         elif u.path == '/codecs.html': body = CODECS
         elif u.path == '/edit.html': body = '<!DOCTYPE html><meta name="viewport" content="width=device-width"><textarea id="t" style="width:90%;height:200px;font-size:20px">hello</textarea>'
+        elif u.path == '/real.webm': kind, body = 'video/webm', open(os.environ['MP4'].replace('.mp4', '.webm'), 'rb').read()
+        elif u.path == '/real.base.mp4': kind, body = 'video/mp4', open(os.environ['MP4'].replace('.mp4', '.base.mp4'), 'rb').read()
         elif u.path == '/real.mp4': kind, body = 'video/mp4', open(os.environ['MP4'], 'rb').read()
         elif u.path in ('/ubtblocked.js', '/pogoadkit.js'): kind, body = 'text/javascript', 'window.blockedRan = true;'
         elif u.path == '/report': reports.setdefault(q.pop('name'), []).append(q)
@@ -519,7 +521,7 @@ def test_upgrade(d):
     state = lambda d: d.eval(manage_tab(d), f"chrome.developerPrivate.getExtensionsInfo({{includeDisabled: true}}).then(l => {{ const e = l.find(e => e.id === '{UBO}'); return e ? {{why: e.safetyCheckWarningReason, keep: e.mustRemainInstalled, state: e.state, incognito: e.incognitoAccess.isActive}} : null; }})")
     # 1. 設定を変えて使っていた場合
     time.sleep(15); ubo(d, "await ask({what: 'userSettings', name: 'colorBlindFriendly', value: true}); await ask({what: 'writeUserFilters', content: '||upgrade-mark.test^', enabled: true, trusted: true}); return 1;"); time.sleep(5)
-    a, sa = ubo(d, read), state(d); print('更新の前:', a, sa, flush=True); check('前の版では、警告があり削除できる', sa and sa.get('why') == 'OFFSTORE' and not sa.get('keep'), sa)
+    a, sa = ubo(d, read), state(d); print('更新の前:', a, sa, flush=True); kept = bool(sa and sa.get('keep')); print('前の版:', '削除できない版' if kept else '削除できる版', flush=True)
     d = install('NEW_APK'); b, sb = ubo(d, read), state(d); print('更新の後:', b, sb, flush=True)
     check('更新しても、uBlockの設定と自分のフィルターとシークレットの許可が残る', a == b and b['color'] and b['mine'] and b['incognito'], b)
     check('更新の後は、警告がなく削除できない', sb and sb.get('why') in (None, 'NONE') and sb.get('keep') and sb['state'] == 'ENABLED', sb)
@@ -527,6 +529,7 @@ def test_upgrade(d):
     d = install('FROM_APK', True); t = manage_tab(d); d.eval(t, f"chrome.developerPrivate.updateExtensionConfiguration({{extensionId: '{UBO}', incognitoAccess: false}})"); time.sleep(6); act = manage(d); act('off'); time.sleep(4)
     sa = state(d); d = install('NEW_APK'); sb = state(d); print('オフの場合:', sa, sb, flush=True)
     check('オフとシークレットの拒否は、更新してもそのまま', sa and sb and sa['state'] == sb['state'] == 'DISABLED' and not sa['incognito'] and not sb['incognito'] and sb.get('keep'), (sa, sb))
+    if kept: return      # 前の版で削除できないので、3はない
     # 3. 前の版で削除していた場合。今の作りでは戻らない。
     d = install('FROM_APK', True); d.call('Target.activateTarget', {'targetId': manage_tab(d)}); act = manage(d); time.sleep(3)
     job = threading.Thread(target=lambda: wait(lambda: act('remove'), 1), daemon=True); job.start(); r = wait(lambda: bounds(ui(), 'text="(?:Remove|REMOVE)"'), 15, 0)
@@ -603,14 +606,17 @@ def words(name):
 
 def longpress(d, target, selector, name):
     """画面の実際の位置で長押しし、出た編集メニューの文字と位置を返す。"""
-    x, y, ratio = d.eval(target, f"(() => {{ const e = {selector}; e.scrollIntoView({{block: 'center'}}); const r = e.getBoundingClientRect(); return [r.x + Math.min(60, r.width / 2), r.y + r.height / 2, devicePixelRatio]; }})()")
+    x, y, ratio = d.eval(target, f"(() => {{ const e = {selector}; if (!location.href.startsWith('devtools:')) e.scrollIntoView({{block: 'center'}}); const r = e.getBoundingClientRect(); return [r.x + Math.min(60, r.width / 2) - visualViewport.offsetLeft, r.y + r.height / 2 - visualViewport.offsetTop, devicePixelRatio]; }})()")
     top = re.search(r'control_container"[^>]*bounds="\[\d+,\d+\]\[\d+,(\d+)\]"', ui()); px, py = int(x * ratio), int((int(top[1]) if top else 250) + y * ratio); before = popup()
     sh(f'input swipe {px} {py} {px} {py} 1500'); time.sleep(2); w = popup(); t = words(name); menu = [r for r in t if re.fullmatch('Paste|PASTE|Select|SELECT|all|ALL|Cut|CUT|Copy|COPY', r[0])]
     print('  長押しの位置:', (x, y, ratio), (px, py), '浮いた窓:', before, w, '文字:', [r[0] for r in t][:60], flush=True)
     return menu if w else []
 
 
-def test_devtools(d):
+def test_devtoolsjs(d): test_devtools(d, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'devtools-edit-menu-try.js')).read())
+
+
+def test_devtools(d, inject=None):
     """開発者ツールの入力行を長押しすると、編集メニューが出て、貼り付けられるか。"""
     url = f'{BASE}/edit.html'; view(url); t = wait(lambda: next((t for t in d.targets() if t['url'] == url), None), 30)['targetId']; time.sleep(3)
     m = longpress(d, t, 'document.getElementById("t")', 'edit-page'); check('比べる物: ふつうのページの入力欄では、編集メニューが出る', m, m)
@@ -619,18 +625,87 @@ def test_devtools(d):
     dt = wait(lambda: next((t for t in d.targets() if t['url'].startswith('devtools://')), None), 40)
     if not dt: return check('開発者ツールの画面がある', False, [t['url'][:60] for t in d.targets()])
     dt = dt['targetId']; time.sleep(8)
+    if inject: d.eval(dt, '{' + inject + '} 1')
     deep = """(sel => { const walk = n => { if (n.nodeType === 1 && n.matches(sel) && n.getBoundingClientRect().height) return n; for (const c of [...n.childNodes, ...(n.shadowRoot ? [n.shadowRoot] : [])]) { const r = walk(c); if (r) return r; } return null; }; return walk(document.body); })"""
     prompt = deep + "('.console-prompt .cm-content, #console-prompt .cm-content, .cm-content')"
     if not wait(lambda: d.eval(dt, f'!!{prompt}'), 5):
         tab = deep + "('#tab-console, [aria-label=\"Console\"][role=tab]')"; print('  コンソールへ切り替える:', d.eval(dt, f"(() => {{ const e = {tab}; if (!e) return 'なし'; e.dispatchEvent(new MouseEvent('mousedown', {{bubbles: true, button: 0}})); e.click(); return e.id; }})()"), flush=True)
     if not wait(lambda: d.eval(dt, f'!!{prompt}'), 20): shot('devtools-none'); return check('コンソールの入力行がある', False, d.eval(dt, 'document.body.innerText.slice(0, 300)'))
-    shot('devtools-before'); m = longpress(d, dt, prompt, 'devtools-press'); check('コンソールの入力行の長押しで、編集メニューが出る', m, m)
+    d.eval(dt, """(() => { window.seen = []; for (const t of ['pointerdown', 'pointercancel', 'pointerup', 'contextmenu', 'focusin', 'focusout', 'paste']) addEventListener(t, e => { const p = e.composedPath()[0]; seen.push([t, p.className || p.nodeName, e.defaultPrevented, Math.round(e.x), Math.round(e.y)].join(' ')); }, true); addEventListener('contextmenu', e => seen.push('戻り ' + e.defaultPrevented)); })()""")
+    told = [[]]
+    def tell(n): told[0] = d.eval(dt, "seen.splice(0).concat('焦点 ' + (() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a && (a.className || a.nodeName); })())"); print('  知らせ', n, told[0], flush=True)
+    def press(name, target=prompt, hit='pointerdown cm-'):
+        """キーボードが出て指の位置がずれることがある。狙った所に届くまで、3回まで押し直す。"""
+        for i in range(3):
+            if 'cm-' not in hit: d.eval(dt, "(() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; a && a.blur(); getSelection().removeAllRanges(); })()"); time.sleep(3)      # キーボードと前のメニューを消す
+            d.eval(dt, 'seen.length = 0'); m = longpress(d, dt, target, name); tell(name)
+            if any(e.startswith(hit) for e in told[0]): break
+            print('  狙った所に届いていないので、押し直す', flush=True); time.sleep(1)
+        return m
+    # 開発者ツールは、初めて貼り付けるときに警告を出して止める。その警告の指示どおりに打つと、次から貼り付けられる
+    m = press('devtools-first'); at = next((r for r in m if r[0] in ('Paste', 'PASTE')), None); w = ''
+    if at: sh(f'input tap {at[1]} {at[2]}'); time.sleep(3); w = d.eval(dt, f"{deep}('#console-messages')?.innerText") or ''; w = w if 'allow pasting' in w else ''; print('  貼り付けの警告:', w[:400].replace('\n', ' '), flush=True)
+    if w:
+        sh("input text 'allow%spasting'"); time.sleep(1)
+        for _ in range(3):      # 1回目のENTERは、候補を選ぶだけのことがある
+            sh('input keyevent ENTER'); time.sleep(2)
+            if not d.eval(dt, f'{prompt}.innerText').strip(): break
+    tell('警告の後'); shot('devtools-before'); m = press('devtools-press'); check('コンソールの入力行の長押しで、編集メニューが出る', m, m)
     at = next((r for r in m if r[0] in ('Paste', 'PASTE')), None)
     if at: sh(f'input tap {at[1]} {at[2]}'); time.sleep(2)
     a = d.eval(dt, f'{prompt}.innerText'); check('編集メニューから貼り付けられる', at and '6*7' in a, a); shot('devtools-paste')
     sh('input keyevent ENTER'); time.sleep(2); a = d.eval(dt, deep + "('.console-user-command-result')?.innerText"); print('  貼り付けた式の結果:', a, flush=True)
-    m = longpress(d, dt, prompt, 'devtools-empty'); check('空の入力行でも、編集メニューが出る', m, m); check('落ちていない', pid())
-    sh('input keyevent BACK')
+    m = press('devtools-empty'); check('空の入力行でも、編集メニューが出る', m, m)
+    print('  入力行の親:', d.eval(dt, f"(() => {{ const r = []; for (let n = {prompt}; n && r.length < 14; n = n.parentNode || n.host) r.push(n.nodeName + (n.id ? '#' + n.id : '') + '.' + (n.className || '')); return r.join(' < '); }})()"), flush=True)
+    f = deep + "('input[type=text], input:not([type]), [contenteditable].toolbar-input-prompt, .toolbar-input-prompt')"
+    if d.eval(dt, f'!!{f}'):
+        m = press('devtools-filter', f, 'pointerdown toolbar-input'); again = not m
+        if again: m = longpress(d, dt, f, 'devtools-filter2'); tell('絞り込みの2回目')      # 1回目は、焦点が移るだけのことがある
+        check('絞り込みの欄でも、編集メニューが出る', m, ('2回目で' if again else '1回目で', m))
+    else: print('  絞り込みの欄が見つからない', flush=True)
+    # 開発者ツールが自分のメニューを出す所は、今までどおりか
+    soft = lambda: d.eval(dt, f"{deep}('.soft-context-menu')?.innerText"); m = press('devtools-soft', deep + "('.console-user-command, .console-message-text, .console-message')", 'pointerdown'); check('結果の行の長押しでは、開発者ツールのメニューが出る', soft(), soft())
+    check('落ちていない', pid())
+
+
+def test_dtdiag(d):
+    """開発者ツールの入力行の長押しで、どこまで知らせが届いているかを見る。"""
+    url = f'{BASE}/edit.html'; view(url); t = wait(lambda: next((t for t in d.targets() if t['url'] == url), None), 30)['targetId']; time.sleep(3)
+    menu_tap('開発者ツール|DevTools|Developer tools'); dt = wait(lambda: next((t for t in d.targets() if t['url'].startswith('devtools://')), None), 40)['targetId']; time.sleep(8)
+    deep = """(sel => { const walk = n => { if (n.nodeType === 1 && n.matches(sel) && n.getBoundingClientRect().height) return n; for (const c of [...n.childNodes, ...(n.shadowRoot ? [n.shadowRoot] : [])]) { const r = walk(c); if (r) return r; } return null; }; return walk(document.body); })"""
+    d.eval(dt, f"(() => {{ const e = {deep}('#tab-console'); e.dispatchEvent(new MouseEvent('mousedown', {{bubbles: true, button: 0}})); e.click(); }})()"); time.sleep(4); prompt = deep + "('.cm-content')"
+    print(d.eval(dt, """(() => { window.seen = []; for (const t of ['pointerdown', 'touchstart', 'pointercancel', 'pointerup', 'contextmenu', 'selectionchange', 'blur', 'focusin']) addEventListener(t, e => { const p = e.composedPath()[0]; seen.push([t, p.className || p.nodeName, e.defaultPrevented, e.isTrusted, e.button, e.x, e.y].join(' ')); }, true);
+      addEventListener('contextmenu', e => seen.push('contextmenu戻り ' + e.defaultPrevented)); const h = window.InspectorFrontendHost, d_ = window.DevToolsHost, r = [];
+      for (const [n, o] of [['InspectorFrontendHost', h], ['DevToolsHost', d_]]) { if (!o) { r.push(n + 'なし'); continue; } r.push(n + ' ' + typeof o.showContextMenuAtPoint); const f = o.showContextMenuAtPoint; if (f) try { o.showContextMenuAtPoint = function(...a) { seen.push(n + '.showContextMenuAtPoint ' + a[0] + ',' + a[1] + ' ' + (a[2] || []).map(i => i.label).join('/') + ' ' + (a[3] && a[3].nodeName)); return f.apply(this, a); }; } catch (e) { r.push(String(e)); } }
+      return r.join(' | ') + ' hosted=' + (h && h.isHostedMode && h.isHostedMode()) + ' touch=' + navigator.maxTouchPoints; })()"""), flush=True)
+    d.eval(dt, """for (const k of ['preventDefault', 'stopPropagation', 'stopImmediatePropagation']) { const f = Event.prototype[k]; Event.prototype[k] = function() { if (this.type === 'contextmenu') seen.push(k + ' ' + new Error().stack.split('\\n').slice(2, 9).map(l => l.trim()).join(' < ')); return f.apply(this, arguments); }; } 1""")
+    d.eval(dt, 'seen.length = 0'); m = longpress(d, dt, prompt, 'dt'); got = d.eval(dt, 'seen'); print('メニュー', m, flush=True); [print('  知らせ', g, flush=True) for g in got]
+    urls = sorted({u for g in got for u in re.findall(r'(devtools://[^\s():]+\.js)', g)} | {'devtools://devtools/bundled/ui/legacy/legacy.js'})
+    for u in urls:
+        r = d.eval(dt, f"""fetch('{u}').then(r => r.text()).then(t => {{ const o = []; for (const w of ['showContextMenuAtPoint', 'useSoftMenu', 'isHostedMode()']) {{ let i = -1; while ((i = t.indexOf(w, i + 1)) >= 0 && o.length < 14) o.push(w + '@' + i + ': ' + t.slice(Math.max(0, i - 900), i + 500)); }} return [t.length, o]; }})"""); print('==', u, r[0], flush=True); [print('  >>', x.replace('\n', ' ')[:1500], flush=True) for x in r[1]]
+    for g in got:
+        for u, l, c in re.findall(r'(devtools://[^\s()]+\.js):(\d+):(\d+)', g)[:6]:
+            print('  位置', u.split('/bundled/')[1], l, c, d.eval(dt, f"fetch('{u}').then(r => r.text()).then(t => t.split('\\n')[{int(l) - 1}].slice({max(0, int(c) - 500)}, {int(c) + 300}))"), flush=True)
+    check('調べ終わった', True)
+
+
+def test_vdiag(d):
+    """動画の再生が、どの部品で止まるかを、形式と復号の部品を変えて比べる。"""
+    cl = '/data/local/tmp/chrome-command-line'; before = sh(f'cat {cl}')
+    for flag in ('', '--disable-accelerated-video-decode'):
+        sh(f"echo '{before} {flag}' > {cl}"); sh(f'am force-stop {P}'); time.sleep(2); view('about:blank'); time.sleep(12); adb('forward', '--remove-all'); d = connect()
+        for f in ('mp4', 'base.mp4', 'webm'):
+            adb('logcat', '-c'); u = f'{BASE}/codecs.html?{f}{len(flag)}'; view(u); t = wait(lambda: next((t for t in d.targets() if t['url'] == u), None), 30)['targetId']; wait(lambda: d.eval(t, "typeof judge === 'function'"), 20)
+            d.eval(t, f"v.src = '/real.{f}', v.play().then(() => window.ok = 1, e => window.ok = String(e)), 1"); time.sleep(8); shot(f'vdiag-{f}{len(flag)}')
+            r = d.eval(t, "[window.ok, v.readyState, v.currentTime, v.getVideoPlaybackQuality().totalVideoFrames, v.webkitVideoDecodedByteCount, v.webkitAudioDecodedByteCount, v.videoWidth, v.error && v.error.message]"); names = re.findall(r'decoder name (\S+?),', adb('logcat', '-d')); print('  結果', flag or 'そのまま', f, r, '復号の部品', names, flush=True)
+            check(f'{f} {flag or "そのまま"}', r[2] > 2 and r[3] > 20, names)
+    sh(f"echo '{before}' > {cl}")
+
+
+def renderer_pid(d, target):
+    """プロセスの番号。その中で1.5秒だけ計算させ、一番計算した物を選ぶ。"""
+    ps = renderers(d); used = lambda: {p: sum(map(int, (sh(f'cat /proc/{p}/stat').rsplit(')', 1)[-1].split() + ['0'] * 14)[11:13])) for p in ps}
+    a = used(); d.eval(target, '(() => { const e = Date.now() + 1500; while (Date.now() < e); return 1; })()'); b = used(); return max(ps, key=lambda p: b[p] - a[p])
 
 
 def crash(d, target):
@@ -647,7 +722,9 @@ def backs(d, ctx=None):
 def test_crash(d):
     """uBlockのプロセスを終わらせ、自動で読み直すか、待つか、オフのままか、回数を守るかを見る。"""
     time.sleep(10); t0 = time.time(); used = [0]
-    def kill(d, target): crash(d, target); used[0] += 1
+    def kill(d, target):
+        """端末のメモリー不足で終わらされたときと同じく、すぐ終わらせる。落ちた記録を書く時間がある形はcrash()。"""
+        p = renderer_pid(d, target); print('  終わらせる:', p, sh(f'cat /proc/{p}/cmdline')[:80], flush=True); sh(f'kill -9 {p}'); used[0] += 1
     normal = next(iter(backs(d))); kill(d, normal); t = time.time(); view(f'{BASE}/t.html?name=crash-at-once'); r = marks(page('crash-at-once', 60)); check('落ちた直後に開いたページも、読み直しを待ってから進む', r == 'ooooo', f'{r} {time.time() - t:.1f}秒')
     b = wait(lambda: [k for k in backs(d) if k != normal], 20); check('uBlockが自動で読み直される', b); time.sleep(8)
     # シークレットの方だけが落ちたとき
