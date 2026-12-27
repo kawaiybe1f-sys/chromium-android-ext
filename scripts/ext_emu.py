@@ -745,6 +745,17 @@ def test_crash(d):
     act = manage(d); print('  管理画面の一覧:', act('list'), flush=True); r = act('reload'); time.sleep(12); check('管理画面のボタンなら、読み直せる', backs(d), r)
 
 
+def test_crashback(d):
+    """裏にある間に終わらされ、前に戻した直後のページに効くかを繰り返す。回数の制限（10分に3回）にかからないよう、2回ごとにアプリを終わらせる。"""
+    got = []
+    for i in range(6):
+        if i % 2 == 0: sh(f'am force-stop {P}'); time.sleep(2); view('about:blank'); time.sleep(20); adb('forward', '--remove-all'); d = connect()
+        b = next(iter(backs(d))); p = renderer_pid(d, b); sh('input keyevent HOME'); time.sleep(4); sh(f'kill -9 {p}'); rest = (3, 25)[i // 2 % 2]; time.sleep(rest); gone = not backs(d)
+        n = f'crashback{i}'; t = time.time(); view(f'{BASE}/t.html?name={n}'); r = marks(page(n, 60)); got.append((rest, gone, r, round(time.time() - t, 1))); time.sleep(8)
+        n += 'b'; view(f'{BASE}/t.html?name={n}'); got[-1] += (marks(page(n, 60)),); print('  （裏にいた秒、裏で止まったまま、直後のページ、秒、次のページ）', got[-1], flush=True); time.sleep(3)
+    for g in got: check('前に戻した直後のページ', g[1] and g[2] == 'ooooo' and g[4] == 'ooooo', g)
+
+
 def test_crashoff(d):
     """落ちた直後に本人がオフにしたら、読み直さない。はじめからオフなら、何も起きない。"""
     time.sleep(10); act = manage(d); b = next(iter(backs(d))); act('list'); crash(d, b); time.sleep(.2); r = act('off'); time.sleep(12)
