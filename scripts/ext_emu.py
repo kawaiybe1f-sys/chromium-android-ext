@@ -194,9 +194,22 @@ def test_setup(d):
 def test_settle(d): time.sleep(240)      # 入れた後の数分は、uBlockがフィルターを取り直して読み直す。それが済むまで待つ
 
 
+def test_ab(d):
+    """入れた直後にフィルターを変え、最初に開くページを、前の版と新しい版で交互に比べる。同じ機械で比べないと、速さの差が混ざる。"""
+    count = {}
+    for i in range(4):
+        for apk in ('FROM_APK', 'NEW_APK'):
+            d = install(apk, True); test_setup(d); got = []
+            for k in range(3):
+                n = f'ab-{apk}-{i}-{k}'; t0 = time.time(); view(f'{BASE}/t.html?name={n}'); r = page(n) or {}; got.append(''.join('o' if r.get(x) == 'true' else 'x' for x in ('early', 'late', 'inner', 'net', 'cosmetic')))
+            count.setdefault(apk, []).append(got); print(f'  比較 {apk} {i + 1}回目: {got}', flush=True)
+    print('比較:', count, flush=True); [check(f'{a}: 最初のページ', all(g[0] == 'ooooo' for g in v), v) for a, v in count.items()]
+
+
 def test_normal(d):
+    k = len(reports)      # 何度も続けて試すとき、前の回の結果を読まないように、名前を変える
     for i in range(2):
-        view(f'{BASE}/t.html?name=normal{i}'); r = page(f'normal{i}'); check(f'ふつうのタブ {i + 1}回目', good(r), r)
+        view(f'{BASE}/t.html?name=normal{k + i}'); r = page(f'normal{k + i}'); check(f'ふつうのタブ {i + 1}回目', good(r), r)
 
 
 def incognito_tab(d, before):
