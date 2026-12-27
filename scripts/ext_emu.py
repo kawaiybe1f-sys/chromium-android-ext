@@ -434,6 +434,44 @@ def test_hosts(d):
     check('通信の記録を読めた', len(raw) > 1000, f'{len(raw)}文字')
 
 
+def ubo(d, js):
+    """uBlockのページで、設定を読み書きする。"""
+    t = dashboard(d); ready(d, t); r = d.eval(t, f"(async () => {{ const ask = m => vAPI.messaging.send('dashboard', m); {js} }})()"); d.call('Target.closeTarget', {'targetId': t}); return r
+
+
+def install(which, clean=False):
+    if clean: adb('uninstall', P)
+    apk = os.environ[which]; out = adb('install', '-r', '--abi', os.environ['ABI'], apk, timeout=240); print('入れた:', os.path.basename(apk), out[-80:], flush=True)
+    sh(f'pm grant {P} android.permission.POST_NOTIFICATIONS'); time.sleep(2); view('about:blank'); time.sleep(25); adb('forward', '--remove-all'); return connect()
+
+
+def test_upgrade(d):
+    """前の版から上書きで入れたとき、uBlockの設定、オフ、削除が、それぞれどうなるか。"""
+    read = """const s = await ask({what: 'userSettings'}), f = await ask({what: 'readUserFilters'});
+      return {color: s.colorBlindFriendly, mine: f.content.includes('upgrade-mark.test'), version: chrome.runtime.getManifest().version, incognito: await new Promise(r => chrome.extension.isAllowedIncognitoAccess(r))};"""
+    state = lambda d: d.eval(manage_tab(d), f"chrome.developerPrivate.getExtensionsInfo({{includeDisabled: true}}).then(l => {{ const e = l.find(e => e.id === '{UBO}'); return e ? {{why: e.safetyCheckWarningReason, keep: e.mustRemainInstalled, state: e.state, incognito: e.incognitoAccess.isActive}} : null; }})")
+    # 1. 設定を変えて使っていた場合
+    time.sleep(15); ubo(d, "await ask({what: 'userSettings', name: 'colorBlindFriendly', value: true}); await ask({what: 'writeUserFilters', content: '||upgrade-mark.test^', enabled: true, trusted: true}); return 1;"); time.sleep(5)
+    a, sa = ubo(d, read), state(d); print('更新の前:', a, sa, flush=True); check('前の版では、警告があり削除できる', sa and sa.get('why') == 'OFFSTORE' and not sa.get('keep'), sa)
+    d = install('NEW_APK'); b, sb = ubo(d, read), state(d); print('更新の後:', b, sb, flush=True)
+    check('更新しても、uBlockの設定と自分のフィルターとシークレットの許可が残る', a == b and b['color'] and b['mine'] and b['incognito'], b)
+    check('更新の後は、警告がなく削除できない', sb and sb.get('why') in (None, 'NONE') and sb.get('keep') and sb['state'] == 'ENABLED', sb)
+    # 2. オフにし、シークレットの許可も切っていた場合
+    d = install('FROM_APK', True); t = manage_tab(d); d.eval(t, f"chrome.developerPrivate.updateExtensionConfiguration({{extensionId: '{UBO}', incognitoAccess: false}})"); time.sleep(6); act = manage(d); act('off'); time.sleep(4)
+    sa = state(d); d = install('NEW_APK'); sb = state(d); print('オフの場合:', sa, sb, flush=True)
+    check('オフとシークレットの拒否は、更新してもそのまま', sa and sb and sa['state'] == sb['state'] == 'DISABLED' and not sa['incognito'] and not sb['incognito'] and sb.get('keep'), (sa, sb))
+    # 3. 前の版で削除していた場合。今の作りでは戻らない。
+    d = install('FROM_APK', True); d.call('Target.activateTarget', {'targetId': manage_tab(d)}); act = manage(d); time.sleep(3)
+    job = threading.Thread(target=lambda: wait(lambda: act('remove'), 1), daemon=True); job.start(); r = wait(lambda: bounds(ui(), 'text="(?:Remove|REMOVE)"'), 15, 0)
+    if r: sh(f'input tap {r[0]} {r[1]}')
+    job.join(15); time.sleep(5); sa = state(d); d = install('NEW_APK'); sb = state(d); print('削除していた場合:', r, sa, sb, flush=True)
+    check('前の版で削除していた場合は、更新しても戻らない（今の作り）', sa is None and sb is None, (r, sa, sb))
+
+
+def manage_tab(d):
+    manage(d); time.sleep(3); return [x['targetId'] for x in d.targets() if x['type'] == 'page' and x['url'].startswith('chrome://extensions')][0]
+
+
 def test_cold(d):
     cold('外からのリンク', 'link', view); restored('a')
 

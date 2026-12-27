@@ -12,7 +12,8 @@ printf 'disk.dataPartition.size=6G\nhw.ramSize=4096\nhw.cpu.ncore=4\nhw.keyboard
 emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > emu.log 2>&1 &
 timeout 420 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done' || { tail -20 emu.log; exit 1; }
 echo "Android $(adb shell getprop ro.build.version.release)、画面: $(adb shell wm size)"
-adb install --abi "$abi" "$apk" 2>&1 | tail -1; adb root > /dev/null; adb wait-for-device
+export NEW_APK="$apk" ABI="$abi" FROM_APK="${FROM_APK:-}"      # FROM_APKがあれば先に入れ、upgradeの試験で$apkを上書きする
+adb install --abi "$abi" "${FROM_APK:-$apk}" 2>&1 | tail -1; adb root > /dev/null; adb wait-for-device
 adb shell pm grant $p android.permission.POST_NOTIFICATIONS 2> /dev/null; adb shell settings put global hide_error_dialogs 1; adb logcat -G 16M; adb logcat -c
 adb shell "echo '_ --disable-fre --no-first-run --remote-allow-origins=*' > /data/local/tmp/chrome-command-line"
 adb logcat > "$out/logcat.txt" & log=$!

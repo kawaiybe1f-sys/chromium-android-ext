@@ -7,6 +7,8 @@ on:
       artifact: { description: 成果物の名前, required: true }
       abi: { description: 入れるABI, type: choice, options: [x86_64, arm64-v8a, armeabi-v7a], default: x86_64 }
       images: { description: 試す仮想のスマホ（JSON）, default: '["android-30;google_apis;x86_64","android-35;google_apis;x86_64"]' }
+      from_run_id: { description: 上書きの更新を試すときの、先に入れるAPKの実行の番号（testsはupgradeを含める）, default: '' }
+      from_artifact: { description: 先に入れるAPKの成果物の名前, default: '' }
       tests: { description: 試す項目（空なら全部）, default: '' }
 
 permissions:
@@ -23,7 +25,10 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/download-artifact@v8
         with: { name: "${{ inputs.artifact }}", path: apk, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
-      - run: scripts/ext-emu.sh "$(find apk -name '*.apk' | head -1)" "system-images;${{ matrix.image }}" ${{ inputs.abi }} out ${{ inputs.tests }}
+      - if: inputs.from_run_id
+        uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.from_artifact }}", path: from, run-id: "${{ inputs.from_run_id }}", github-token: "${{ github.token }}" }
+      - run: FROM_APK="$(find from -name '*.apk' 2> /dev/null | head -1)" scripts/ext-emu.sh "$(find apk -name '*.apk' | head -1)" "system-images;${{ matrix.image }}" ${{ inputs.abi }} out ${{ inputs.tests }}
       - id: n
         if: always()
         run: echo "n=$(tr -c 'a-z0-9_\n-' - <<<'${{ matrix.image }}')" >> "$GITHUB_OUTPUT"
