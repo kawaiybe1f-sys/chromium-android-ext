@@ -25,3 +25,6 @@
 0031 sym ManagementPolicy HasEnterpriseForcedAccess
 0031 sym ManagementPolicy ShouldRepairIfCorrupted
 0031 sym StandardManagementPolicyProvider MustRemainInstalled
+0032 sym UblockOriginGate OnStorageWritten
+0033 sym ContextMenuController ShowEditMenuAtPoint
+0034 sym UblockOriginGate ReloadAfterCrash
