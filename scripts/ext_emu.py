@@ -252,6 +252,33 @@ def test_incognito(d):
         sh('input keyevent BACK'); time.sleep(2)
 
 
+def filters(d, text):
+    """uBlockの設定画面で「変更を適用」を押したときと同じ順番で、マイフィルターを書き換える。"""
+    ubo(d, f"await ask({{what: 'writeUserFilters', content: {json.dumps(text)}, enabled: true, trusted: true}}); await ask({{what: 'reloadAllFilters'}}); return 1;")
+
+
+def marks(r): return ''.join('o' if (r or {}).get(k) == 'true' else 'x' for k in ('early', 'late', 'inner', 'net', 'cosmetic'))
+
+
+def test_late(d):
+    """シークレットのタブを開いたまま、ふつうのモードでマイフィルターを変えたとき、シークレットにも届くか。"""
+    time.sleep(15); ubo(d, 'return 1;'); filters(d, ''); time.sleep(5)
+    tab = incognito_tab(d, d.targets()); load = lambda n: (d.navigate(tab['targetId'], f'{BASE}/t.html?name={n}'), marks(page(n, 60)))[1]
+    a = load('late-none'); check('フィルターを足す前は、どれも効かない（前提）', a == 'xxxxx', a); time.sleep(8)
+    filters(d, FILTERS); t0 = time.time(); view(f'{BASE}/t.html?name=late-normal'); a = marks(page('late-normal')); check('足した直後の、ふつうのタブ', a == 'ooooo', a)
+    got = []
+    for i in range(5): got.append((round(time.time() - t0), load(f'late-inc{i}'))); time.sleep(4)
+    print('  足した後のシークレット（秒、結果）:', got, flush=True); check('開いたままのシークレットにも、足したフィルターが届く', got[0][1] == 'ooooo' and all(g[1] == 'ooooo' for g in got), got)
+    filters(d, ''); time.sleep(1); got = [load(f'late-gone{i}') for i in range(3)]; check('消したフィルターも、シークレットで消える', got[-1] == 'xxxxx', got)
+    filters(d, FILTERS); time.sleep(2); ctx = next(t.get('browserContextId') for t in d.targets() if t['targetId'] == tab['targetId'])
+    for t in d.targets():
+        if t['type'] == 'page' and t.get('browserContextId') == ctx: d.call('Target.closeTarget', {'targetId': t['targetId']})
+    wait(lambda: not [t for t in d.targets() if t.get('browserContextId') == ctx], 20)
+    tab = incognito_tab(d, d.targets()); a = load('late-again'); check('シークレットを全部閉じて開き直すと届く', a == 'ooooo', a)
+    sh(f'am force-stop {P}'); time.sleep(2); view('about:blank'); time.sleep(15); adb('forward', '--remove-all'); d2 = connect(); d.__dict__.update(d2.__dict__)
+    tab = incognito_tab(d, d.targets()); a = load('late-restart'); check('アプリを終わらせて開き直すと届く', a == 'ooooo', a)
+
+
 def test_reopen(d):
     """シークレットのタブを全部閉じ、開き直しても、落ちずに効くか。"""
     for i in range(3):
