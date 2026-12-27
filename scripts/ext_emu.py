@@ -634,7 +634,7 @@ def test_devtools(d, inject=None):
     d.eval(dt, """(() => { window.seen = []; for (const t of ['pointerdown', 'pointercancel', 'pointerup', 'contextmenu', 'focusin', 'focusout', 'paste']) addEventListener(t, e => { const p = e.composedPath()[0]; seen.push([t, p.className || p.nodeName, e.defaultPrevented, Math.round(e.x), Math.round(e.y)].join(' ')); }, true); addEventListener('contextmenu', e => seen.push('戻り ' + e.defaultPrevented)); })()""")
     tell = lambda n: print('  知らせ', n, d.eval(dt, "seen.splice(0).concat('焦点 ' + (() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a && (a.className || a.nodeName); })())"), flush=True)
     # 開発者ツールは、初めて貼り付けるときに警告を出して止める。その警告の指示どおりに打つと、次から貼り付けられる
-    m = longpress(d, dt, prompt, 'devtools-first'); at = next((r for r in m if r[0] in ('Paste', 'PASTE')), None); tell('1回目')
+    m = longpress(d, dt, prompt, 'devtools-first'); at = next((r for r in m if r[0] in ('Paste', 'PASTE')), None); w = ''; tell('1回目')
     if at: sh(f'input tap {at[1]} {at[2]}'); time.sleep(3); w = d.eval(dt, f"{deep}('#console-messages')?.innerText") or ''; w = w if 'allow pasting' in w else ''; print('  貼り付けの警告:', w[:400].replace('\n', ' '), flush=True)
     if w: sh("input text 'allow%spasting'"); time.sleep(1); sh('input keyevent ENTER'); time.sleep(3)
     tell('警告の後'); shot('devtools-before'); m = longpress(d, dt, prompt, 'devtools-press'); tell('2回目'); check('コンソールの入力行の長押しで、編集メニューが出る', m, m)

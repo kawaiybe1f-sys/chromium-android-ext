@@ -1,88 +1,64 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Sun, 27 Dec 2026 12:59:48 +0000
+Date: Sun, 27 Dec 2026 17:14:16 +0000
 Subject: [PATCH 33/34] Offer to paste into DevTools on Android
 
-DevTools replaces the menu of a long press with its own, and those don't show
-on Android. A long press on the prompt of the console did nothing, so there was
-no way to paste. Show the usual menu of editable text there.
+DevTools for Android draws its own menu for long presses, since the system can't
+show the items. Where text can be edited and no panel adds an item, that menu
+was empty. A long press on the prompt of the console did nothing, so there was
+no way to paste. Leave these long presses to the page, which shows the usual
+menu of editable text. The other menus of DevTools stay as they are.
 ---
- .../renderer/core/inspector/dev_tools_host.cc     | 14 ++++++++++++++
- .../renderer/core/page/context_menu_controller.cc | 15 +++++++++++++++
- .../renderer/core/page/context_menu_controller.h  |  5 +++++
- 3 files changed, 34 insertions(+)
+ .../browser/devtools/devtools_ui_bindings.cc  | 32 +++++++++++++++++++
+ 1 file changed, 32 insertions(+)
 
-diff --git a/third_party/blink/renderer/core/inspector/dev_tools_host.cc b/third_party/blink/renderer/core/inspector/dev_tools_host.cc
-index b86a314f51..9c2422f956 100644
---- a/third_party/blink/renderer/core/inspector/dev_tools_host.cc
-+++ b/third_party/blink/renderer/core/inspector/dev_tools_host.cc
-@@ -32,6 +32,7 @@
- #include <utility>
- 
- #include "base/json/json_reader.h"
-+#include "build/build_config.h"
- #include "third_party/blink/public/common/context_menu_data/menu_item_info.h"
- #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
- #include "third_party/blink/renderer/bindings/core/v8/v8_script_runner.h"
-@@ -268,6 +269,19 @@ void DevToolsHost::showContextMenuAtPoint(
-     return;
-   }
+diff --git a/chrome/browser/devtools/devtools_ui_bindings.cc b/chrome/browser/devtools/devtools_ui_bindings.cc
+index d54973547e..fe76c7383a 100644
+--- a/chrome/browser/devtools/devtools_ui_bindings.cc
++++ b/chrome/browser/devtools/devtools_ui_bindings.cc
+@@ -174,6 +174,36 @@ const char kFrontendHostMethod[] = "method";
+ const char kFrontendHostParams[] = "params";
+ const char kTitleFormat[] = "DevTools - %s";
  
 +#if BUILDFLAG(IS_ANDROID)
-+  // The menus of DevTools don't show on Android. Where text can be edited, show
-+  // the menu to paste that every page has, instead of nothing.
-+  {
-+    const float zoom = target_frame->LayoutZoomFactor();
-+    ContextMenuAllowedScope scope;
-+    if (target_frame->GetPage()->GetContextMenuController().ShowEditMenuAtPoint(
-+            target_frame, x * zoom, y * zoom)) {
-+      return;
-+    }
++// The frontend shows its soft menu for every long press. Where text can be
++// edited, that menu is empty unless a panel has added items, so there is no way
++// to paste. Keep such long presses from the frontend. The page then gets the
++// usual menu to edit text.
++constexpr char16_t kEditMenuScript[] = uR"(
++addEventListener('contextmenu', event => {
++  const path = event.composedPath();
++  const target = path[0];
++  const editable = target.isContentEditable ||
++      (target.matches?.('input, textarea') && !target.readOnly &&
++       !target.disabled);
++  if (!editable) {
++    return;
 +  }
-+#endif
++  // The console shows a menu without items for its prompt.
++  if (path.some(node => node.id === 'console-prompt')) {
++    event.stopImmediatePropagation();
++    return;
++  }
++  // Elsewhere, step in only if no panel has handled the event before it reaches
++  // the body, where the frontend listens for the rest.
++  const child = path[path.indexOf(document.body) - 1];
++  const stop = event => event.stopPropagation();
++  child?.addEventListener('contextmenu', stop, {once: true});
++  setTimeout(() => child?.removeEventListener('contextmenu', stop));
++}, true);
++)";
++#endif  // BUILDFLAG(IS_ANDROID)
 +
-   std::vector<MenuItemInfo> menu_items = PopulateContextMenuItems(items);
-   auto* menu_provider =
-       MakeGarbageCollected<FrontendMenuProvider>(this, std::move(menu_items));
-diff --git a/third_party/blink/renderer/core/page/context_menu_controller.cc b/third_party/blink/renderer/core/page/context_menu_controller.cc
-index a12f095ba4..b7828c780a 100644
---- a/third_party/blink/renderer/core/page/context_menu_controller.cc
-+++ b/third_party/blink/renderer/core/page/context_menu_controller.cc
-@@ -254,6 +254,21 @@ void ContextMenuController::ShowContextMenuAtPoint(
-   }
+ const char kConfigDiscoverUsbDevices[] = "discoverUsbDevices";
+ const char kConfigPortForwardingEnabled[] = "portForwardingEnabled";
+ const char kConfigPortForwardingConfig[] = "portForwardingConfig";
+@@ -1147,6 +1177,8 @@ void DevToolsUIBindings::LoadCompleted() {
+   // On Android we don't support showing menus with custom menu info provided
+   // by blink::ContextMenuProvider. Use the soft menu to work around it.
+   CallClientMethod("DevToolsAPI", "setUseSoftMenu", base::Value(true));
++  web_contents_->GetPrimaryMainFrame()->ExecuteJavaScript(kEditMenuScript,
++                                                          base::NullCallback());
+ #endif  // BUILDFLAG(IS_ANDROID)
  }
  
-+bool ContextMenuController::ShowEditMenuAtPoint(LocalFrame* frame,
-+                                                float x,
-+                                                float y) {
-+  const PhysicalOffset point{LayoutUnit(x), LayoutUnit(y)};
-+  const HitTestResult result = frame->GetEventHandler().HitTestResultAtLocation(
-+      HitTestLocation(point),
-+      HitTestRequest::kReadOnly | HitTestRequest::kActive);
-+  if (!result.InnerNode() || !result.IsContentEditable()) {
-+    return false;
-+  }
-+  ClearContextMenu();
-+  return ShowContextMenu(frame, point,
-+                         ui::mojom::blink::MenuSourceType::kLongPress);
-+}
-+
- void ContextMenuController::CustomContextMenuItemSelected(unsigned action) {
-   if (!menu_provider_)
-     return;
-diff --git a/third_party/blink/renderer/core/page/context_menu_controller.h b/third_party/blink/renderer/core/page/context_menu_controller.h
-index 1c995c93ab..d0570bd980 100644
---- a/third_party/blink/renderer/core/page/context_menu_controller.h
-+++ b/third_party/blink/renderer/core/page/context_menu_controller.h
-@@ -63,6 +63,11 @@ class CORE_EXPORT ContextMenuController
-                               float y,
-                               ContextMenuProvider*);
- 
-+  // Shows the menu that a long press on editable text brings up, with items to
-+  // paste and to select all. Returns false if the text at the point can't be
-+  // edited.
-+  bool ShowEditMenuAtPoint(LocalFrame*, float x, float y);
-+
-   void CustomContextMenuItemSelected(unsigned action);
- 
-   Node* ContextMenuImageNodeForFrame(LocalFrame*);
