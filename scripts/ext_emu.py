@@ -191,6 +191,9 @@ def test_setup(d):
     time.sleep(5); d.call('Target.closeTarget', {'targetId': t})
 
 
+def test_settle(d): time.sleep(240)      # 入れた後の数分は、uBlockがフィルターを取り直して読み直す。それが済むまで待つ
+
+
 def test_normal(d):
     for i in range(2):
         view(f'{BASE}/t.html?name=normal{i}'); r = page(f'normal{i}'); check(f'ふつうのタブ {i + 1}回目', good(r), r)
