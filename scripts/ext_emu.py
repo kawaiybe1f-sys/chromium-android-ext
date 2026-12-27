@@ -372,6 +372,46 @@ def test_hold(d):
         check(f'削除した後の起動では待たない {i + 1}回目', at < 12, f'{at:.1f}秒')
 
 
+# 管理画面の、部品の中に入った文字と、見えている削除のボタンまで全部集める。
+DEEP = """(() => { let text = [], remove = []; const walk = n => { if (n.nodeType === 3 && n.textContent.trim()) text.push(n.textContent.trim());
+  if (n.nodeType === 1 && ['STYLE', 'SCRIPT'].includes(n.tagName)) return; if (/^remove(-e|B)/.test(n.id || '')) { if (n.getBoundingClientRect().height) remove.push(n.id); }
+  for (const c of n.childNodes) walk(c); if (n.shadowRoot) walk(n.shadowRoot); }; walk(document.body); return {text: text.join(' | '), remove}; })()"""
+
+
+def test_keep(d):
+    """同梱のuBlockに警告が出ず、どこからも削除できず、オンとオフは切り替えられるか。ほかの拡張機能には警告と削除が残るか。"""
+    act = manage(d); t = next(x['targetId'] for x in d.targets() if x['type'] == 'page' and x['url'].startswith('chrome://extensions')); time.sleep(3)
+    info = lambda i=UBO: d.eval(t, f"chrome.developerPrivate.getExtensionInfo('{i}').then(e => ({{why: e.safetyCheckWarningReason, text: e.safetyCheckText, keep: e.mustRemainInstalled, may: e.userMayModify,"
+                                   " admin: e.controlledInfo, state: e.state, incognito: e.incognitoAccess.isActive, from: e.location + ' ' + (e.locationText || '')}))")
+    x = info(); print('管理画面が受け取る情報:', x, flush=True); page_ = d.eval(t, DEEP); print('管理画面の文字:', page_, flush=True); shot('keep-list')
+    check('uBlockに安全確認の警告がない', x['why'] in (None, 'NONE') and 'may be unsafe' not in page_['text'], (x['why'], x['text']))
+    check('一覧に削除のボタンがない', 'removeButton' not in page_['remove'], page_['remove'])
+    check('オンとオフは変えられ、管理者の表示がない', x['may'] and not x['admin'], x)
+    check('シークレットの許可が残っている', x['incognito'])
+    d.navigate(t, f'chrome://extensions/?id={UBO}'); time.sleep(4); page_ = d.eval(t, DEEP); print('詳細の文字:', page_, flush=True); shot('keep-detail')
+    check('詳細に削除と警告がない', not page_['remove'] and 'unsafe' not in page_['text'] and 'administrator' not in page_['text'], page_['remove'])
+    installed = lambda: 'uBlock' in act('list')
+    r = act('remove') if x['keep'] else '警告の画面が出るので試さない'; check('管理画面からの削除の依頼が断られる', x['keep'] and r != 'ok' and installed(), r)
+    u = d.call('Target.createTarget', {'url': f'chrome-extension://{UBO}/dashboard.html#about.html'})['targetId']; time.sleep(4)
+    if x['keep']: r = d.eval(u, "new Promise(r => chrome.management.uninstallSelf({}, () => r(chrome.runtime.lastError?.message || 'ok')))"); time.sleep(3); check('uBlock自身からの削除も断られる', r != 'ok' and installed(), r)
+    if installed(): act('off'); time.sleep(2); a = info()['state']; act('on'); time.sleep(6); b = info()['state']; check('オフとオンを切り替えられる', a == 'DISABLED' and b == 'ENABLED', (a, b))
+    # 右上の拡張機能メニューの、uBlockの行のメニュー
+    view(f'{BASE}/t.html?name=keep'); page('keep'); at = bounds(ui(), r'extensions_menu_button"')
+    if at:
+        sh(f'input tap {at[0]} {at[1]}'); time.sleep(4); at = bounds(ui(), r'extensions_menu_item_context_menu"')
+        if at: sh(f'input tap {at[0]} {at[1]}'); time.sleep(3)
+    names = [n for n in re.findall(r'text="([^"]+)"', ui())]; print('右上のメニューの項目:', names, flush=True); shot('keep-menu')
+    check('右上のメニューが開いた', any('Options' in n or 'Manage' in n for n in names)); check('右上のメニューに削除と管理者の項目がない', not any(re.search('Remove|administrator', n) for n in names), names)
+    sh('input keyevent BACK'); sh('input keyevent BACK'); time.sleep(2)
+    # 自分で入れた、ほかの拡張機能
+    f = f'/data/data/{P}/files/other'; sh(f"mkdir -p {f}; echo '{{\"manifest_version\": 3, \"name\": \"Other one\", \"version\": \"1.0\"}}' > {f}/manifest.json; chown -R $(stat -c %u:%g /data/data/{P}/files) {f}; restorecon -R {f}")
+    try: other = d.call('Extensions.loadUnpacked', {'path': f})['id']
+    except Exception as e: return print('  ほかの拡張機能は入れられなかった:', repr(e)[:200], flush=True)
+    time.sleep(3); act = manage(d); t = next(x['targetId'] for x in d.targets() if x['type'] == 'page' and x['url'] == 'chrome://extensions/'); time.sleep(3)
+    d.eval(t, "chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode: false})"); time.sleep(3); x = info(other); print('ほかの拡張機能:', x, flush=True); page_ = d.eval(t, DEEP); shot('keep-other')
+    check('ほかの拡張機能には、警告が残る', x['why'] == 'OFFSTORE' and 'may be unsafe' in page_['text'], x['why']); check('ほかの拡張機能は削除できる', not x['keep'] and 'removeButton' in page_['remove'], page_['remove'])
+
+
 def test_cold(d):
     cold('外からのリンク', 'link', view); restored('a')
 
