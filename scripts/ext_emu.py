@@ -206,6 +206,16 @@ def test_ab(d):
     print('比較:', count, flush=True); [check(f'{a}: 最初のページ', all(g[0] == 'ooooo' for g in v), v) for a, v in count.items()]
 
 
+def test_window2(d):
+    """入れた直後の2分ほど、ページを続けて開き、抜けがいつ出るかを、前の版と新しい版で比べる。"""
+    for i in range(3):
+        for apk in ('FROM_APK', 'NEW_APK'):
+            d = install(apk, True, 10); t0 = time.time(); test_setup(d); got = []
+            for k in range(22):
+                n = f'w2-{apk}-{i}-{k}'; at = time.time() - t0; view(f'{BASE}/t.html?name={n}'); r = page(n) or {}; got.append((round(at), ''.join('o' if r.get(x) == 'true' else 'x' for x in ('early', 'late', 'inner', 'net', 'cosmetic'))))
+            print(f'  比較 {apk} {i + 1}回目: 抜け', [g for g in got if g[1] != 'ooooo'], f'全{len(got)}回、{got[0][0]}秒から{got[-1][0]}秒まで', flush=True)
+
+
 def test_normal(d):
     k = len(reports)      # 何度も続けて試すとき、前の回の結果を読まないように、名前を変える
     for i in range(2):
@@ -445,10 +455,10 @@ def ubo(d, js):
     t = dashboard(d); ready(d, t); r = d.eval(t, f"(async () => {{ const ask = m => vAPI.messaging.send('dashboard', m); {js} }})()"); d.call('Target.closeTarget', {'targetId': t}); return r
 
 
-def install(which, clean=False):
+def install(which, clean=False, rest=25):
     if clean: adb('uninstall', P)
     apk = os.environ[which]; out = adb('install', '-r', '--abi', os.environ['ABI'], apk, timeout=240); print('入れた:', os.path.basename(apk), out[-80:], flush=True)
-    sh(f'pm grant {P} android.permission.POST_NOTIFICATIONS'); time.sleep(2); view('about:blank'); time.sleep(25); adb('forward', '--remove-all'); d = connect(); dump(d, '入れた後'); return d
+    sh(f'pm grant {P} android.permission.POST_NOTIFICATIONS'); time.sleep(2); view('about:blank'); time.sleep(rest); adb('forward', '--remove-all'); d = connect(); dump(d, '入れた後'); return d
 
 
 def test_restart(d):
