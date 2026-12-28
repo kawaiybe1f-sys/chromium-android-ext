@@ -120,6 +120,7 @@ target_os = ["android"]
 G
   if [[ ! -e state/src.ready ]]; then
     small_src
+    lap "依存部品の一覧"
     gclient sync --nohooks --no-history -j8 -v > "$LOGS/sync.log" 2>&1 || { tail -c 6000 "$LOGS/sync.log"; exit 1; }
     grep -oE '^src[^ ]* \(Elapsed: [0-9:]+\)' "$LOGS/sync.log" | sed -E 's/(.*) \(Elapsed: (.*)\)/\2 \1/' | sort -r | head -4 | sed 's/^/  長かった部品 /' || true
     lap "依存部品の取得"
@@ -130,6 +131,7 @@ G
     touch state/src.ready
     lap "本体の展開（取得の残りを含む）"
   fi
+  [[ ! -e state/DEPS.first ]] || cmp state/DEPS.first src/DEPS     # 先に取った一覧が、本体の物と同じか
   size "本体と依存部品の取得後"
   os_deps
   lap "OS用の部品"
@@ -171,17 +173,17 @@ G
 get_src() { git clone -q --depth 1 --no-checkout --branch "$TAG" -c advice.detachedHead=false "$GIT/chromium/src.git" src.full; }
 
 # 依存部品の一覧（DEPS）と、それが読むファイルだけを先に取り、仮の src を作る。gclientはこれだけで部品を取れる。
+# gitで1つずつ取ると応答に15秒ほどかかるので、Webの窓口から取る。中身は後で入れる本体の物に置き換わり、そこで照合する。
+get_file() { mkdir -p "$(dirname "$2")"; curl -sSf --retry 4 --max-time 60 "$GIT/chromium/src/+/refs/tags/$TAG/$1?format=TEXT" | base64 -d > "$2"; }
 small_src() {
   local t f; t=$(mktemp -d)
-  git -C "$t" init -q; git -C "$t" remote add origin "$GIT/chromium/src.git"
-  git -C "$t" fetch -q --depth 1 --filter=blob:none origin tag "$TAG" --no-tags
-  git -C "$t" show "$TAG:DEPS" > "$t/DEPS"
+  get_file DEPS "$t/DEPS"
   mkdir -p src; git -C src init -q; git -C src remote add origin "$GIT/chromium/src.git"
   local -a skip=("${SKIP_DEPS[@]}"); [[ "$FULL_DEPS" != 1 ]] || skip=()
   python3 -I "$HERE/deps_trim.py" "$t/DEPS" src/DEPS "${skip[@]}" > "$t/files"
-  while IFS= read -r f; do mkdir -p "src/$(dirname "$f")"; git -C "$t" show "$TAG:$f" > "src/$f"; done < "$t/files"
+  while IFS= read -r f; do get_file "$f" "src/$f"; done < "$t/files"
   git -C src add -A; git -C src -c user.name=build -c user.email=build@localhost commit -q -m "DEPS only"
-  rm -rf "$t"
+  cp "$t/DEPS" state/DEPS.first; rm -rf "$t"
 }
 
 # コンパイラやライブラリはソースの部品に入っているので、OSに足す物は普段ない。aptは配布元が遅いと10分以上かかる。
