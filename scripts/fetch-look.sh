@@ -25,7 +25,6 @@ if [[ "$mode" == mirror ]]; then     # 公式の写し（GitHub）から取る�
 fi
 if [[ "$mode" == rebuild* || "$mode" == fetch* || "$mode" == v8 ]]; then     # stage.sh の手順そのものを確かめる
   W=$GITHUB_WORKSPACE; mkdir -p "$R/logs"; bash -c 'while sleep 5; do echo "$(date +%T) $(awk "/eth0|ens|enp/{s+=\$2}END{printf \"%d\", s/1e6}" /proc/net/dev)MB $(df -Bm --output=used / | tail -1)MB $(cut -d" " -f1 /proc/loadavg) $(vmstat 1 2 | tail -1 | tr -s " " | cut -d" " -f10,11,14-18)"; done' > /tmp/mon.log & mon=$!
-  [[ "$mode" != fetch-seq ]] || export CR_SEQ=1
   GIT_TRACE2_EVENT="$R/logs/git2.log" bash "$W/scripts/stage.sh" fetch > /tmp/fetch.log 2>&1 || { tail -60 /tmp/fetch.log; exit 1; }
   echo "fetchの合計 $((SECONDS-t0))秒"; grep -E "^工程|  長かった|使用|^gn|Done|OS用" /tmp/fetch.log
   git -C "$R/src" log -1 --format=%H; grep -hoP '^\+\+\+ b/\K\S+' /tmp/all-patches/*.patch | sort -u > /tmp/want
@@ -33,7 +32,7 @@ if [[ "$mode" == rebuild* || "$mode" == fetch* || "$mode" == v8 ]]; then     # s
   ls /tmp/cr-clean-done; df -h / | tail -1; du -sm "$R/src" | cut -f1
   kill $mon || true; echo "時刻 受信 使用 負荷 読 書 us sy id wa st"; awk 'NR%2==0' /tmp/mon.log
   echo "--- gclientの記録"; grep -nEi "retry|sleep|429|exhaust|quota|rate.?limit|attempt|warn" "$R/logs/sync.log" | grep -v " hint: " | cut -c1-200 | tail -20 || true
-  grep -nE "cipd|Elapsed: 0:0[0-9]:[1-9][0-9]" "$R/logs/sync.log" | grep -vE "^[0-9]+:src/.*Elapsed: 0:00:0" | cut -c1-200 | tail -60 || true
+  grep -nE "cipd|Elapsed: 0:0[0-9]:[1-9][0-9]" "$R/logs/sync.log" | grep -vE "^[0-9]+:src/.*Elapsed: 0:00:0|deployer|action_plan|client.go|cache|reader" | cut -c1-200 | tail -30 || true
   python3 -I - "$R/logs/git2.log" <<'P'
 import sys, json, collections
 st, r = {}, []
@@ -45,7 +44,6 @@ for l in open(sys.argv[1], errors="replace"):
 r = [x for x in r if x[0] >= 2]; print("gitの命令", len(r), "合計", round(sum(x[0] for x in r)), "秒"); r.sort(reverse=True)
 for t, s, a in r[:25]: print(round(t, 1), s[11:19], " ".join(a)[:170])
 P
-  if [[ "$mode" == fetch ]]; then g="$R/depot_tools/gclient.py"; grep -n -A150 "^class GcsDependency" "$g" | cut -c1-150; fi
   [[ "$mode" != fetch* ]] || exit 0
   bash "$W/scripts/apk-dist.sh" configure | tail -2; exec bash "$W/scripts/fetch-rebuild.sh" "$mode"
 fi

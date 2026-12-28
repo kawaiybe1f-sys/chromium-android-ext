@@ -98,7 +98,7 @@ cmd_fetch() {
   T0=$SECONDS; local src_pid=""
   # 本体（約1.4GB）と依存部品は、別々に取れるので同時に進める。本体の履歴は、部品がそろった後で src に入れる。
   # 途中で切れた物が残っていれば、最初からやり直す
-  if [[ ! -e state/src.ready ]]; then rm -rf "$SRC" src.full; get_src & src_pid=$!; trap "kill $src_pid 2>/dev/null || true" EXIT; [[ "${CR_SEQ:-}" != 1 ]] || wait "$src_pid"; fi
+  if [[ ! -e state/src.ready ]]; then rm -rf "$SRC" src.full "$LOGS/sync.log"; get_src & src_pid=$!; trap "kill $src_pid 2>/dev/null || true" EXIT; fi
   if [[ ! -d depot_tools/.git ]]; then git clone -q "$GIT/chromium/tools/depot_tools.git" depot_tools; fi
   # 2回目以降も初回と同じ版の道具を使う
   [[ -f state/depot_tools.rev ]] && git -C depot_tools checkout -q "$(cat state/depot_tools.rev)"
@@ -126,10 +126,9 @@ G
     lap "依存部品の取得"
     wait "$src_pid"; trap - EXIT
     rm -rf src/.git; mv src.full/.git src/.git; rm -rf src.full
-    git -C src -c checkout.workers=8 checkout -q -f HEAD
     [[ -z "$(git -C src status --porcelain --ignore-submodules=all)" ]] || { echo "本体の中身が合いません"; git -C src status --porcelain --ignore-submodules=all | head; exit 1; }
     touch state/src.ready
-    lap "本体の展開（取得の残りを含む）"
+    lap "本体の残りを待つ"
   fi
   [[ ! -e state/DEPS.first ]] || cmp state/DEPS.first src/DEPS     # 先に取った一覧が、本体の物と同じか
   size "本体と依存部品の取得後"
@@ -170,7 +169,12 @@ G
   size "ビルド開始前"
 }
 
-get_src() { git clone -q --depth 1 --no-checkout --branch "$TAG" -c advice.detachedHead=false "$GIT/chromium/src.git" src.full; }
+# 本体を取り、gclientが仮のDEPSを読み終えてから（部品を取り始めてから）、src に展開する
+get_src() {
+  git clone -q --depth 1 --no-checkout --branch "$TAG" -c advice.detachedHead=false "$GIT/chromium/src.git" src.full
+  until grep -qsE '^src/third_party/[^ ]+ \(Elapsed' "$LOGS/sync.log"; do sleep 1; done
+  git --git-dir=src.full/.git --work-tree=src -c checkout.workers=4 checkout -q -f HEAD
+}
 
 # 依存部品の一覧（DEPS）と、それが読むファイルだけを先に取り、仮の src を作る。gclientはこれだけで部品を取れる。
 # gitで1つずつ取ると応答に15秒ほどかかるので、Webの窓口から取る。中身は後で入れる本体の物に置き換わり、そこで照合する。
@@ -183,6 +187,7 @@ small_src() {
   python3 -I "$HERE/deps_trim.py" "$t/DEPS" src/DEPS "${skip[@]}" > "$t/files"
   while IFS= read -r f; do get_file "$f" "src/$f"; done < "$t/files"
   git -C src add -A; git -C src -c user.name=build -c user.email=build@localhost commit -q -m "DEPS only"
+  git -C src symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main     # ないと、gclientが問い合わせて40秒ほど待つ
   cp "$t/DEPS" state/DEPS.first; rm -rf "$t"
 }
 
