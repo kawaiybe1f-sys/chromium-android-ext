@@ -29,8 +29,9 @@ if [[ "$how" == carry ]]; then
   (( min >= 28 )) || stop "Android 9より前も対象のAPKでは、引き継ぎを使えない（公開の鍵の署名が残る）"
   [[ -f "$old" ]] || stop "デバッグ用の鍵のファイルが無い"
   pub=(--ks "$old" --ks-key-alias chromiumdebugkey --ks-pass pass:chromium)
-  # 古い鍵に許すのは「入っているアプリのデータを引き継ぐ」だけ。権限の共有、古い鍵への後戻りなどは許さない
-  "$b/apksigner" rotate --out "$t/lineage" --old-signer "${pub[@]}" --set-installed-data true --set-shared-uid false --set-permission false --set-rollback false --set-auth false --new-signer "${new[@]}" || stop "引き継ぎの記録を作れない（鍵かパスワードが違う見込み）"
+  # 古い鍵に許すのは、入っているアプリのデータの引き継ぎと、アプリが決めた権限の引き継ぎだけ。古い鍵への後戻りなどは許さない。
+  # 権限の方は、許さないとスマホが上書きを断る（INSTALL_FAILED_DUPLICATE_PERMISSION）。許している間は、公開の鍵の別アプリにも権限が渡るので、続けてfreshの版を入れて終わらせる。
+  "$b/apksigner" rotate --out "$t/lineage" --old-signer "${pub[@]}" --set-installed-data true --set-shared-uid false --set-permission true --set-rollback false --set-auth false --new-signer "${new[@]}" || stop "引き継ぎの記録を作れない（鍵かパスワードが違う見込み）"
   "$b/apksigner" sign "${pub[@]}" --next-signer "${new[@]}" --lineage "$t/lineage" --rotation-min-sdk-version 28 "${opt[@]}" || stop "署名できない"
 else
   "$b/apksigner" sign "${new[@]}" "${opt[@]}" || stop "署名できない（鍵かパスワードが違う見込み）"

@@ -11,8 +11,8 @@ if "$b/apksigner" lineage --in "$f" --print-certs > "$r" 2>&1; then
   grep -E "^Signer|SHA-256 digest|^Has|capabilit" "$r" | grep -v "public key"
   [[ "$how" == carry ]] || bad "引き継ぎの記録は付けないはずなのに、ある"
   [[ $(grep -c "certificate SHA-256 digest" "$r") == 2 ]] && grep -q "$d" "$r" || bad "引き継ぎの記録の中身が違う"
-  # 最初に出る古い鍵の方で、許しているのはデータの引き継ぎだけ
-  [[ $(awk '/^Signer #2/{exit} /^Has/' "$r" | tr '\n' ' ') =~ ^Has\ installed\ data\ capability:\ true\ Has\ shared\ UID\ capability\ *:\ false\ Has\ permission\ capability\ *:\ false\ Has\ rollback\ capability\ *:\ false\ Has\ auth\ capability\ *:\ false\ $ ]] || bad "古い鍵に許している事が違う"
+  # 最初に出る古い鍵の方で、許しているのはデータと権限の引き継ぎだけ
+  [[ $(awk '/^Signer #2/{exit} /^Has/' "$r" | tr '\n' ' ') =~ ^Has\ installed\ data\ capability:\ true\ Has\ shared\ UID\ capability\ *:\ false\ Has\ permission\ capability\ *:\ true\ Has\ rollback\ capability\ *:\ false\ Has\ auth\ capability\ *:\ false\ $ ]] || bad "古い鍵に許している事が違う"
 else
   [[ "$how" == fresh ]] || bad "引き継ぎの記録が無い"
   echo "引き継ぎの記録: なし"

@@ -56,3 +56,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { name: signtest-x64, path: work }
       - run: FROM_APK=work/apk/from.apk scripts/ext-emu.sh work/apk/carry.apk "system-images;${{ matrix.image }}" x86_64 out upgrade
+      - name: 切り替えた後の版が本当に入っているか、続けて引き継ぎなしの版も入るか（uBlockの設定も見る）
+        run: |
+          export PATH="$PATH:$ANDROID_HOME/platform-tools"; p=org.chromium.chrome; same() { adb pull "$(adb shell pm path $p | tr -d '\r' | sed 's/^package://;1q')" got.apk > /dev/null; cmp got.apk "$1" && echo "合格 入っているのは $1"; }
+          same work/apk/carry.apk
+          d() { adb shell "su 0 sh -c 'cd /data/data/$p/app_chrome/Default && find . -type f | wc -l; du -sk . | cut -f1'" | tr '\n' ' '; }; adb shell am force-stop $p; echo "データ（個数とKB）の前: $(d)"
+          adb install -r --abi x86_64 work/apk/fresh.apk 2>&1 | tail -2; same work/apk/fresh.apk; echo "後: $(d)"
+          for f in from evil; do if adb install -r --abi x86_64 work/apk/$f.apk > log 2>&1; then echo "不合格 $f が入る"; exit 1; else grep -q UPDATE_INCOMPATIBLE log && echo "合格 $f は断る: $(grep -o 'INSTALL_FAILED[A-Z_]*' log | head -1)"; fi; done
+          same work/apk/fresh.apk
