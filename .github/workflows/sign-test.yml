@@ -13,10 +13,6 @@ permissions:
   contents: read
   actions: read
 
-concurrency:
-  group: sign-test-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   sign:
     runs-on: ubuntu-24.04

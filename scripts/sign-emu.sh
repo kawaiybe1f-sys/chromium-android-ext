@@ -12,7 +12,7 @@ emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no
 timeout 420 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' || { tail -20 emu.log; exit 1; }; sleep 10
 api=$(adb shell getprop ro.build.version.sdk | tr -d '\r'); echo "Android $(adb shell getprop ro.build.version.release)（API $api）"
 put() { # put <入るはず|断るはず> <説明> <APK> [adbの追加の引数]
-  local want="$1" what="$2" f="$3" r; shift 3; r=$(adb install -r "$@" "$f" 2>&1 | tail -1 | tr -d '\r' | cut -c1-170)
+  local want="$1" what="$2" f="$3" r; shift 3; r=$(adb install -r "$@" "$f" 2>&1 | grep -v "^Performing" | tr -d '\r' | tr '\n' ' ' | sed -E 's/^.*(Failure|Success)/\1/' | cut -c1-260)
   if [[ "$r" == *Success* ]]; then got=入るはず; else got=断るはず; [[ "$r" == *UPDATE_INCOMPATIBLE* || "$want" == 入るはず ]] || got="別の理由の失敗"; fi
   if [[ "$got" == "$want" ]]; then echo "合格 $what → $r"; else echo "不合格 $what → $r"; n=$((n+1)); fi; }
 mark() { adb shell "run-as $1 sh -c 'echo keep > /data/data/$1/mark'"; }
