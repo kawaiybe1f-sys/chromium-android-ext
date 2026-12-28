@@ -7,11 +7,11 @@ set -euo pipefail
 R="${CR_ROOT:-/cr}"; W="$GITHUB_WORKSPACE"; cd "$R/src"; export PATH="$PATH:$R/depot_tools"; s=third_party/siso/cipd/siso
 if [[ "${1:-}" == v8 ]]; then     # 32ビットの道具を動かす工程だけを、最初から作る
   t=$(date +%s); rc=0; timeout --signal=INT --kill-after=300 9000 env --default-signal=INT $s ninja -C out/Stock -offline run_mksnapshot_default > /tmp/b.log 2>&1 || rc=$?
-  echo "V8のスナップショット: 終了コード $rc、$(( $(date +%s) - t ))秒"; tr '\r' '\n' < /tmp/b.log | grep -aE -A15 'FAILED|error:|not found' | head -40 | cut -c1-300; ls -l out/Stock/snapshot_blob*.bin; exit $rc
+  echo "V8のスナップショット: 終了コード $rc、$(( $(date +%s) - t ))秒"; tr '\r' '\n' < /tmp/b.log | grep -aE -A15 'FAILED|error:|not found' | head -40 | cut -c1-300 || true; ls -l out/Stock/snapshot_blob*.bin; exit $rc
 fi
 $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true
 echo "続きとして残る工程:"; python3 -I "$W/scripts/count_steps.py" out/Stock/siso_metrics.json | head -4
-[[ "${ONLY_CONTINUE:-}" == 1 ]] && exit 0
+[[ "${ONLY_CONTINUE:-}" != 1 ]] || exit 0
 rm -rf "$R/old"; mv out/Stock "$R/old"; mkdir -p out/Stock; cp "$R/old/args.gn" out/Stock/; gn gen out/Stock | tail -1
 b=third_party/llvm-build/Release+Asserts/bin; ls -l $b/clang $b/clang++ | cut -c1-150; mv $b/clang $b/clang.real
 cat > $b/clang <<'S'
@@ -27,9 +27,10 @@ S
 chmod +x $b/clang; rm -f /tmp/copied /tmp/real; touch /tmp/copied /tmp/real
 t=$(date +%s); rc=0; timeout --signal=INT --kill-after=300 "${LIMIT:-11400}" env --default-signal=INT $s ninja -C out/Stock -offline -k 20 chrome_public_apk > /tmp/b.log 2>&1 || rc=$?
 echo "$(( $(date +%s) - t ))秒、終了コード $rc、写した.o $(wc -l < /tmp/copied)、本当にコンパイルした.o $(wc -l < /tmp/real)"; head -5 /tmp/real
-tr '\r' '\n' < /tmp/b.log | grep -aE -A15 'FAILED|error:|not found|No such file' | head -120 | cut -c1-400; tr '\r' '\n' < /tmp/b.log | tail -3 | cut -c1-300
+tr '\r' '\n' < /tmp/b.log | grep -aE -A15 'FAILED|error:|not found|No such file' | head -120 | cut -c1-400 || true; tr '\r' '\n' < /tmp/b.log | tail -3 | cut -c1-300
 python3 -I "$W/scripts/dist.py" stats out/Stock/siso_metrics.json | head -12 || true
 python3 -I "$W/scripts/count_steps.py" out/Stock/siso_metrics.json | head -4 || true
 (( rc == 0 )) || exit $rc
 python3 -I "$W/scripts/apk_compare.py" out/Stock/apks/ChromePublic.apk "$R/old/apks/ChromePublic.apk"
+cmp "$R/old/gen/components/resources/about_credits.html" out/Stock/gen/components/resources/about_credits.html || true; find "$R/old/gen" -name "about_credits*" | head -4
 sha256sum out/Stock/apks/ChromePublic.apk "$R/old/apks/ChromePublic.apk"
