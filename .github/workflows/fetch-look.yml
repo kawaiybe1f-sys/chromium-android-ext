@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/; scripts/stage.sh clean
+      - run: mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/; if [ "$MODE" != code ]; then scripts/stage.sh clean; fi
       - if: inputs.state_key != ''
         uses: actions/cache/restore@v5
         with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
