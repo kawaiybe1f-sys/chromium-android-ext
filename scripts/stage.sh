@@ -55,16 +55,17 @@ size() {
 cmd_clean() {
   [[ "${GITHUB_ACTIONS:-}" == true ]] || { echo "GitHub Actionsの外では消しません"; exit 1; }
   df -h
-  # 消すのに2分以上かかるので、名前だけ変えて先へ進み、裏で消す。CR_CLEAN_WAIT=1 なら終わるまで待つ
-  local d trash=/.cr-trash; sudo mkdir -p "$trash"
-  for d in /usr/share/dotnet /usr/share/swift /usr/share/miniconda /usr/local/lib/android \
-    /usr/local/.ghcup /opt/ghc /opt/az /opt/google /opt/microsoft /opt/hostedtoolcache \
-    /usr/local/share/powershell /usr/local/share/chromium /usr/local/share/boost /usr/local/julia* \
-    /home/linuxbrew /usr/lib/jvm; do
-    [[ ! -e "$d" ]] || sudo mv "$d" "$trash/${d//\//_}" 2>/dev/null || sudo rm -rf "$d"
-  done
-  sudo setsid nohup nice ionice -c3 bash -c 'rm -rf /.cr-trash; docker system prune --all --force --volumes; touch /tmp/cr-clean-done' > /dev/null 2>&1 &
-  if [[ "${CR_CLEAN_WAIT:-}" == 1 ]]; then while [[ ! -e /tmp/cr-clean-done ]]; do sleep 2; done; fi
+  # 消すのに2分以上かかるので、空きが足りないときだけ消す。使うのは、ソースと部品が約32GB、outが約10〜20GB
+  local have d; have=$(df -BG --output=avail / /mnt 2>/dev/null | tr -dc '0-9\n' | sort -n | tail -1)
+  if (( have >= ${CR_CLEAN_BELOW_GB:-75} )); then
+    echo "空きが${have}GBあるので、消さずに進む"
+  else
+    for d in /usr/share/dotnet /usr/share/swift /usr/share/miniconda /usr/local/lib/android \
+      /usr/local/.ghcup /opt/ghc /opt/az /opt/google /opt/microsoft /opt/hostedtoolcache \
+      /usr/local/share/powershell /usr/local/share/chromium /usr/local/share/boost /usr/local/julia* \
+      /home/linuxbrew /usr/lib/jvm; do sudo rm -rf "$d"; done
+    sudo docker system prune --all --force --volumes >/dev/null 2>&1 || true
+  fi
   # 空きが多い方のディスクを使い、見かけの場所は常に $ROOT にする
   local base=/
   if mountpoint -q /mnt; then

@@ -30,7 +30,7 @@ if [[ "$mode" == rebuild* || "$mode" == fetch* || "$mode" == v8 ]]; then     # s
   echo "fetchの合計 $((SECONDS-t0))秒"; grep -E "^工程|  長かった|使用|^gn|Done|OS用" /tmp/fetch.log
   git -C "$R/src" log -1 --format=%H; grep -hoP '^\+\+\+ b/\K\S+' /tmp/all-patches/*.patch | sort -u > /tmp/want
   diff /tmp/want "$R/state/changed.list" && echo "変わったファイルはパッチの分だけ"
-  ls /tmp/cr-clean-done; df -h / | tail -1; du -sm "$R/src" | cut -f1
+  df -h / | tail -1; du -sm "$R/src" | cut -f1
   kill $mon || true; echo "時刻 受信 使用 負荷 読 書 us sy id wa st"; awk 'NR%2==0' /tmp/mon.log
   echo "--- gclientの記録"; grep -nEi "retry|sleep|429|exhaust|quota|rate.?limit|attempt|warn" "$R/logs/sync.log" | grep -v " hint: " | cut -c1-200 | tail -20 || true
   grep -nE "cipd|Elapsed: 0:0[0-9]:[1-9][0-9]" "$R/logs/sync.log" | grep -vE "^[0-9]+:src/.*Elapsed: 0:00:0|deployer|action_plan|client.go|cache|reader" | cut -c1-200 | tail -30 || true
