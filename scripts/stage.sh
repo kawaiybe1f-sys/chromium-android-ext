@@ -13,6 +13,7 @@
 # 取り直すとファイルの日時が変わり全部やり直しになるため、日時を毎回同じ値にそろえる。
 set -euo pipefail
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TAG="${CR_TAG:-162.0.8222.0}"
 ROOT="${CR_ROOT:-/cr}"            # 毎回同じ場所にすること
 SRC="$ROOT/src"
@@ -22,6 +23,19 @@ TARGET="${CR_TARGET:-chrome_public_apk}"
 PATCHES="${CR_PATCHES:-}"          # 当てるパッチの置き場（空なら変更なし）
 MIN_FREE_GB="${CR_MIN_FREE_GB:-4}" # ビルド中にこれを下回ったら止める
 FIXED_TIME='2020-01-01 00:00:00 UTC'
+FULL_DEPS="${CR_FULL_DEPS:-}"      # 1なら、省いている物（試験用の部品とOS用の部品）もすべて取る
+# APKを作るのに使わない大きな部品（試験、計測、ほかのOS用）。名前はDEPSの物。試験を作るときは CR_FULL_DEPS=1 にする。
+# 足すときは、fetch-look.yml の rebuild で前と同じAPKになるかを確かめる（webgl/srcは、ライセンスの一覧に載る文が抜けるので外さない）
+SKIP_DEPS=(
+  src/third_party/robolectric/cipd                 # 4.6GB Javaの試験
+  src/android_webview/tools/cts_archive/cipd       # 3.9GB WebViewの試験
+  src/third_party/webpagereplay                    # 1.4GB 速さの計測（中で使うGoの道具も）
+  src/testing/libfuzzer/fuzzers/wasm_corpus        # 0.2GB
+  src/chrome/test/data/xr/webvr_info               # 0.2GB
+  src/third_party/crossbench-web-tests             # 0.2GB
+  src/third_party/screen-ai/linux                  # 0.1GB
+)
+SKIP_SUB=src/third_party/angle/third_party/VK-GL-CTS/src   # 1.7GB 描画の試験（angleのDEPSにある）
 LOGS="$ROOT/logs"
 GIT="${CR_GIT:-https://chromium.googlesource.com}"
 export DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0
@@ -30,6 +44,8 @@ export PATH="$PATH:$ROOT/depot_tools"
 say()     { printf '\n== %s %s\n' "$(date -u '+%H:%M:%S')" "$*"; }
 free_gb() { df -BG --output=avail "$ROOT" | tail -1 | tr -dc 0-9; }
 need_zstd() { command -v zstd >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q zstd; }; }
+T0=$SECONDS
+lap() { echo "工程: $1 $((SECONDS-T0))秒"; T0=$SECONDS; }
 size() {
   mkdir -p "$LOGS"
   printf '%s | %s | 使用 %s | 空き %sGB\n' "$(date -u '+%F %T')" "$1" \
@@ -39,11 +55,17 @@ size() {
 cmd_clean() {
   [[ "${GITHUB_ACTIONS:-}" == true ]] || { echo "GitHub Actionsの外では消しません"; exit 1; }
   df -h
-  sudo rm -rf /usr/share/dotnet /usr/share/swift /usr/share/miniconda /usr/local/lib/android \
-    /usr/local/.ghcup /opt/ghc /opt/az /opt/google /opt/microsoft /opt/hostedtoolcache \
-    /usr/local/share/powershell /usr/local/share/chromium /usr/local/share/boost /usr/local/julia* \
-    /home/linuxbrew /usr/lib/jvm
-  sudo docker system prune --all --force --volumes >/dev/null 2>&1 || true
+  # 消すのに2分以上かかるので、空きが足りないときだけ消す。使うのは、ソースと部品が約32GB、outが約10〜20GB
+  local have d; have=$({ df -BG --output=avail / /mnt 2>/dev/null || true; } | tr -dc '0-9\n' | sort -n | tail -1)
+  if (( have >= ${CR_CLEAN_BELOW_GB:-75} )); then
+    echo "空きが${have}GBあるので、消さずに進む"
+  else
+    for d in /usr/share/dotnet /usr/share/swift /usr/share/miniconda /usr/local/lib/android \
+      /usr/local/.ghcup /opt/ghc /opt/az /opt/google /opt/microsoft /opt/hostedtoolcache \
+      /usr/local/share/powershell /usr/local/share/chromium /usr/local/share/boost /usr/local/julia* \
+      /home/linuxbrew /usr/lib/jvm; do sudo rm -rf "$d"; done
+    sudo docker system prune --all --force --volumes >/dev/null 2>&1 || true
+  fi
   # 空きが多い方のディスクを使い、見かけの場所は常に $ROOT にする
   local base=/
   if mountpoint -q /mnt; then
@@ -74,29 +96,51 @@ cmd_restore() {
 
 cmd_fetch() {
   mkdir -p "$ROOT/state" "$LOGS"; cd "$ROOT"
+  T0=$SECONDS; local src_pid=""
+  # 本体（約1.4GB）と依存部品は、別々に取れるので同時に進める。本体の履歴は、部品がそろった後で src に入れる。
+  # 途中で切れた物が残っていれば、最初からやり直す
+  if [[ ! -e state/src.ready ]]; then
+    [[ ! -e "$SRC/out" ]] || { echo "$SRC にビルド結果があるので、消さずに止めます"; exit 1; }
+    rm -rf "$SRC" src.full "$LOGS/sync.log"
+    get_src & src_pid=$!; trap "kill $src_pid 2>/dev/null || true" EXIT
+  fi
   if [[ ! -d depot_tools/.git ]]; then git clone -q "$GIT/chromium/tools/depot_tools.git" depot_tools; fi
   # 2回目以降も初回と同じ版の道具を使う
   [[ -f state/depot_tools.rev ]] && git -C depot_tools checkout -q "$(cat state/depot_tools.rev)"
   git -C depot_tools rev-parse HEAD > state/depot_tools.rev
   "$ROOT/depot_tools/ensure_bootstrap"   # 相対パスで呼ぶと、付属のPythonが入らない
   [[ -s depot_tools/python3_bin_reldir.txt ]] || { echo "depot_toolsの準備に失敗しました"; exit 1; }
+  lap "depot_toolsの用意"
 
+  local skip=""; [[ "$FULL_DEPS" == 1 ]] || skip="\"$SKIP_SUB\": None"
   cat > .gclient <<G
 solutions = [{
   "name": "src",
   "url": "$GIT/chromium/src.git",
   "managed": False,
-  "custom_deps": {},
+  "custom_deps": {$skip},
   "custom_vars": {"checkout_configuration": "small"},
 }]
 target_os = ["android"]
 G
-  if [[ ! -d src/.git ]]; then git clone -q --depth 1 --branch "$TAG" "$GIT/chromium/src.git" src; fi
-  size "本体の取得後"
-  gclient sync --nohooks --no-history -j8
-  size "依存部品の取得後"
-  ( cd src && build/install-build-deps.sh --no-prompt --no-chromeos-fonts --no-arm )
+  if [[ ! -e state/src.ready ]]; then
+    small_src
+    lap "依存部品の一覧"
+    gclient sync --nohooks --no-history -j8 -v > "$LOGS/sync.log" 2>&1 || { tail -c 6000 "$LOGS/sync.log"; exit 1; }
+    grep -oE '^src[^ ]* \(Elapsed: [0-9:]+\)' "$LOGS/sync.log" | sed -E 's/(.*) \(Elapsed: (.*)\)/\2 \1/' | sort -r | head -4 | sed 's/^/  長かった部品 /' || true
+    lap "依存部品の取得"
+    wait "$src_pid"; trap - EXIT
+    rm -rf src/.git; mv src.full/.git src/.git; rm -rf src.full
+    [[ -z "$(git -C src status --porcelain --ignore-submodules=all)" ]] || { echo "本体の中身が合いません"; git -C src status --porcelain --ignore-submodules=all | head; exit 1; }
+    touch state/src.ready
+    lap "本体の残りを待つ"
+  fi
+  [[ ! -e state/DEPS.first ]] || cmp state/DEPS.first src/DEPS     # 先に取った一覧が、本体の物と同じか
+  size "本体と依存部品の取得後"
+  os_deps
+  lap "OS用の部品"
   ( cd src && gclient runhooks )
+  lap "追加の取得と設定"
   size "追加部品の取得後"
 
   mkdir -p "$SRC/out"
@@ -116,6 +160,8 @@ G
   fi
 
   apply_patches
+  # 日時を変えると全部を読み直すので、変わったファイルの一覧はここで取る
+  git -C "$SRC" status --porcelain -uall --ignore-submodules=all | cut -c4- | sort -u > "$ROOT/state/changed.list"
   say "ソースの日時をそろえる"
   find "$SRC" -path "$SRC/out" -prune -o -name .git -prune -o -print0 |
     xargs -0 -r -n 2000 -P 4 touch -h -d "$FIXED_TIME"
@@ -126,6 +172,40 @@ G
     ( cd "$SRC" && gn gen "out/$OUT_NAME" )
   fi
   size "ビルド開始前"
+}
+
+# 本体を取り、gclientが仮のDEPSを読み終えてから（部品を取り始めてから）、src に展開する
+get_src() {
+  git clone -q --depth 1 --no-checkout --branch "$TAG" -c advice.detachedHead=false "$GIT/chromium/src.git" src.full
+  until grep -qsE '^src/third_party/[^ ]+ \(Elapsed' "$LOGS/sync.log"; do sleep 1; done
+  git --git-dir=src.full/.git --work-tree=src -c checkout.workers=4 checkout -q -f HEAD
+}
+
+# 依存部品の一覧（DEPS）と、それが読むファイルだけを先に取り、仮の src を作る。gclientはこれだけで部品を取れる。
+# gitで1つずつ取ると応答に15秒ほどかかるので、Webの窓口から取る。中身は後で入れる本体の物に置き換わり、そこで照合する。
+get_file() { mkdir -p "$(dirname "$2")"; curl -sSf --retry 4 --max-time 60 "$GIT/chromium/src/+/refs/tags/$TAG/$1?format=TEXT" | base64 -d > "$2"; }
+small_src() {
+  local t f; t=$(mktemp -d)
+  get_file DEPS "$t/DEPS"
+  mkdir -p src; git -C src init -q; git -C src remote add origin "$GIT/chromium/src.git"
+  local -a skip=("${SKIP_DEPS[@]}"); [[ "$FULL_DEPS" != 1 ]] || skip=()
+  python3 -I "$HERE/deps_trim.py" "$t/DEPS" src/DEPS "${skip[@]}" > "$t/files"
+  local -a w=(); while IFS= read -r f; do get_file "$f" "src/$f" & w+=($!); done < "$t/files"
+  for f in "${w[@]}"; do wait "$f"; done
+  git -C src add -A; git -C src -c user.name=build -c user.email=build@localhost commit -q -m "DEPS only"
+  git -C src symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main     # ないと、gclientが問い合わせて40秒ほど待つ
+  cp "$t/DEPS" state/DEPS.first; rm -rf "$t"
+}
+
+# コンパイラやライブラリはソースの部品に入っているので、OSに足す物は普段ない。aptは配布元が遅いと10分以上かかる。
+# 使う道具が台になければ、Chromiumの手順ですべて入れる。
+os_deps() {
+  local c miss=""
+  for c in git python3 perl curl tar xz unzip zip zstd patch file; do command -v "$c" > /dev/null || miss+=" $c"; done
+  [[ -e /lib/ld-linux.so.2 ]] || miss+=" 32ビットのlibc"     # 32ビット版のV8の道具を動かすのに使う
+  if [[ "$FULL_DEPS" != 1 && -z "$miss" ]]; then echo "OS用の部品は足さない"; return 0; fi
+  echo "OS用の部品を入れる（足りない物:${miss:- なし}）"
+  ( cd src && build/install-build-deps.sh --no-prompt --no-chromeos-fonts --no-arm )
 }
 
 apply_patches() {

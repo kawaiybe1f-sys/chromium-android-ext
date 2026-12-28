@@ -31,6 +31,7 @@ jobs:
           unzip -tq "$f"
           "$t/aapt2" dump badging "$f" | grep -E "^package|dkVersion|native-code|^launchable" | cut -c1-300
           "$t/apksigner" verify --min-sdk-version 29 --print-certs "$f" | head -5; echo "署名の検査: ${PIPESTATUS[0]}"
+          python3 -I scripts/apk_sign_look.py "$f"
           "$t/zipalign" -c 4 "$f" && echo "整列: 問題なし"
           unzip -l "$f" | sort -k1 -n -r | head -12
           "$t/aapt2" dump permissions "$f" | grep -iE "EXTERNAL_STORAGE|MEDIA" || echo "ファイルの権限なし"
