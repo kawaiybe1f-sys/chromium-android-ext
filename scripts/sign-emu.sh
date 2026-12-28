@@ -8,11 +8,13 @@ mkdir -p "$ANDROID_AVD_HOME"; sudo chmod 666 /dev/kvm
 sdkmanager --install emulator platform-tools "$img" < /dev/null 2>&1 | tr '\r' '\n' | grep -v '%' | tail -3      # 使用許諾は、ランナーに最初から入っている物だけを使う
 echo no | avdmanager create avd -n t -k "$img" --force > /dev/null || exit 1
 printf 'disk.dataPartition.size=6G\nhw.ramSize=4096\nhw.cpu.ncore=4\n' >> "$ANDROID_AVD_HOME/t.avd/config.ini"
-emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > emu.log 2>&1 &
-timeout 420 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' || { tail -20 emu.log; exit 1; }; sleep 10
+emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none -camera-front none > emu.log 2>&1 &
+up=; for i in $(seq 90); do [[ "$(timeout 10 adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" == 1 ]] && { up=1; break; }; (( i % 15 )) || echo "起動を待つ $i: $(timeout 10 adb devices | sed -n 2p) $(timeout 10 adb shell getprop init.svc.bootanim 2>&1 | head -1)"; sleep 5; done
+[[ "$up" ]] || { tail -40 emu.log; echo "起動しない"; exit 1; }
+for i in $(seq 20); do timeout 20 adb shell pm path android 2> /dev/null | grep -q package: && break; sleep 3; done; sleep 5; echo "起動した（${SECONDS}秒）"
 api=$(adb shell getprop ro.build.version.sdk | tr -d '\r'); echo "Android $(adb shell getprop ro.build.version.release)（API $api）"
 put() { # put <入るはず|断るはず> <説明> <APK> [adbの追加の引数]
-  local want="$1" what="$2" f="$3" r; shift 3; r=$(adb install -r "$@" "$f" 2>&1 | grep -v "^Performing" | tr -d '\r' | tr '\n' ' ' | sed -E 's/^.*(Failure|Success)/\1/' | cut -c1-260)
+  local want="$1" what="$2" f="$3" r; shift 3; r=$(timeout 240 adb install -r "$@" "$f" 2>&1 | grep -v "^Performing" | tr -d '\r' | tr '\n' ' ' | sed -E 's/^.*(Failure|Success)/\1/' | cut -c1-260)
   if [[ "$r" == *Success* ]]; then got=入るはず; else got=断るはず; [[ "$r" == *UPDATE_INCOMPATIBLE* || "$want" == 入るはず ]] || got="別の理由の失敗"; fi
   if [[ "$got" == "$want" ]]; then echo "合格 $what → $r"; else echo "不合格 $what → $r"; n=$((n+1)); fi; }
 given() { local g; g=$(adb shell dumpsys package t.b | grep -m1 -oE "t.a.P: granted=[a-z]+" | tr -d "\r"); echo "${g:-なし}"; }
