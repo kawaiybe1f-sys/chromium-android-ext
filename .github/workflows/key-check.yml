@@ -1,0 +1,52 @@
+# 専用の鍵の登録が合っているかを確かめる。鍵、パスワード、Base64の値は出さない。出すのは、公開してよい証明書の指紋だけ。署名はしない。
+name: key check
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: apk-sign
+  cancel-in-progress: false
+
+jobs:
+  place:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs: { found: "${{ steps.e.outputs.found }}" }
+    steps:
+      - id: e
+        name: 環境 signing の設定を見る（鍵は使わない）
+        env: { GH_TOKEN: "${{ github.token }}", KEY_OUTSIDE: "${{ secrets.KEYSTORE_B64 != '' }}", PASS_OUTSIDE: "${{ secrets.KEYSTORE_PASSWORD != '' }}" }      # 有るか無いかだけ
+        run: |
+          echo "環境の外（Repository secrets）にあるか: KEYSTORE_B64=$KEY_OUTSIDE KEYSTORE_PASSWORD=$PASS_OUTSIDE"
+          gh api "repos/$GITHUB_REPOSITORY/environments" --jq '"環境の名前: " + ([.environments[].name] | join(", "))'
+          if gh api "repos/$GITHUB_REPOSITORY/environments/signing" > e.json; then
+            jq -r '"守りの種類: " + ([.protection_rules[]?.type] | join(", ")), "承認する人の数: " + ([.protection_rules[]? | select(.type == "required_reviewers") | .reviewers | length] | add // 0 | tostring), "自分での承認を禁止: " + ([.protection_rules[]? | select(.type == "required_reviewers") | .prevent_self_review] | first // false | tostring), "枝の制限: " + (.deployment_branch_policy | tostring)' e.json
+            gh api "repos/$GITHUB_REPOSITORY/environments/signing/deployment-branch-policies" --jq '"使える枝: " + ([.branch_policies[]? | .name] | join(", "))' || true
+            echo "found=1" >> "$GITHUB_OUTPUT"
+          else echo "::error::環境 signing がない"; fi
+
+  key:
+    needs: place
+    if: github.ref == 'refs/heads/main' && needs.place.outputs.found
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: signing
+    steps:
+      - name: 鍵を開けるかを確かめる
+        env: { KEYSTORE_B64: "${{ secrets.KEYSTORE_B64 }}", KEYSTORE_PASSWORD: "${{ secrets.KEYSTORE_PASSWORD }}" }
+        run: |
+          set +x; umask 077; t=$(mktemp -d -p /dev/shm); trap 'rm -rf "$t"' EXIT; stop() { echo "::error::$1"; exit 1; }
+          [[ -n "$KEYSTORE_B64" ]] || stop "KEYSTORE_B64 が環境 signing にない"
+          [[ -n "$KEYSTORE_PASSWORD" ]] || stop "KEYSTORE_PASSWORD が環境 signing にない"
+          printf %s "$KEYSTORE_B64" | tr -d ' \r\n' | base64 -d > "$t/key" 2> /dev/null || stop "KEYSTORE_B64 をBase64として読めない"
+          unset KEYSTORE_B64
+          keytool -list -v -keystore "$t/key" -storetype PKCS12 -storepass:env KEYSTORE_PASSWORD > "$t/all" 2> /dev/null || stop "鍵のファイルを開けない（パスワードが違うか、写した値が欠けている）"
+          keytool -list -v -keystore "$t/key" -storetype PKCS12 -storepass:env KEYSTORE_PASSWORD -alias release > "$t/one" 2> /dev/null || stop "release という名前の鍵がない"
+          grep -q PrivateKeyEntry "$t/one" || stop "秘密鍵が入っていない"
+          grep -E "SHA256:|Subject Public Key Algorithm|^Signature algorithm" "$t/one"
+          fp=$(sed -n 's/^.*SHA256: //p' "$t/one" | head -1 | tr -d ':' | tr A-F a-f); [[ "$fp" != 32a2fc74d731105859e5a85df16d95f102d85b22099b8064c5d8915c61dad1e0 ]] || stop "公開のデバッグ用の鍵が登録されている"
+          echo "鍵の登録: 問題なし"
