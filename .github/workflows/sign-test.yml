@@ -7,6 +7,8 @@ on:
       x64_artifact: { description: その成果物の名前, default: ChromePublic-one-x64-1228-test34b }
       arm64_run: { description: リリース版を作った実行の番号, default: "52156073151" }
       arm64_artifact: { description: その成果物の名前, default: ChromePublic-release-arm64-1228-34 }
+      images: { description: 上書きを試す仮想のスマホ（JSON）, default: '["android-25;default;x86_64","android-29;google_apis;x86_64","android-30;google_apis;x86_64","android-33;google_apis;x86_64","android-35;google_apis;x86_64"]' }
+      data: { description: uBlockの設定が残るかも試す, type: boolean, default: true }
 
 permissions:
   contents: read
@@ -22,8 +24,8 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ matrix.abi == 'x64' && (inputs.x64_artifact || 'ChromePublic-one-x64-1228-test34b') || (inputs.arm64_artifact || 'ChromePublic-release-arm64-1228-34') }}
-          run-id: ${{ matrix.abi == 'x64' && (inputs.x64_run || '52147369265') || (inputs.arm64_run || '52156073151') }}
+          name: ${{ matrix.abi == 'x64' && inputs.x64_artifact || inputs.arm64_artifact }}
+          run-id: ${{ matrix.abi == 'x64' && inputs.x64_run || inputs.arm64_run }}
           path: from
           github-token: ${{ github.token }}
       - run: scripts/sign-test.sh "$(find from -name '*.apk')" work
@@ -35,7 +37,7 @@ jobs:
     needs: sign
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy: { fail-fast: false, matrix: { image: ["android-25;google_apis;x86_64", "android-29;google_apis;x86_64", "android-30;google_apis;x86_64", "android-33;google_apis;x86_64", "android-35;google_apis;x86_64"] } }
+    strategy: { fail-fast: false, matrix: { image: "${{ fromJSON(inputs.images) }}" } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -46,6 +48,7 @@ jobs:
   # 本物の試験版で、uBlockの設定とフィルターとシークレットの許可が、鍵の切り替えの後も残るか
   data:
     needs: sign
+    if: inputs.data
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy: { fail-fast: false, matrix: { image: ["android-30;google_apis;x86_64", "android-35;google_apis;x86_64"] } }
