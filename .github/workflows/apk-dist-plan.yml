@@ -6,7 +6,7 @@ on:
       state_key: { description: 途中経過のキャッシュの名前, required: true }
       patches: { description: "patchesフォルダーのパッチを当てる", type: boolean, default: true }
       extra_args: { description: "GNに足す設定（; 区切り）", default: "" }
-      profile: { description: "設定の組（build-args）", type: choice, options: ["", debug, debug-arm, debug-x64, debug-api25, release], default: debug }
+      profile: { description: "設定の組（build-args）", type: choice, options: ["", debug, debug-arm, debug-x64, debug-api25, debug-x64-api25, release], default: debug }
       codecs: { description: 動画の設定の確認だけをする（関係する対象だけコンパイル）, type: boolean, default: false }
 
 permissions:

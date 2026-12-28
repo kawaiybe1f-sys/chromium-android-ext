@@ -1,0 +1,15 @@
+# 仮想スマホで試すための版（x86_64、Android 7.1 / API 25）: 日本語と英語だけ。実機には入れない
+default_min_sdk_version = 25
+disable_android_lint = true
+target_cpu = "x64"
+enable_desktop_android_extensions = true
+chrome_apk_locales = [ "en-US", "ja" ]
+# 動画と音声: H.264とAACを再生できるようにする（特許の対象）。HEVCとHLSも一緒に有効になる
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+# 端末にデコーダーがあるときだけ使う物: AC-3、E-AC-3、AC-4、DTS、Dolby Vision。
+# パッチ0035と0036が要る。パッチなしでこの設定だけを入れると、対応しない端末でも「対応」と答えて再生に失敗する
+enable_platform_ac3_eac3_audio = true
+enable_platform_ac4_audio = true
+enable_platform_dts_audio = true
+enable_platform_dolby_vision = true

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       patches: { description: "patchesフォルダーのパッチを当てる", type: boolean, default: true }
-      profile: { description: "設定の組", type: choice, options: ["", debug, debug-arm, debug-x64, debug-api25, release], default: debug-api25 }
+      profile: { description: "設定の組", type: choice, options: ["", debug, debug-arm, debug-x64, debug-api25, debug-x64-api25, release], default: debug-api25 }
       extra_args: { description: "GNに足す設定（; 区切り）", default: "" }
       target: { description: "作る対象（空白区切り）", default: chrome_public_apk }
       workers: { description: "作業役の候補（JSON）。ほかの実行と合わせて12台までにする", default: '["w0","w1","w2","w3","w4","w5","w6","w7","w8"]' }
