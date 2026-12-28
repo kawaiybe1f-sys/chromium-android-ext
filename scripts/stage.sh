@@ -190,7 +190,8 @@ small_src() {
   mkdir -p src; git -C src init -q; git -C src remote add origin "$GIT/chromium/src.git"
   local -a skip=("${SKIP_DEPS[@]}"); [[ "$FULL_DEPS" != 1 ]] || skip=()
   python3 -I "$HERE/deps_trim.py" "$t/DEPS" src/DEPS "${skip[@]}" > "$t/files"
-  while IFS= read -r f; do get_file "$f" "src/$f"; done < "$t/files"
+  local -a w=(); while IFS= read -r f; do get_file "$f" "src/$f" & w+=($!); done < "$t/files"
+  for f in "${w[@]}"; do wait "$f"; done
   git -C src add -A; git -C src -c user.name=build -c user.email=build@localhost commit -q -m "DEPS only"
   git -C src symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main     # ないと、gclientが問い合わせて40秒ほど待つ
   cp "$t/DEPS" state/DEPS.first; rm -rf "$t"
