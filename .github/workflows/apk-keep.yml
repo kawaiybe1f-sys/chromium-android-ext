@@ -1,0 +1,23 @@
+# 前の実行の成果物を、保存の期限が切れる前に、30日間の物として置き直す。作り直しも署名もしない。
+name: apk keep
+on:
+  workflow_dispatch:
+    inputs:
+      run_id: { description: 成果物を作った実行の番号, required: true }
+      artifact: { description: 成果物の名前, required: true }
+      name: { description: 新しい名前, required: true }
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  keep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.artifact }}", path: a, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
+      - run: find a -type f -exec sha256sum {} +
+      - uses: actions/upload-artifact@v7
+        with: { name: "${{ inputs.name }}", path: a, retention-days: 30, if-no-files-found: error }
