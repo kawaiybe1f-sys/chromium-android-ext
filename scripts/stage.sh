@@ -56,7 +56,7 @@ cmd_clean() {
   [[ "${GITHUB_ACTIONS:-}" == true ]] || { echo "GitHub Actionsの外では消しません"; exit 1; }
   df -h
   # 消すのに2分以上かかるので、空きが足りないときだけ消す。使うのは、ソースと部品が約32GB、outが約10〜20GB
-  local have d; have=$(df -BG --output=avail / /mnt 2>/dev/null | tr -dc '0-9\n' | sort -n | tail -1)
+  local have d; have=$({ df -BG --output=avail / /mnt 2>/dev/null || true; } | tr -dc '0-9\n' | sort -n | tail -1)
   if (( have >= ${CR_CLEAN_BELOW_GB:-75} )); then
     echo "空きが${have}GBあるので、消さずに進む"
   else
@@ -99,7 +99,11 @@ cmd_fetch() {
   T0=$SECONDS; local src_pid=""
   # 本体（約1.4GB）と依存部品は、別々に取れるので同時に進める。本体の履歴は、部品がそろった後で src に入れる。
   # 途中で切れた物が残っていれば、最初からやり直す
-  if [[ ! -e state/src.ready ]]; then rm -rf "$SRC" src.full "$LOGS/sync.log"; get_src & src_pid=$!; trap "kill $src_pid 2>/dev/null || true" EXIT; fi
+  if [[ ! -e state/src.ready ]]; then
+    [[ ! -e "$SRC/out" ]] || { echo "$SRC にビルド結果があるので、消さずに止めます"; exit 1; }
+    rm -rf "$SRC" src.full "$LOGS/sync.log"
+    get_src & src_pid=$!; trap "kill $src_pid 2>/dev/null || true" EXIT
+  fi
   if [[ ! -d depot_tools/.git ]]; then git clone -q "$GIT/chromium/tools/depot_tools.git" depot_tools; fi
   # 2回目以降も初回と同じ版の道具を使う
   [[ -f state/depot_tools.rev ]] && git -C depot_tools checkout -q "$(cat state/depot_tools.rev)"
