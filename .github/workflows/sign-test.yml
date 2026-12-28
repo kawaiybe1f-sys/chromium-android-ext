@@ -1,7 +1,6 @@
 # 専用の鍵での署名の手順を、その場で作る使い捨ての鍵で確かめる。本番の鍵（環境 signing）は使わない。できたAPKは人に渡さない。
 name: sign test
 on:
-  push: { branches: [apk-signing] }
   workflow_dispatch:
     inputs:
       x64_run: { description: x86_64の試験版を作った実行の番号, default: "52147369265" }
