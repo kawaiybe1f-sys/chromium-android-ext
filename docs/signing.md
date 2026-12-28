@@ -9,7 +9,7 @@
 
 ## 1. 鍵を作る（パソコンで1回だけ）
 
-JDK（`keytool`）が要る。無ければ、Windowsは `winget install Microsoft.OpenJDK.21`、macOSは `brew install openjdk@21`（`keytool` は `$(brew --prefix openjdk@21)/bin/keytool` にある）、Ubuntuは `sudo apt install openjdk-21-jre-headless`。
+JDK（`keytool`）が要る。無ければ、Windowsは `winget install Microsoft.OpenJDK.21`（入れた後にPowerShellを開き直す）、macOSは `brew install openjdk@21`（`keytool` は `$(brew --prefix openjdk@21)/bin/keytool` にある）、Ubuntuは `sudo apt install openjdk-21-jre-headless`。
 
 パスワードは、先にパスワード管理ソフトで作っておく（英数字だけ、24文字以上）。次のコマンドは、Windows（PowerShell）、macOS、Linuxで同じ。リポジトリの写しの中では動かさない。
 
@@ -62,6 +62,8 @@ base64 -w0 release.p12 | xclip -selection clipboard
 ```
 
 登録したら、ほかの文字をコピーしてクリップボードを上書きする。Windowsで履歴（Win+V）を使っているなら、履歴からも消す。
+
+最後に、1で見た指紋（`SHA256:` の行）を `signing/cert-sha256.txt` に書いて、mainに入れる。Claudeに頼むなら、この行だけを伝える。鍵のファイル、パスワード、Base64の値は伝えない。
 
 ## 4. 署名する
 
