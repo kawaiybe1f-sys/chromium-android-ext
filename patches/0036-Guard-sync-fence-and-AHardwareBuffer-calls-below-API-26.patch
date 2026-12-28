@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 22:15:51 +0900
+Subject: [PATCH 36/36] Guard sync fence and AHardwareBuffer calls below API 26
+
+With default_min_sdk_version=25 these fail to compile with
+-Wunguarded-availability:
+
+- ui/gfx/gpu_fence.cc: sync_file_info() / sync_file_info_free()
+- ui/gl/gl_utils.cc: sync_merge()
+- gpu/vulkan/vulkan_image_android.cc: AHardwareBuffer_describe()
+
+All three are Android 26 APIs. Guard them with
+__builtin_available(android 26, *), the pattern already used elsewhere
+in the tree, so API 26+ behavior is unchanged:
+
+- GpuFence::GetStatusChangeTime() polls with sync_wait(fd, 0) below
+  API 26 and reports the observation time.
+- gl::MergeFDs() waits for both fences below API 26 and returns one
+  already-signaled fence.
+- VulkanImage::InitializeFromGpuMemoryBufferHandle() returns false
+  below API 26, where AHardwareBuffer does not exist.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+ gpu/vulkan/vulkan_image_android.cc |  5 +++++
+ ui/gfx/gpu_fence.cc                | 12 ++++++++++++
+ ui/gl/gl_utils.cc                  |  9 +++++++++
+ 3 files changed, 26 insertions(+)
+
+diff --git a/gpu/vulkan/vulkan_image_android.cc b/gpu/vulkan/vulkan_image_android.cc
+--- a/gpu/vulkan/vulkan_image_android.cc
++++ b/gpu/vulkan/vulkan_image_android.cc
+@@ -65,6 +65,11 @@
+     VkImageCreateFlags flags,
+     VkImageTiling image_tiling,
+     uint32_t queue_family_index) {
++  // AHardwareBuffer is only available on Android 26 or newer, so there is
++  // nothing to import on older versions.
++  if (!__builtin_available(android 26, *)) {
++    return false;
++  }
+   if (gmb_handle.type != gfx::GpuMemoryBufferType::ANDROID_HARDWARE_BUFFER) {
+     DLOG(ERROR) << "gmb_handle.type is not supported. type:" << gmb_handle.type;
+     return false;
+diff --git a/ui/gfx/gpu_fence.cc b/ui/gfx/gpu_fence.cc
+--- a/ui/gfx/gpu_fence.cc
++++ b/ui/gfx/gpu_fence.cc
+@@ -58,6 +58,18 @@
+ GpuFence::FenceStatus GpuFence::GetStatusChangeTime(int fd,
+                                                     base::TimeTicks* time) {
+   DCHECK_NE(fd, -1);
++#if BUILDFLAG(IS_ANDROID)
++  // sync_file_info() is only available on Android 26 or newer. On older
++  // versions, poll the fence instead; the reported time is when the signal
++  // was observed rather than when it happened.
++  if (!__builtin_available(android 26, *)) {
++    if (sync_wait(fd, 0) == 0) {
++      *time = base::TimeTicks::Now();
++      return FenceStatus::kSignaled;
++    }
++    return FenceStatus::kNotSignaled;
++  }
++#endif
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS)
+ #if BUILDFLAG(IS_CHROMEOS_DEVICE)
+   auto info =
+diff --git a/ui/gl/gl_utils.cc b/ui/gl/gl_utils.cc
+--- a/ui/gl/gl_utils.cc
++++ b/ui/gl/gl_utils.cc
+@@ -81,6 +81,15 @@
+   if (!b.is_valid())
+     return a;
+ 
++  // sync_merge() is only available on Android 26 or newer. On older
++  // versions, wait for both fences and return one of them, which is
++  // already signaled by then.
++  if (!__builtin_available(android 26, *)) {
++    HANDLE_EINTR(sync_wait(a.get(), -1));
++    HANDLE_EINTR(sync_wait(b.get(), -1));
++    return a;
++  }
++
+   base::ScopedFD merged(HANDLE_EINTR(sync_merge("", a.get(), b.get())));
+   if (!merged.is_valid())
+     LOG(ERROR) << "Failed to merge fences.";

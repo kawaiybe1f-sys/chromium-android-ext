@@ -12,7 +12,7 @@ on:
       restore_run_id: { description: "変更なしのビルドの途中経過を使うときの、実行の番号", default: "" }
       restore_artifact: { description: "そのときの途中経過の名前（例 state-1）", default: "" }
       patches: { description: "patchesフォルダーのパッチを当てる", type: boolean, default: false }
-      profile: { description: "設定の組。debug=日本語と英語だけ、release=全言語で小さく（patchesも必要）、空=なし", type: choice, options: ["", debug, debug-arm, debug-x64, release], default: "" }
+      profile: { description: "設定の組。debug=日本語と英語だけ、release=全言語で小さく（patchesも必要）、空=なし", type: choice, options: ["", debug, debug-arm, debug-x64, debug-api25, release], default: "" }
       workers: { description: "作業役の候補（JSON）。ほかの実行と合わせて12台までにする", default: '["w0","w1","w2","w3","w4","w5","w6","w7","w8"]' }
       extra_args: { description: "GNに足す設定（; 区切り）", default: "" }
 

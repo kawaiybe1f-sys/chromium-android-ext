@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 19:31:52 +0900
+Subject: [PATCH 35/35] Skip the javaless child process service below API 29
+
+android_aidl() only generates the AIDL NDK backend (_native targets) when
+the NDK API level is 29 or higher, so with default_min_sdk_version below
+29 gn gen fails on the unresolved //base:build_info_aidl_native and
+//base:process_launcher_aidl_native dependencies of //content/app:app.
+
+The javaless child process service is only selected at runtime on much
+newer Android versions (ChildProcessCreationParamsImpl requires
+CINNAMON_BUN), and the Java child process service remains the fallback.
+Gate the source and its AIDL deps on android_ndk_api_level >= 29, the
+same condition base/BUILD.gn already uses for build_info_aidl_native.
+Builds at the upstream minimum SDK are unchanged.
+
+This is the first Android 7.1 (API 25) compatibility patch; see API25.md
+in the chromium-android-ext repository.
+---
+ content/app/BUILD.gn | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/content/app/BUILD.gn b/content/app/BUILD.gn
+--- a/content/app/BUILD.gn
++++ b/content/app/BUILD.gn
+@@ -6,6 +6,10 @@
+ import("//build/config/chrome_build.gni")
+ import("//third_party/tflite/features.gni")
+ 
++if (is_android) {
++  import("//build/config/android/config.gni")
++}
++
+ extra_configs = [
+   "//content:content_implementation",
+   "//v8:external_startup_data",
+@@ -123,17 +127,27 @@
+       "android/content_jni_onload.cc",
+       "android/content_main_android.cc",
+       "android/content_main_android.h",
+-      "android/javaless_child_process_service.cc",
+       "android/library_loader_hooks.cc",
+       "android/library_loader_hooks.h",
+     ]
+     deps += [
+-      "//base:build_info_aidl_native",
+-      "//base:process_launcher_aidl_native",
+       "//content/common",
+       "//mojo/public/java/system:native_support",
+       "//ui/gl",
+     ]
++
++    # The javaless child process service is built on the AIDL NDK backend,
++    # which android_aidl() only generates when the NDK API level is 29 or
++    # higher. It is only used on much newer Android versions at runtime
++    # (see ChildProcessCreationParamsImpl), so leave it out of builds with a
++    # lower minimum SDK and keep using the Java child process service there.
++    if (android_ndk_api_level >= 29) {
++      sources += [ "android/javaless_child_process_service.cc" ]
++      deps += [
++        "//base:build_info_aidl_native",
++        "//base:process_launcher_aidl_native",
++      ]
++    }
+   }
+ 
+   if (is_mac) {

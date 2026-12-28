@@ -1,0 +1,12 @@
+# デバッグ用: Android 7.1（API 25）向け、日本語と英語だけ
+# 最低APIはGN引数だけで下げる。上流の config.gni やマニフェスト生成には手を入れない。
+# NDKのAPIレベルもこの値に追随するので、API 26以降のネイティブAPI参照は
+# コンパイル・リンク時に表面化する。
+default_min_sdk_version = 25
+# API 26以降のJava API参照は、ビルドを止めるLintではなく別途監査する（API25.md参照）。
+disable_android_lint = true
+enable_desktop_android_extensions = true
+chrome_apk_locales = [ "en-US", "ja" ]
+# 動画と音声: H.264とAACを再生できるようにする（特許の対象）。HEVCとHLSも一緒に有効になる。AC-3などは足さない
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
