@@ -1,0 +1,26 @@
+# 渡してある版の上に、新しい版が上書きで入るかを、仮想のスマホで確かめる。鍵は使わない。ARMのAPKなので起動はしない。
+name: update check
+on:
+  workflow_dispatch:
+    inputs:
+      old_run: { description: 渡してある版の実行の番号, required: true }
+      old_artifact: { description: その成果物の名前, required: true }
+      new_run: { description: 新しい版の実行の番号, required: true }
+      new_artifact: { description: その成果物の名前, required: true }
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  phone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.old_artifact }}", path: old, run-id: "${{ inputs.old_run }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.new_artifact }}", path: new, run-id: "${{ inputs.new_run }}", github-token: "${{ github.token }}" }
+      - run: scripts/update-emu.sh "$(find old -name '*.apk')" "$(find new -name '*.apk')"

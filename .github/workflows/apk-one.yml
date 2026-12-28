@@ -37,7 +37,7 @@ jobs:
       - run: timeout 2400 scripts/stage.sh fetch
       - name: ソースの変更が今のパッチの分だけかを確かめる
         run: |
-          cd /cr/src; git status --porcelain -uall --ignore-submodules=all | cut -c4- | sort -u > /tmp/changed; grep -hoP '^\+\+\+ b/\K\S+' /tmp/all-patches/*.patch | sort -u > /tmp/want
+          cp /cr/state/changed.list /tmp/changed; grep -hoP '^\+\+\+ b/\K\S+' /tmp/all-patches/*.patch | sort -u > /tmp/want
           echo "変わったファイル $(wc -l < /tmp/changed)、パッチのファイル $(wc -l < /tmp/want)"; echo "パッチにない変更:"; comm -23 /tmp/changed /tmp/want | head -20; echo "今の日時が付いたファイル:"; sort -t"$(printf '\t')" -k3 /cr/state/mtimes.tsv | tail -12
       - id: b
         run: |
@@ -46,7 +46,7 @@ jobs:
           $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true
           python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | tee /tmp/c; c=$(sed -n 's/^C\/C++ //p' /tmp/c)
           if (( c > MAX )); then echo "::notice::C/C++が最大${c}個なので、分散で作る"; exit 0; fi
-          codecs() { echo "動画の設定（$1）:"; for a in proprietary_codecs ffmpeg_branding enable_hls_demuxer enable_platform_hevc media_use_openh264 enable_platform_ac3_eac3_audio enable_platform_ac4_audio; do PATH="$PATH:/cr/depot_tools" gn args out/Stock --list=$a --short || true; done; grep -hE '(PROPRIETARY|HEVC|HLS|OPENH264|AC3|AC4|DOLBY)' out/Stock/gen/media/media_buildflags.h | grep '^#define' || true; }
+          codecs() { echo "動画の設定（$1）:"; for a in proprietary_codecs ffmpeg_branding enable_hls_demuxer enable_platform_hevc media_use_openh264 enable_platform_ac3_eac3_audio enable_platform_ac4_audio enable_platform_dts_audio enable_platform_dolby_vision enable_passthrough_audio_codecs; do PATH="$PATH:/cr/depot_tools" gn args out/Stock --list=$a --short || true; done; grep -hE '(PROPRIETARY|HEVC|HLS|OPENH264|AC3|AC4|DOLBY|DTS|PASSTHROUGH)' out/Stock/gen/media/media_buildflags.h | grep '^#define' || true; }
           codecs "作る前。上は新しい設定、下は前のビルドの値"
           python3 -I "$GITHUB_WORKSPACE/scripts/patch_in_apk.py" keep out/Stock /tmp/keep || true
           python3 -I "$GITHUB_WORKSPACE/scripts/marks_in_apk.py" keep out/Stock /tmp/keep /tmp/all-patches || true

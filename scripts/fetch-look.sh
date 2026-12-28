@@ -17,6 +17,37 @@ if [[ "$mode" == code ]]; then     # 片付けの内訳と、部品を外す設�
   s=$SECONDS; sudo docker system prune --all --force --volumes > /dev/null 2>&1 || true; echo "docker $((SECONDS-s))秒"; df -h / | tail -1
   cd /tmp; git clone -q --depth 1 $GIT/chromium/tools/depot_tools.git dt; grep -n "custom_deps" dt/gclient.py; grep -n -A45 "class CipdDependency" dt/gclient.py; grep -n -A14 "def get_custom_deps" dt/gclient.py; grep -n -A60 "def _deps_to_objects" dt/gclient.py; exit 0
 fi
+if [[ "$mode" == mirror ]]; then     # 公式の写し（GitHub）から取ると速いか、中身が同じかを見る
+  M=https://github.com/chromium/chromium.git; git ls-remote $GIT/chromium/src.git "refs/tags/$TAG*"; git ls-remote $M "refs/tags/$TAG*"; last=$SECONDS
+  git clone -q --depth 1 --no-checkout --branch $TAG $M "$R/m"; lap "GitHubから取得"; git -C "$R/m" rev-parse HEAD HEAD^{tree}; du -sm "$R/m"; last=$SECONDS
+  git -c checkout.workers=8 -C "$R/m" checkout -q HEAD; lap "展開（8並列）"
+  git clone -q --depth 1 --no-checkout --branch $TAG $GIT/chromium/src.git "$R/g"; lap "googlesourceから取得"; git -C "$R/g" rev-parse HEAD HEAD^{tree}; exit 0
+fi
+if [[ "$mode" == rebuild* || "$mode" == fetch* || "$mode" == v8 || "$mode" == credits ]]; then     # stage.sh の手順そのものを確かめる
+  W=$GITHUB_WORKSPACE; mkdir -p "$R/logs"; bash -c 'while sleep 5; do echo "$(date +%T) $(awk "/eth0|ens|enp/{s+=\$2}END{printf \"%d\", s/1e6}" /proc/net/dev)MB $(df -Bm --output=used / | tail -1)MB $(cut -d" " -f1 /proc/loadavg) $(vmstat 1 2 | tail -1 | tr -s " " | cut -d" " -f10,11,14-18)"; done' > /tmp/mon.log & mon=$!
+  [[ "$mode" != fetch-full ]] || export CR_FULL_DEPS=1     # 省いた物もすべて取る
+  GIT_TRACE2_EVENT="$R/logs/git2.log" bash "$W/scripts/stage.sh" fetch > /tmp/fetch.log 2>&1 || { tail -60 /tmp/fetch.log; exit 1; }
+  echo "fetchの合計 $((SECONDS-t0))秒"; grep -E "^工程|  長かった|使用|^gn|Done|OS用" /tmp/fetch.log
+  git -C "$R/src" log -1 --format=%H; grep -hoP '^\+\+\+ b/\K\S+' /tmp/all-patches/*.patch | sort -u > /tmp/want
+  diff /tmp/want "$R/state/changed.list" && echo "変わったファイルはパッチの分だけ"
+  df -h / | tail -1; du -sm "$R/src" | cut -f1
+  kill $mon || true; echo "時刻 受信 使用 負荷 読 書 us sy id wa st"; awk 'NR%2==0' /tmp/mon.log
+  echo "--- gclientの記録"; grep -nEi "retry|sleep|429|exhaust|quota|rate.?limit|attempt|warn" "$R/logs/sync.log" | grep -v " hint: " | cut -c1-200 | tail -20 || true
+  grep -nE "cipd|Elapsed: 0:0[0-9]:[1-9][0-9]" "$R/logs/sync.log" | grep -vE "^[0-9]+:src/.*Elapsed: 0:00:0|deployer|action_plan|client.go|cache|reader" | cut -c1-200 | tail -30 || true
+  python3 -I - "$R/logs/git2.log" <<'P'
+import sys, json, collections
+st, r = {}, []
+for l in open(sys.argv[1], errors="replace"):
+    try: e = json.loads(l)
+    except ValueError: continue
+    if e["event"] == "start": st[e["sid"]] = (e["time"], e["argv"])
+    if e["event"] == "exit" and e["sid"] in st and "/" not in e["sid"]: r.append((e["t_abs"], *st[e["sid"]]))
+r = [x for x in r if x[0] >= 2]; print("gitの命令", len(r), "合計", round(sum(x[0] for x in r)), "秒"); r.sort(reverse=True)
+for t, s, a in r[:25]: print(round(t, 1), s[11:19], " ".join(a)[:170])
+P
+  [[ "$mode" != fetch* ]] || exit 0
+  bash "$W/scripts/apk-dist.sh" configure | tail -2; exec bash "$W/scripts/fetch-rebuild.sh" "$mode"
+fi
 j=8; case "$mode" in jobs:*) j=${mode#jobs:} ;; esac
 cd "$R"; echo "CPU: $(lscpu | sed -n 's/^Model name: *//p')"; n0=$(rx)
 net() { echo "  受信 $(( ($(rx)-n0)/1000000 ))MB"; n0=$(rx); }
