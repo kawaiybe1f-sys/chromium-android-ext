@@ -615,6 +615,16 @@ def test_dolby(d):
         if 'xhe' in f: check('端末のデコーダーに音を渡す道（xHE-AACで代用）が動く', bool(x) and x['time'] > 0.5 and x['audio'] > 0, x)
 
 
+def test_checkfile(d):
+    """実機で渡すのと同じに、確認ページを端末のファイルとして開いて動くか。"""
+    adb('push', os.environ['CHECK'], '/sdcard/Download/codec-check.html', timeout=120); sh(f'appops set {P} MANAGE_EXTERNAL_STORAGE allow'); time.sleep(3)
+    view(f'{BASE}/t.html?name=file'); t = wait(lambda: next((t for t in d.targets() if 'name=file' in t['url']), None), 60)['targetId']; d.navigate(t, 'file:///sdcard/Download/codec-check.html')
+    wait(lambda: d.eval(t, "typeof run === 'function'"), 60); d.eval(t, "void document.getElementById('go').click()"); r = wait(lambda: d.eval(t, 'window.result'), 300, 3); shot('checkfile')
+    check('ファイルとして開いても最後まで動く', bool(r) and len(r['items']) == 10, r and list(r['items']))
+    for k, v in (r or {'items': {}})['items'].items(): check(f'{k}: 答えどおりに動く', v['ok'], v['text'])
+    c = d.eval(t, "document.getElementById('copy').click(), sleep(800).then(() => document.getElementById('copy').textContent)"); print('コピーのボタン:', c, flush=True)
+
+
 def popup():
     """文字の編集メニューなど、アプリの画面の上に浮いた小さな窓。画面の部品の一覧には出ない。"""
     return re.findall(r'Window #\d+ Window\{\S+ \S+ ((?:Popup|Floating)\S*)\}', sh('dumpsys window windows'))
