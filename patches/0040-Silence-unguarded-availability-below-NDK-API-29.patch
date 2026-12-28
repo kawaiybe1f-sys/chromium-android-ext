@@ -21,27 +21,27 @@ builds are unchanged.
 Part of the Android 7.1 (API 25) compatibility series; see API25.md in
 the chromium-android-ext repository.
 ---
- build/config/compiler/BUILD.gn | 11 +++++++++++
- 1 file changed, 11 insertions(+)
+ build/config/compiler/BUILD.gn | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
 
 diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
 --- a/build/config/compiler/BUILD.gn
 +++ b/build/config/compiler/BUILD.gn
-@@ -554,6 +554,17 @@
+@@ -2002,9 +2002,15 @@
+       cflags += [ "/wd4244" ]
      }
-   }
+   } else {
+-    if (is_apple || is_android) {
++    if (is_apple || (is_android && android_ndk_api_level >= 29)) {
+       # Warns if a method is used whose availability is newer than the
+-      # deployment target.
++      # deployment target. Below the upstream minimum SDK (29) this is
++      # silenced: many call sites use newer APIs without a
++      # __builtin_available guard because upstream could assume they
++      # always exist, and guarding every site would be a large,
++      # hard-to-rebase series. The NDK headers still make those
++      # references weak, so the library loads on older Android;
++      # reachable paths need runtime guards instead, added per feature.
+       cflags += [ "-Wunguarded-availability" ]
+     }
  
-+  if (is_android && android_ndk_api_level < 29) {
-+    # Building for a minimum SDK below the upstream one: many call sites
-+    # use APIs introduced after that level without a __builtin_available
-+    # guard, because upstream could assume they always exist. The NDK
-+    # headers still make those references weak, so the library loads on
-+    # older Android; reachable paths need runtime guards instead, which
-+    # are added per feature. Silence the availability error so the rest
-+    # of the build can proceed and be audited.
-+    cflags += [ "-Wno-unguarded-availability" ]
-+  }
-+
-   # Linux-specific compiler flags setup.
-   # ------------------------------------
-   if (is_linux || is_chromeos) {
