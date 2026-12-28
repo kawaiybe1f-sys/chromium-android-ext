@@ -1,0 +1,285 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 12:55:16 +0000
+Subject: [PATCH 35/36] Ask the device which Dolby and DTS audio it can decode
+
+With enable_platform_ac3_eac3_audio or enable_platform_dts_audio, Android
+answered that AC-3, E-AC-3 and DTS are supported on every device. Chromium has no
+decoder of its own for them, so on a device without one, sites picked a stream
+that can't be played, and files whose video used to play without sound failed.
+Report these codecs only if the device has a decoder for the MIME type.
+
+Accept the channel count and sample rate that the device's decoder returns, which
+can differ from the container's. Find DTS in files that are opened directly, too.
+Leave HDMI passthrough unused, as it is without these build flags.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ media/audio/android/audio_manager_android.cc  | 12 +++----
+ media/base/android/media_codec_bridge_impl.cc |  8 +++++
+ media/base/supported_types.cc                 | 19 ++++++++--
+ media/ffmpeg/ffmpeg_common.cc                 | 32 +++++++++++++++++
+ .../services/gpu_mojo_media_client_android.cc | 35 ++++++++++++++++++-
+ media/renderers/audio_renderer_impl.cc        | 25 +++++++++++++
+ 6 files changed, 120 insertions(+), 11 deletions(-)
+
+diff --git a/media/audio/android/audio_manager_android.cc b/media/audio/android/audio_manager_android.cc
+index d1b89f8cde..20a3497fae 100644
+--- a/media/audio/android/audio_manager_android.cc
++++ b/media/audio/android/audio_manager_android.cc
+@@ -1208,14 +1208,12 @@ AudioParameters AudioManagerAndroid::GetPreferredOutputStreamParameters(
+     frames_per_buffer = user_buffer_size;
+   }
+ 
+-#if BUILDFLAG(ENABLE_PASSTHROUGH_AUDIO_CODECS)
+-  // Specify hardware capabilities for HDMI audio passthrough
+-  AudioParameters::HardwareCapabilities hardware_capabilities(
+-      GetJniDelegate().GetHdmiOutputEncodingFormats(),
+-      /*require_encapsulation=*/false);
+-#else
++  // Building with Dolby or DTS support also builds HDMI passthrough. Don't
++  // offer it: the compressed stream would then go to a connected display or
++  // receiver instead of the device's decoder, which changes how volume, speed
++  // and mixing behave. With no formats here, everything is decoded to PCM, as
++  // in a build without those codecs.
+   AudioParameters::HardwareCapabilities hardware_capabilities;
+-#endif
+ 
+   return AudioParameters(AudioParameters::AUDIO_PCM_LOW_LATENCY,
+                          channel_layout_config, sample_rate, frames_per_buffer,
+diff --git a/media/base/android/media_codec_bridge_impl.cc b/media/base/android/media_codec_bridge_impl.cc
+index 3a56a160f0..a641d1f6a6 100644
+--- a/media/base/android/media_codec_bridge_impl.cc
++++ b/media/base/android/media_codec_bridge_impl.cc
+@@ -184,6 +184,14 @@ bool MediaCodecBridgeImpl::GetCodecSpecificDataForAudio(
+       *output_csd2 = base::ToVector(base::byte_span_from_ref(seek_preroll_ns));
+       break;
+     }
++    case AudioCodec::kAC3:
++    case AudioCodec::kEAC3:
++    case AudioCodec::kDTS:
++    case AudioCodec::kDTSXP2:
++    case AudioCodec::kDTSE:
++      // Every frame describes itself. MediaCodec takes no setup data, so skip
++      // whatever the container carried.
++      return true;
+     default:
+       if (config.extra_data().empty()) {
+         return true;
+diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
+index c68f663fb6..a59254473e 100644
+--- a/media/base/supported_types.cc
++++ b/media/base/supported_types.cc
+@@ -346,18 +346,31 @@ bool IsDecoderDolbyVisionProfileSupported(const VideoType& type) {
+ bool IsDecoderDolbyAc3Eac3Supported(const AudioType& type) {
+ #if BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO)
+ #if BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER) && \
+-    (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC))
++    (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID))
+   return GetSupplementalDecoderAudioTypeCache()->IsProfileSupported(type);
+ #else
+   // Keep 'true' for other platforms as old code snippet.
+   return true;
+ #endif  // BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER) && (BUILDFLAG(IS_WIN) ||
+-        // BUILDFLAG(IS_MAC))
++        // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID))
+ #else
+   return false;
+ #endif  // BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO)
+ }
+ 
++bool IsDecoderDtsSupported(const AudioType& type) {
++#if BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
++#if BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER) && BUILDFLAG(IS_ANDROID)
++  // Most devices have no DTS decoder, so the build flag alone says nothing.
++  return GetSupplementalDecoderAudioTypeCache()->IsProfileSupported(type);
++#else
++  return true;
++#endif  // BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER) && BUILDFLAG(IS_ANDROID)
++#else
++  return false;
++#endif  // BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
++}
++
+ bool IsDecoderDolbyAc4Supported(const AudioType& type) {
+ #if BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO) && \
+     BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER) && BUILDFLAG(IS_WIN)
+@@ -532,7 +545,7 @@ bool IsDefaultDecoderSupportedAudioType(const AudioType& type) {
+     case AudioCodec::kDTS:
+     case AudioCodec::kDTSXP2:
+     case AudioCodec::kDTSE:
+-      return BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO);
++      return IsDecoderDtsSupported(type);
+     case AudioCodec::kAC3:
+     case AudioCodec::kEAC3:
+       return IsDecoderDolbyAc3Eac3Supported(type);
+diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
+index eb14c5cd56..2db179d19d 100644
+--- a/media/ffmpeg/ffmpeg_common.cc
++++ b/media/ffmpeg/ffmpeg_common.cc
+@@ -178,6 +178,10 @@ AudioCodec CodecIDToAudioCodec(AVCodecID codec_id) {
+       return AudioCodec::kAC3;
+     case AV_CODEC_ID_EAC3:
+       return AudioCodec::kEAC3;
++#endif
++#if BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
++    case AV_CODEC_ID_DTS:
++      return AudioCodec::kDTS;
+ #endif
+     case AV_CODEC_ID_MP3:
+       return AudioCodec::kMP3;
+@@ -428,12 +432,33 @@ static AVSampleFormat SampleFormatToAVSampleFormat(SampleFormat sample_format) {
+   return AV_SAMPLE_FMT_NONE;
+ }
+ 
++#if BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
++// FFmpeg has one codec id for the whole DTS family. The MP4 sample entry tells
++// which part of it a decoder has to understand.
++static AudioCodec GetDtsAudioCodec(uint32_t codec_tag) {
++  switch (codec_tag) {
++    case MKTAG('d', 't', 's', 'e'):
++      return AudioCodec::kDTSE;
++    case MKTAG('d', 't', 's', 'l'):
++      // Has no core that a plain DTS decoder could play.
++      return AudioCodec::kUnknown;
++    default:
++      return AudioCodec::kDTS;
++  }
++}
++#endif  // BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
++
+ bool AVCodecContextToAudioDecoderConfig(const AVCodecContext* codec_context,
+                                         EncryptionScheme encryption_scheme,
+                                         AudioDecoderConfig* config) {
+   DCHECK_EQ(codec_context->codec_type, AVMEDIA_TYPE_AUDIO);
+ 
+   AudioCodec codec = CodecIDToAudioCodec(codec_context->codec_id);
++#if BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
++  if (codec == AudioCodec::kDTS) {
++    codec = GetDtsAudioCodec(codec_context->codec_tag);
++  }
++#endif
+ 
+   SampleFormat sample_format = AVSampleFormatToSampleFormat(
+       codec_context->sample_fmt, codec_context->codec_id);
+@@ -486,6 +511,13 @@ bool AVCodecContextToAudioDecoderConfig(const AVCodecContext* codec_context,
+ #else
+       NOTREACHED();
+ #endif
++#if BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
++    case AudioCodec::kDTS:
++    case AudioCodec::kDTSE:
++      // Demuxed only, like AC3 above. MediaCodec returns 16-bit samples.
++      sample_format = kSampleFormatS16;
++      break;
++#endif
+ #if BUILDFLAG(ENABLE_PLATFORM_MPEG_H_AUDIO)
+     case AudioCodec::kMpegHAudio:
+       channel_layout = CHANNEL_LAYOUT_BITSTREAM;
+diff --git a/media/mojo/services/gpu_mojo_media_client_android.cc b/media/mojo/services/gpu_mojo_media_client_android.cc
+index 568373402e..d1f4a55ed0 100644
+--- a/media/mojo/services/gpu_mojo_media_client_android.cc
++++ b/media/mojo/services/gpu_mojo_media_client_android.cc
+@@ -5,10 +5,12 @@
+ #include "media/mojo/services/gpu_mojo_media_client.h"
+ 
+ #include "base/android/android_info.h"
++#include "base/no_destructor.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "gpu/command_buffer/service/ref_counted_lock.h"
+ #include "gpu/config/gpu_finch_features.h"
+ #include "media/base/android/android_cdm_factory.h"
++#include "media/base/android/media_codec_util.h"
+ #include "media/base/media_log.h"
+ #include "media/base/media_switches.h"
+ #include "media/filters/android/media_codec_audio_decoder.h"
+@@ -31,6 +33,36 @@ using media::android_mojo_util::CreateProvisionFetcher;
+ 
+ namespace media {
+ 
++namespace {
++
++// Returns the audio codecs that Chromium has no decoder for and that this
++// device can decode. The device is asked by MIME type, since one decoder may
++// handle several types and decoder names differ between vendors. Every renderer
++// process asks for this list, so the device's codec list is only walked once.
++const SupportedAudioDecoderConfigs& GetDeviceOnlyAudioDecoderConfigs() {
++  static const base::NoDestructor<SupportedAudioDecoderConfigs> configs([] {
++    SupportedAudioDecoderConfigs result;
++    [[maybe_unused]] auto add_if_decodable = [&result](AudioCodec codec) {
++      if (MediaCodecUtil::CanDecode(codec)) {
++        result.emplace_back(codec, AudioCodecProfile::kUnknown);
++      }
++    };
++#if BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO)
++    add_if_decodable(AudioCodec::kAC3);
++    add_if_decodable(AudioCodec::kEAC3);
++#endif
++#if BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
++    add_if_decodable(AudioCodec::kDTS);
++    add_if_decodable(AudioCodec::kDTSXP2);
++    add_if_decodable(AudioCodec::kDTSE);
++#endif
++    return result;
++  }());
++  return *configs;
++}
++
++}  // namespace
++
+ class GpuMojoMediaClientAndroid final : public GpuMojoMediaClient {
+  public:
+   GpuMojoMediaClientAndroid(GpuMojoMediaClientTraits& traits)
+@@ -87,7 +119,8 @@ class GpuMojoMediaClientAndroid final : public GpuMojoMediaClient {
+ 
+   std::optional<SupportedAudioDecoderConfigs>
+   GetPlatformSupportedAudioDecoderConfigs() final {
+-    SupportedAudioDecoderConfigs audio_configs;
++    SupportedAudioDecoderConfigs audio_configs =
++        GetDeviceOnlyAudioDecoderConfigs();
+     if (base::android::android_info::sdk_int() >=
+         base::android::android_info::SDK_VERSION_P) {
+       audio_configs.emplace_back(AudioCodec::kAAC, AudioCodecProfile::kXHE_AAC);
+diff --git a/media/renderers/audio_renderer_impl.cc b/media/renderers/audio_renderer_impl.cc
+index c1d5a3aa43..e5254df8a2 100644
+--- a/media/renderers/audio_renderer_impl.cc
++++ b/media/renderers/audio_renderer_impl.cc
+@@ -87,6 +87,24 @@ bool DecoderHandlesMixing(const AudioDecoderConfig& stream_config) {
+   return stream_config.codec() == AudioCodec::kIAMF;
+ }
+ 
++#if BUILDFLAG(IS_ANDROID)
++// Codecs that are only decoded by the device's MediaCodec, which may mix the
++// stream down or otherwise return another channel count or sample rate than the
++// container announced.
++bool DeviceDecoderMayChangeOutput(AudioCodec codec) {
++  switch (codec) {
++    case AudioCodec::kAC3:
++    case AudioCodec::kEAC3:
++    case AudioCodec::kDTS:
++    case AudioCodec::kDTSXP2:
++    case AudioCodec::kDTSE:
++      return true;
++    default:
++      return false;
++  }
++}
++#endif  // BUILDFLAG(IS_ANDROID)
++
+ OutputConfig ComputeBitstreamOutputConfig(
+     const AudioDecoderConfig& stream_config,
+     const AudioParameters& hw_params) {
+@@ -722,6 +740,13 @@ void AudioRendererImpl::OnDeviceInfoReceived(
+     expecting_config_changes_ = true;
+   }
+ #endif  // BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO) && BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_ANDROID)
++  // Without this, src= playback fails as soon as the decoder returns a layout
++  // that differs from the container's.
++  if (DeviceDecoderMayChangeOutput(current_decoder_config_.codec())) {
++    expecting_config_changes_ = true;
++  }
++#endif  // BUILDFLAG(IS_ANDROID)
+ 
+   const bool sink_optimized_for_hw_params =
+       sink_->IsOptimizedForHardwareParameters();

@@ -1,0 +1,96 @@
+<!DOCTYPE html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>音声と動画の対応を確かめる</title>
+<style>body{font:16px/1.6 sans-serif;margin:12px;max-width:40em}button{font-size:18px;padding:10px 16px}h2{font-size:18px;margin:20px 0 4px}
+.ok{color:#176d2c}.ng{color:#b3261e;font-weight:bold}.no{color:#555}video{width:160px;display:block;background:#222}table{border-collapse:collapse}td{border:1px solid #bbb;padding:2px 6px}
+pre{white-space:pre-wrap;word-break:break-all;font-size:12px;background:#eee;color:#222;padding:8px}</style>
+<h1 style="font-size:20px">音声と動画の対応を確かめる</h1>
+<p>音量を小さめにして「始める」を押してください。10種類ほどを順番に、短い音と一緒に試します。2分ほどかかります。このページは、どこにも通信しません。</p>
+<button id="go">始める</button> <span id="now"></span>
+<div id="list"></div><h2>形式ごとの答え</h2><table id="asks"></table>
+<h2>結果の全文</h2><button id="copy">コピー</button><pre id="raw"></pre>
+<script>
+const ITEMS = /*ITEMS*/[], TONES = /*TONES*/{};
+const ASK = {
+  'AAC': 'audio/mp4; codecs="mp4a.40.2"', 'AC-3': 'audio/mp4; codecs="ac-3"', 'AC-3（別の書き方）': 'audio/mp4; codecs="mp4a.a5"',
+  'E-AC-3': 'audio/mp4; codecs="ec-3"', 'E-AC-3（別の書き方）': 'audio/mp4; codecs="mp4a.a6"',
+  'AC-4': 'audio/mp4; codecs="ac-4.02.01.01"', 'AC-4（別の書き方）': 'audio/mp4; codecs="ac-4"',
+  'DTS': 'audio/mp4; codecs="dtsc"', 'DTS Express': 'audio/mp4; codecs="dtse"', 'DTS:X': 'audio/mp4; codecs="dtsx"',
+  'H.264': 'video/mp4; codecs="avc1.64001F"', 'HEVC': 'video/mp4; codecs="hvc1.1.6.L93.B0"', 'HEVC 10ビット': 'video/mp4; codecs="hvc1.2.4.L93.B0"',
+  'Dolby Vision 5': 'video/mp4; codecs="dvh1.05.06"', 'Dolby Vision 8': 'video/mp4; codecs="dvh1.08.06"', 'Dolby Vision 8（別の書き方）': 'video/mp4; codecs="dvhe.08.06"',
+  'VP9': 'video/webm; codecs="vp9"', 'AV1': 'video/mp4; codecs="av01.0.04M.08"', 'Opus': 'audio/webm; codecs="opus"', 'MP3': 'audio/mpeg', 'FLAC': 'audio/flac'};
+const sleep = ms => new Promise(r => setTimeout(r, ms)), $ = id => document.getElementById(id);
+const bytes = b => Uint8Array.from(atob(b), c => c.charCodeAt(0));
+let ctx;
+
+async function ask(type) {
+  const v = document.createElement('video'), audio = type.startsWith('audio'), info = {};
+  for (const way of ['file', 'media-source']) {
+    const c = audio ? {audio: {contentType: type, channels: '6', bitrate: 384000, samplerate: 48000}}
+                    : {video: {contentType: type, width: 320, height: 180, bitrate: 200000, framerate: 30}};
+    try { info[way] = (await navigator.mediaCapabilities.decodingInfo({type: way, ...c})).supported; } catch (e) { info[way] = String(e); }
+  }
+  return {can: v.canPlayType(type), mse: MediaSource.isTypeSupported(type), ...info};
+}
+
+// mse: 少しずつ渡す方式。meter: 音を取り出して、どの高さの音が出たかを見る。
+async function play(item, {mse, meter}) {
+  const v = document.createElement('video'); v.playsInline = true; $('list').after(v);
+  const data = bytes(item.data), r = {}; let url, node, an;
+  try {
+    if (mse) {
+      const m = new MediaSource(); url = URL.createObjectURL(m); v.src = url;
+      await new Promise(f => m.addEventListener('sourceopen', f, {once: true}));
+      const b = m.addSourceBuffer(item.type);
+      await new Promise((f, x) => { b.onupdateend = f; b.onerror = () => x(new Error('append')); b.appendBuffer(data); });
+      if (m.readyState === 'open') m.endOfStream();
+    } else { url = URL.createObjectURL(new Blob([data], {type: item.type.split(';')[0]})); v.src = url; }
+    if (meter) {
+      ctx ||= new AudioContext(); await ctx.resume(); node = ctx.createMediaElementSource(v); an = ctx.createAnalyser(); an.fftSize = 16384; an.smoothingTimeConstant = 0;
+      node.connect(an); an.connect(ctx.destination);
+    }
+    await Promise.race([v.play(), sleep(8000).then(() => { throw new Error('8秒たっても始まらない'); })]);
+    await sleep(meter ? 2500 : 2000);
+    if (an) {
+      const f = new Float32Array(an.frequencyBinCount), t = new Float32Array(an.fftSize), hz = ctx.sampleRate / an.fftSize; an.getFloatFrequencyData(f); an.getFloatTimeDomainData(t);
+      const peak = (x, w) => Math.max(...f.slice(Math.max(0, Math.round((x - w) / hz)), Math.round((x + w) / hz) + 1));
+      r.heard = Object.entries(TONES).filter(([, x]) => peak(x, 8) > -75 && peak(x, 8) > Math.max(peak(x + 45, 8), peak(x - 35, 8)) + 15).map(([k]) => k);
+      r.volume = +Math.sqrt(t.reduce((s, x) => s + x * x, 0) / t.length).toFixed(4);
+    }
+  } catch (e) { r.error = `${e.name}: ${e.message}`; }
+  if (v.error) r.media = `${v.error.code}: ${v.error.message}`;
+  Object.assign(r, {time: +v.currentTime.toFixed(2), frames: v.getVideoPlaybackQuality().totalVideoFrames, video: v.webkitVideoDecodedByteCount, audio: v.webkitAudioDecodedByteCount});
+  v.pause(); node?.disconnect(); v.removeAttribute('src'); v.load(); v.remove(); URL.revokeObjectURL(url);
+  return r;
+}
+
+function judge(item, a, r) {
+  const film = item.type.startsWith('video'), yes = !!a.can && a.mse, bad = [];
+  if (!!a.can !== a.mse) bad.push('2つの答えが食い違う');
+  const moved = x => !x.error && !x.media && x.time > 1 && (!film || x.frames > 15);
+  if (yes) {
+    for (const [k, n] of [['src', 'ふつうの再生'], ['mse', '少しずつ渡す再生'], ['meter', '音を取り出す再生']]) if (!moved(r[k])) bad.push(n + 'ができない'); else if (!(r[k].audio > 0)) bad.push(n + 'で音が復号されない');
+    if (moved(r.meter) && !(r.meter.volume > 0.001)) bad.push('音が無音');
+    return {ok: !bad.length, text: bad.length ? '対応と答えたのに、' + bad.join('、') : '対応と答え、再生できた' + (r.meter.heard.length ? `（聞こえた音: ${r.meter.heard.join('、')}）` : '')};
+  }
+  if (!/NotSupported/.test(r.mse.error || '')) bad.push('少しずつ渡す方式で断られない');
+  if (film && !moved(r.src)) bad.push('音なしの映像も再生できない');
+  return {ok: !bad.length, no: true, text: '非対応と答えた' + (bad.length ? 'が、' + bad.join('、') : film && moved(r.src) ? '。直接開くと、映像だけが音なしで再生された' : '')};
+}
+
+async function run() {
+  const out = {ua: navigator.userAgent, asks: {}, items: {}};
+  for (const [k, t] of Object.entries(ASK)) {
+    out.asks[k] = await ask(t); const x = out.asks[k], row = $('asks').insertRow(); row.insertCell().textContent = k;
+    row.insertCell().textContent = x.can && x.mse ? '対応' : !x.can && !x.mse ? '非対応' : `canPlayType: ${x.can || '空'}、isTypeSupported: ${x.mse}`;
+  }
+  for (const item of ITEMS) {
+    $('now').textContent = item.name + ' を試しています'; const a = await ask(item.type), r = {};
+    r.src = await play(item, {}); r.mse = await play(item, {mse: true}); if (a.can && a.mse) r.meter = await play(item, {meter: true});
+    const j = judge(item, a, r); out.items[item.id] = {answer: a, ...r, ...j};
+    const h = document.createElement('h2'), p = document.createElement('p'); h.textContent = item.name; p.textContent = j.text; p.className = j.ok ? (j.no ? 'no' : 'ok') : 'ng'; p.style.margin = 0; $('list').append(h, p);
+  }
+  $('now').textContent = '終わりました'; $('raw').textContent = JSON.stringify(out, null, 1); return window.result = out;
+}
+$('go').onclick = () => { $('go').disabled = true; run(); };
+$('copy').onclick = () => navigator.clipboard.writeText($('raw').textContent).then(() => $('copy').textContent = 'コピーした', () => getSelection().selectAllChildren($('raw')));
+</script></html>
