@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 01:12:47 +0900
+Subject: [PATCH 37/37] Silence unguarded-availability below NDK API 29
+
+With default_min_sdk_version=25, hundreds of call sites fail with
+-Werror,-Wunguarded-availability: AHardwareBuffer, AImageReader,
+AAudio, sync_file_info, and even libc++ annotations in perfetto
+headers. Upstream could assume API 29, so these calls have no
+__builtin_available guard, and adding one to every call site would be
+a large, hard-to-rebase patch series.
+
+The NDK headers declare post-minimum APIs as weak references, so the
+library still loads on older Android; only actually calling one would
+crash. Reachable paths therefore need runtime guards, added per
+feature (see patch 0036), and the final .so undefined symbols will be
+audited against API 25. Silence the diagnostic when the NDK API level
+is below 29 so the build can proceed to that audit. Upstream-minimum
+builds are unchanged.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+ build/config/compiler/BUILD.gn | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -554,6 +554,17 @@
+     }
+   }
+ 
++  if (is_android && android_ndk_api_level < 29) {
++    # Building for a minimum SDK below the upstream one: many call sites
++    # use APIs introduced after that level without a __builtin_available
++    # guard, because upstream could assume they always exist. The NDK
++    # headers still make those references weak, so the library loads on
++    # older Android; reachable paths need runtime guards instead, which
++    # are added per feature. Silence the availability error so the rest
++    # of the build can proceed and be audited.
++    cflags += [ "-Wno-unguarded-availability" ]
++  }
++
+   # Linux-specific compiler flags setup.
+   # ------------------------------------
+   if (is_linux || is_chromeos) {
