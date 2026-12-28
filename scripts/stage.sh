@@ -24,7 +24,8 @@ PATCHES="${CR_PATCHES:-}"          # 当てるパッチの置き場（空なら�
 MIN_FREE_GB="${CR_MIN_FREE_GB:-4}" # ビルド中にこれを下回ったら止める
 FIXED_TIME='2020-01-01 00:00:00 UTC'
 FULL_DEPS="${CR_FULL_DEPS:-}"      # 1なら、省いている物（試験用の部品とOS用の部品）もすべて取る
-# APKを作るのに使わない大きな部品（試験、計測、ほかのOS用）。名前はDEPSの物。試験を作るときは CR_FULL_DEPS=1 にする
+# APKを作るのに使わない大きな部品（試験、計測、ほかのOS用）。名前はDEPSの物。試験を作るときは CR_FULL_DEPS=1 にする。
+# 足すときは、fetch-look.yml の rebuild で前と同じAPKになるかを確かめる（webgl/srcは、ライセンスの一覧に載る文が抜けるので外さない）
 SKIP_DEPS=(
   src/third_party/robolectric/cipd                 # 4.6GB Javaの試験
   src/android_webview/tools/cts_archive/cipd       # 3.9GB WebViewの試験
@@ -32,7 +33,6 @@ SKIP_DEPS=(
   src/testing/libfuzzer/fuzzers/wasm_corpus        # 0.2GB
   src/chrome/test/data/xr/webvr_info               # 0.2GB
   src/third_party/crossbench-web-tests             # 0.2GB
-  src/third_party/webgl/src                        # 0.2GB
   src/third_party/screen-ai/linux                  # 0.1GB
 )
 SKIP_SUB=src/third_party/angle/third_party/VK-GL-CTS/src   # 1.7GB 描画の試験（angleのDEPSにある）
