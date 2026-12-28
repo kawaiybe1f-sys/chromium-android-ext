@@ -87,8 +87,14 @@ base64 -w0 release.p12 | xclip -selection clipboard
 
 ### Android 7.1用など、ほかの枝のAPK
 
-mainの `apk sign` に実行の番号を渡せば署名できる。対象に9より前が入るAPKは、方式v3を読めないスマホのために、方式v2でも署名する。`carry` は使えない。Android 9より前では、公開の鍵の署名も残す必要があり、切り替えの意味がなくなるため。
+mainの `apk sign` に、実行の番号（`run_id`）、成果物の名前（`artifact`）、`how`＝`fresh`、目印（`label`）を渡せば署名できる。枝に `apk-sign.yml` がなくてもよい。
+
+古い手順のままの枝が作る `ChromePublic-release-…` は、公開の鍵で署名されている。そのまま入れない。デバッグ版の `ChromePublic-one-…` と、圧縮前の `ChromePublic-raw-…`、`ChromePublic-dist-…` も同じ。`apk sign` は前の署名を専用の鍵の物に置き換える。スマホに入れるのは、名前が `ChromePublic-signed-…` の物だけにする。
+
+対象に9より前が入るAPKは、方式v3を読めないスマホのために、方式v2でも署名する。`carry` は使えない。Android 9より前では、公開の鍵の署名も残す必要があり、切り替えの意味がなくなるため。
 
 ## 確かめ方
+
+`key-check.yml` は、鍵の登録が合っているかを、値を出さずに確かめる。
 
 `sign-test.yml` が、その場で作る使い捨ての鍵で、署名、断るはずの場合、仮想のスマホでの上書きを試す。本番の鍵は使わない。
