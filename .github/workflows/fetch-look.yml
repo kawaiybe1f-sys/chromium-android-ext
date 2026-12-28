@@ -1,0 +1,32 @@
+# 取得（stage.sh fetch）の工程ごとの時間と大きさを測り、変えた手順でも同じ物が作れるかを確かめる。手で動かしたときだけ動く。
+name: fetch look
+on:
+  workflow_dispatch:
+    inputs:
+      modes: { description: "測り方（fetch-look.shの引数）のJSON配列。1つにつき1台", default: '["profile"]' }
+      state_key: { description: "使う途中経過のキャッシュの名前（空なら使わない。保存はしない）", default: "" }
+      profile: { description: 設定の組（build-args）, type: choice, options: [debug, debug-arm, debug-x64, release], default: debug-x64 }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fetch-look-${{ inputs.modes }}-${{ inputs.profile }}
+  cancel-in-progress: false
+
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy: { fail-fast: false, matrix: { mode: "${{ fromJSON(inputs.modes) }}" } }
+    env: { CR_ROOT: /cr, CR_PATCHES: /tmp/all-patches, CR_PROFILE: "${{ inputs.profile }}", MODE: "${{ matrix.mode }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/; scripts/stage.sh clean
+      - if: inputs.state_key != ''
+        uses: actions/cache/restore@v5
+        with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
+      - if: inputs.state_key != ''
+        run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
+      - run: bash scripts/fetch-look.sh "$MODE"
