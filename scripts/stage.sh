@@ -98,7 +98,7 @@ cmd_fetch() {
   T0=$SECONDS; local src_pid=""
   # 本体（約1.4GB）と依存部品は、別々に取れるので同時に進める。本体の履歴は、部品がそろった後で src に入れる。
   # 途中で切れた物が残っていれば、最初からやり直す
-  if [[ ! -e state/src.ready ]]; then rm -rf "$SRC" src.full; get_src & src_pid=$!; trap "kill $src_pid 2>/dev/null || true" EXIT; fi
+  if [[ ! -e state/src.ready ]]; then rm -rf "$SRC" src.full; get_src & src_pid=$!; trap "kill $src_pid 2>/dev/null || true" EXIT; [[ "${CR_SEQ:-}" != 1 ]] || wait "$src_pid"; fi
   if [[ ! -d depot_tools/.git ]]; then git clone -q "$GIT/chromium/tools/depot_tools.git" depot_tools; fi
   # 2回目以降も初回と同じ版の道具を使う
   [[ -f state/depot_tools.rev ]] && git -C depot_tools checkout -q "$(cat state/depot_tools.rev)"

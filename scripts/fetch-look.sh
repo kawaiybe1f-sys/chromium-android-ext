@@ -24,10 +24,27 @@ if [[ "$mode" == mirror ]]; then     # 公式の写し（GitHub）から取る�
   git clone -q --depth 1 --no-checkout --branch $TAG $GIT/chromium/src.git "$R/g"; lap "googlesourceから取得"; git -C "$R/g" rev-parse HEAD HEAD^{tree}; exit 0
 fi
 if [[ "$mode" == rebuild* || "$mode" == fetch* || "$mode" == v8 ]]; then     # stage.sh の手順そのものを確かめる
-  W=$GITHUB_WORKSPACE; bash "$W/scripts/stage.sh" fetch > /tmp/fetch.log 2>&1 || { tail -60 /tmp/fetch.log; exit 1; }
+  W=$GITHUB_WORKSPACE; mkdir -p "$R/logs"; bash -c 'while sleep 5; do echo "$(date +%T) $(awk "/eth0|ens|enp/{s+=\$2}END{printf \"%d\", s/1e6}" /proc/net/dev)MB $(df -Bm --output=used / | tail -1)MB $(cut -d" " -f1 /proc/loadavg) $(vmstat 1 2 | tail -1 | tr -s " " | cut -d" " -f10,11,14-18)"; done' > /tmp/mon.log & mon=$!
+  [[ "$mode" != fetch-seq ]] || export CR_SEQ=1
+  GIT_TRACE2_EVENT="$R/logs/git2.log" bash "$W/scripts/stage.sh" fetch > /tmp/fetch.log 2>&1 || { tail -60 /tmp/fetch.log; exit 1; }
   echo "fetchの合計 $((SECONDS-t0))秒"; grep -E "^工程|  長かった|使用|^gn|Done|OS用" /tmp/fetch.log
-  sed -n '/^src (Elapsed/,/Finished\.$/p' "$R/logs/sync.log" | head -30 | cut -c1-200
+  git -C "$R/src" log -1 --format=%H; grep -hoP '^\+\+\+ b/\K\S+' /tmp/all-patches/*.patch | sort -u > /tmp/want
+  diff /tmp/want "$R/state/changed.list" && echo "変わったファイルはパッチの分だけ"
   ls /tmp/cr-clean-done; df -h / | tail -1; du -sm "$R/src" | cut -f1
+  kill $mon || true; echo "時刻 受信 使用 負荷 読 書 us sy id wa st"; awk 'NR%2==0' /tmp/mon.log
+  echo "--- gclientの記録"; grep -nEi "retry|sleep|429|exhaust|quota|rate.?limit|attempt|warn" "$R/logs/sync.log" | cut -c1-200 | head -30
+  grep -nE "cipd|Elapsed: 0:0[0-9]:[1-9][0-9]" "$R/logs/sync.log" | grep -vE "^[0-9]+:src/.*Elapsed: 0:00:0" | cut -c1-200 | tail -60
+  python3 -I - "$R/logs/git2.log" <<'P'
+import sys, json, collections
+st, r = {}, []
+for l in open(sys.argv[1], errors="replace"):
+    try: e = json.loads(l)
+    except ValueError: continue
+    if e["event"] == "start": st[e["sid"]] = (e["time"], e["argv"])
+    if e["event"] == "exit" and e["sid"] in st and "/" not in e["sid"]: r.append((e["t_abs"], *st[e["sid"]]))
+print("gitの命令", len(r), "合計", round(sum(x[0] for x in r)), "秒"); r.sort(reverse=True)
+for t, s, a in r[:25]: print(round(t, 1), s[11:19], " ".join(a)[:170])
+P
   [[ "$mode" != fetch* ]] || exit 0
   bash "$W/scripts/apk-dist.sh" configure | tail -2; exec bash "$W/scripts/fetch-rebuild.sh" "$mode"
 fi
