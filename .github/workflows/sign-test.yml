@@ -1,0 +1,62 @@
+# 専用の鍵での署名の手順を、その場で作る使い捨ての鍵で確かめる。本番の鍵（環境 signing）は使わない。できたAPKは人に渡さない。
+name: sign test
+on:
+  push: { branches: [apk-signing] }
+  workflow_dispatch:
+    inputs:
+      x64_run: { description: x86_64の試験版を作った実行の番号, default: "52147369265" }
+      x64_artifact: { description: その成果物の名前, default: ChromePublic-one-x64-1228-test34b }
+      arm64_run: { description: リリース版を作った実行の番号, default: "52156073151" }
+      arm64_artifact: { description: その成果物の名前, default: ChromePublic-release-arm64-1228-34 }
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sign-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { abi: [x64, arm64] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.abi == 'x64' && (inputs.x64_artifact || 'ChromePublic-one-x64-1228-test34b') || (inputs.arm64_artifact || 'ChromePublic-release-arm64-1228-34') }}
+          run-id: ${{ matrix.abi == 'x64' && (inputs.x64_run || '52147369265') || (inputs.arm64_run || '52156073151') }}
+          path: from
+          github-token: ${{ github.token }}
+      - run: scripts/sign-test.sh "$(find from -name '*.apk')" work
+      - run: rm -f work/*.p12 work/*.ks; mv "$(find from -name '*.apk')" work/apk/from.apk; ls -l work work/apk
+      - uses: actions/upload-artifact@v7
+        with: { name: "signtest-${{ matrix.abi }}", path: work, retention-days: 1, compression-level: 0 }
+
+  phone:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { image: ["android-25;google_apis;x86_64", "android-29;google_apis;x86_64", "android-30;google_apis;x86_64", "android-33;google_apis;x86_64", "android-35;google_apis;x86_64"] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: signtest-arm64, path: work }
+      - run: scripts/sign-emu.sh "system-images;${{ matrix.image }}" work
+
+  # 本物の試験版で、uBlockの設定とフィルターとシークレットの許可が、鍵の切り替えの後も残るか
+  data:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { image: ["android-30;google_apis;x86_64", "android-35;google_apis;x86_64"] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: signtest-x64, path: work }
+      - run: FROM_APK=work/apk/from.apk scripts/ext-emu.sh work/apk/carry.apk "system-images;${{ matrix.image }}" x86_64 out upgrade

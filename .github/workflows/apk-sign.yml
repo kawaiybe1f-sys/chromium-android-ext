@@ -1,0 +1,51 @@
+# できたAPKに、専用の鍵で署名する。コンパイルも圧縮もしない。mainから手で動かしたときだけ動く。
+# 鍵は環境（Environment）signing のシークレットにあり、署名の1工程だけに渡す。作り方と登録は docs/signing.md。
+name: apk sign
+on:
+  workflow_dispatch:
+    inputs:
+      run_id: { description: APKを作った実行の番号, required: true }
+      artifact: { description: "成果物の名前（例 ChromePublic-unsigned-arm64-1228-34）", required: true }
+      how: { description: "carry＝公開の鍵の版から、データを残して上書きできる。fresh＝専用の鍵だけ", type: choice, options: [fresh, carry], default: fresh }
+      label: { description: "成果物とAPKの名前に付ける目印（例 arm64-1228-34）", required: true }
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: apk-sign
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: signing
+    env: { RUN: "${{ inputs.run_id }}", HOW: "${{ inputs.how }}", LABEL: "${{ inputs.label }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: このリポジトリで手で始めた実行の物かを確かめる
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          [[ "$RUN" =~ ^[0-9]+$ && "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::番号か目印の形が違う"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq '[.event, .head_repository.full_name, .head_branch, .head_sha, .path] | @tsv' | tee /tmp/from
+          IFS=$'\t' read -r event repo _ < /tmp/from; [[ "$event" == workflow_dispatch && "$repo" == "$GITHUB_REPOSITORY" ]] || { echo "::error::ほかから来た実行の物には署名しない"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "${{ inputs.artifact }}", path: apk, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
+      - name: 署名の前の用意（鍵は使わない）
+        run: |
+          mapfile -t f < <(find apk -name '*.apk'); (( ${#f[@]} == 1 )) || { echo "::error::APKが1つではない"; exit 1; }
+          mkdir in out; mv "${f[0]}" in/in.apk; sha256sum in/in.apk; [[ "$HOW" != carry ]] || scripts/debug-key.sh debug.keystore
+          cat signing/cert-sha256.txt
+      - name: 署名する
+        env: { KEYSTORE_B64: "${{ secrets.KEYSTORE_B64 }}", KEYSTORE_PASSWORD: "${{ secrets.KEYSTORE_PASSWORD }}" }
+        run: CERT_SHA256="$(grep -v '^#' signing/cert-sha256.txt)" scripts/apk-sign.sh in/in.apk "out/ChromePublic-$LABEL-signed.apk" "$HOW" debug.keystore
+      - name: 中身が変わっていないことを確かめる
+        run: |
+          f=$(ls out/*.apk); ls -l out; sha256sum "$f"; python3 -I scripts/apk_compare.py in/in.apk "$f"
+          [[ -z "$(ls /dev/shm | grep '^tmp\.' || true)" ]] && echo "鍵の置き場: 消えている"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "ChromePublic-signed-${{ inputs.label }}", path: out/*.apk, retention-days: 14, if-no-files-found: error }

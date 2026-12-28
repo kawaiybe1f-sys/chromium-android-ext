@@ -29,15 +29,15 @@ jobs:
       - name: 区画ごとの大きさ
         if: inputs.measure
         run: python3 -I scripts/apk_squeeze.py measure "$(find apk -name '*.apk')" so
-      - name: 詰め直して署名する
+      - name: 詰め直して、試験用（公開のデバッグ用）の鍵で署名する
         run: |
           f=$(find apk -name '*.apk'); mkdir out; cp "$f" out/base.apk
-          for w in lib lib+dex; do scripts/apk-squeeze.sh "$f" "out/$w.apk" $w; done
+          for w in lib lib+dex; do scripts/apk-squeeze.sh "$f" "out/$w.apk" $w test-key; done
       - if: inputs.keep
-        run: mkdir keep; cp out/lib+dex.apk keep/ChromePublic-small.apk
+        run: mkdir keep; cp out/lib+dex.apk keep/ChromePublic-small-testkey.apk
       - if: inputs.keep
         uses: actions/upload-artifact@v7
-        with: { name: ChromePublic-small, path: keep, retention-days: 3, compression-level: 0 }
+        with: { name: ChromePublic-small-testkey, path: keep, retention-days: 3, compression-level: 0 }
       - name: 仮想のスマホで比べる
         if: inputs.emulator
         timeout-minutes: 35
