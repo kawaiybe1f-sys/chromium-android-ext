@@ -77,10 +77,12 @@ class Server(BaseHTTPRequestHandler):
         elif u.path.startswith('/m/'): kind = {'png': 'image/png', 'webp': 'image/webp', 'mp4': 'video/mp4', 'mp3': 'audio/mpeg', 'woff2': 'font/woff2',
                                                'json': 'application/json', 'webm': 'video/webm'}[u.path.rsplit('.', 1)[1]]; body = PNG
         elif u.path == '/codecs.html': body = CODECS
+        elif u.path == '/codec-check.html': body = open(os.environ['CHECK'], 'rb').read()
         elif u.path == '/edit.html': body = '<!DOCTYPE html><meta name="viewport" content="width=device-width"><textarea id="t" style="width:90%;height:200px;font-size:20px">hello</textarea>'
         elif u.path == '/real.webm': kind, body = 'video/webm', open(os.environ['MP4'].replace('.mp4', '.webm'), 'rb').read()
         elif u.path == '/real.base.mp4': kind, body = 'video/mp4', open(os.environ['MP4'].replace('.mp4', '.base.mp4'), 'rb').read()
         elif u.path == '/real.mp4': kind, body = 'video/mp4', open(os.environ['MP4'], 'rb').read()
+        elif u.path.startswith('/sample/') and os.environ.get('SAMPLES'): kind, body = 'video/mp4', open(os.path.join(os.environ['SAMPLES'], os.path.basename(u.path)), 'rb').read()
         elif u.path in ('/ubtblocked.js', '/pogoadkit.js'): kind, body = 'text/javascript', 'window.blockedRan = true;'
         elif u.path == '/report': reports.setdefault(q.pop('name'), []).append(q)
         self.send_response(200); self.send_header('Content-Type', kind); self.send_header('Cache-Control', 'no-store')
@@ -591,6 +593,25 @@ def test_codecs(d):
     check('H.264とAACに対応すると答える', all(j[k][0] and j[k][1] for k in ('h264', 'h264high', 'aac', 'both')), j)
     r = d.eval(t, 'run()'); shot('codecs'); check('H.264とAACのmp4を再生できる', not r.get('error') and r['time'] > 2 and r['frames'] > 20 and r['video'] and r['audio'], r)
     r = d.eval(t, 'mse()'); check('少しずつ渡す方式（MSE）でも再生できる', not r.get('error') and r['time'] > 1 and r['frames'] > 10 and r['video'] and r['audio'], r)
+
+
+def test_dolby(d):
+    """端末にデコーダーがある形式だけに対応すると答え、今までの再生が悪くなっていないか。"""
+    have = set(re.findall(r'(?:audio|video)/[\w.+-]+', sh('dumpsys media.player', timeout=90)))
+    print('端末が復号できる形式:', sorted(have), flush=True)
+    view(f'{BASE}/codec-check.html'); t = wait(lambda: next((t for t in d.targets() if t['url'].endswith('/codec-check.html')), None), 60)['targetId']
+    wait(lambda: d.eval(t, "typeof run === 'function'"), 60); d.eval(t, "void document.getElementById('go').click()")
+    r = wait(lambda: d.eval(t, 'window.result'), 300, 3); shot('dolby')
+    for k, v in r['asks'].items(): print(f'  {k}: canPlayType={v["can"] or "空"} isTypeSupported={v["mse"]} file={v["file"]} mse={v["media-source"]}', flush=True)
+    for k, v in r['items'].items(): print(f'  {k}: {json.dumps(v, ensure_ascii=False)}', flush=True)
+    need = {'AC-3': 'audio/ac3', 'E-AC-3': 'audio/eac3', 'AC-4': 'audio/ac4', 'DTS': 'audio/vnd.dts', 'DTS:X': 'audio/vnd.dts.uhd', 'Dolby Vision 5': 'video/dolby-vision', 'Dolby Vision 8': 'video/dolby-vision', 'HEVC': 'video/hevc', 'AAC': 'audio/mp4a-latm'}
+    for k, mime in need.items():
+        v = r['asks'][k]; check(f'{k}: 端末と同じ答え（{"対応" if mime in have else "非対応"}）', {bool(v['can']), v['mse'], v['file'], v['media-source']} == {mime in have}, v)
+    for k, v in r['items'].items(): check(f'{k}: 答えどおりに動く', v['ok'], v['text'])
+    a, b = r['items']['hevc'], r['items']['hevc-dv']; check('Dolby Visionの印がある動画も、HEVCと同じに再生できる', a['ok'] == b['ok'] and (a['src']['frames'] > 15) == (b['src']['frames'] > 15), [a['src'], b['src']])
+    for f in sorted(os.listdir(os.environ.get('SAMPLES', '/nonexistent'))) if os.environ.get('SAMPLES') else []:      # Chromiumのソースに付いている、本物のDolby Visionの見本
+        d.eval(t, f"window.one = null; (async () => {{ const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.src = '/sample/{f}'; document.body.prepend(v); let e; try {{ await Promise.race([v.play(), sleep(15000)]); await sleep(1500); }} catch (x) {{ e = String(x); }} window.one = {{e, media: v.error && v.error.message, time: v.currentTime, frames: v.getVideoPlaybackQuality().totalVideoFrames, size: [v.videoWidth, v.videoHeight]}}; v.remove(); }})(), 0")
+        x = wait(lambda: d.eval(t, 'window.one'), 40, 1); print('見本', f, x, flush=True); check(f'見本 {f} を開いても、開けないときは理由が返る', bool(x), x)
 
 
 def popup():
