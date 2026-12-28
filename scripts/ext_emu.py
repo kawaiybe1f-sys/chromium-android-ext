@@ -610,8 +610,9 @@ def test_dolby(d):
     for k, v in r['items'].items(): check(f'{k}: 答えどおりに動く', v['ok'], v['text'])
     a, b = r['items']['hevc'], r['items']['hevc-dv']; check('Dolby Visionの印がある動画も、HEVCと同じに再生できる', a['ok'] == b['ok'] and (a['src']['frames'] > 15) == (b['src']['frames'] > 15), [a['src'], b['src']])
     for f in sorted(os.listdir(os.environ.get('SAMPLES', '/nonexistent'))) if os.environ.get('SAMPLES') else []:      # Chromiumのソースに付いている、本物のDolby Visionの見本
-        d.eval(t, f"window.one = null; (async () => {{ const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.src = '/sample/{f}'; document.body.prepend(v); let e; try {{ await Promise.race([v.play(), sleep(15000)]); await sleep(1500); }} catch (x) {{ e = String(x); }} window.one = {{e, media: v.error && v.error.message, time: v.currentTime, frames: v.getVideoPlaybackQuality().totalVideoFrames, size: [v.videoWidth, v.videoHeight]}}; v.remove(); }})(), 0")
+        d.eval(t, f"window.one = null; (async () => {{ const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.src = '/sample/{f}'; document.body.prepend(v); let e; try {{ await Promise.race([v.play(), sleep(15000)]); await sleep(1500); }} catch (x) {{ e = String(x); }} window.one = {{e, media: v.error && v.error.message, time: v.currentTime, frames: v.getVideoPlaybackQuality().totalVideoFrames, size: [v.videoWidth, v.videoHeight], audio: v.webkitAudioDecodedByteCount}}; v.remove(); }})(), 0")
         x = wait(lambda: d.eval(t, 'window.one'), 40, 1); print('見本', f, x, flush=True); check(f'見本 {f} を開いても、開けないときは理由が返る', bool(x), x)
+        if 'xhe' in f: check('端末のデコーダーに音を渡す道（xHE-AACで代用）が動く', bool(x) and x['time'] > 0.5 and x['audio'] > 0, x)
 
 
 def popup():
