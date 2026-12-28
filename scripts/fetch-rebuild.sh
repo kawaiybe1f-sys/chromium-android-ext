@@ -12,6 +12,12 @@ fi
 $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true
 echo "続きとして残る工程:"; python3 -I "$W/scripts/count_steps.py" out/Stock/siso_metrics.json | head -4
 [[ "${ONLY_CONTINUE:-}" != 1 ]] || exit 0
+if [[ "${1:-}" == credits ]]; then     # ライセンスの一覧だけを作り直し、前の物との違いを見る
+  c=gen/components/resources/about_credits.html; cp out/Stock/$c /tmp/old.html
+  $s ninja -C out/Stock -offline $c > /tmp/b.log 2>&1 || tail -20 /tmp/b.log
+  diff /tmp/old.html out/Stock/$c | cut -c1-300 | head -60; grep -c 'class="product"' /tmp/old.html out/Stock/$c || true
+  python3 -I "$W/scripts/count_steps.py" out/Stock/siso_metrics.json | head -4; exit 0
+fi
 rm -rf "$R/old"; mv out/Stock "$R/old"; mkdir -p out/Stock; cp "$R/old/args.gn" out/Stock/; gn gen out/Stock | tail -1
 b=third_party/llvm-build/Release+Asserts/bin; ls -l $b/clang $b/clang++ | cut -c1-150; mv $b/clang $b/clang.real
 cat > $b/clang <<'S'
