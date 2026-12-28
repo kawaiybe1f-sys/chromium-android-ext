@@ -9,7 +9,7 @@
 
 ## 1. 鍵を作る（パソコンで1回だけ）
 
-JDK（`keytool`）が要る。無ければ、Windowsは `winget install Microsoft.OpenJDK.21`、macOSは `brew install openjdk@21`、Ubuntuは `sudo apt install openjdk-21-jre-headless`。
+JDK（`keytool`）が要る。無ければ、Windowsは `winget install Microsoft.OpenJDK.21`、macOSは `brew install openjdk@21`（`keytool` は `$(brew --prefix openjdk@21)/bin/keytool` にある）、Ubuntuは `sudo apt install openjdk-21-jre-headless`。
 
 パスワードは、先にパスワード管理ソフトで作っておく（英数字だけ、24文字以上）。次のコマンドは、Windows（PowerShell）、macOS、Linuxで同じ。リポジトリの写しの中では動かさない。
 
@@ -71,10 +71,21 @@ base64 -w0 release.p12 | xclip -selection clipboard
 
 `how` の選び方:
 
-- `fresh`: 専用の鍵だけで署名する。初めて入れるスマホと、もう切り替えたスマホ用。Android 7.0以上。
-- `carry`: 公開の鍵の版の上に、データを残して入れられる。対象がAndroid 9以上だけのAPKで使える。
+- `fresh`: 専用の鍵だけで署名する。ふだんはこれ。Android 7.0以上。
+- `carry`: 公開の鍵の版の上に、データを残して入れるときだけに使う。対象がAndroid 9以上だけのAPKで使える。
 
-ほかの枝（例: Android 7.1用）で作ったAPKも、mainの `apk sign` に実行の番号を渡せば署名できる。Android 7.1は署名の方式v3を読めないので、対象に9より前が入るAPKは、方式v2でも署名する。`carry` は使えない。Android 9より前では、公開の鍵の署名も残す必要があり、切り替えの意味がなくなるため。
+### 公開の鍵の版からの切り替え（スマホごとに1回）
+
+1. `carry` の版を、アンインストールせずに上書きで入れる。
+2. 続けて、同じAPKを `fresh` で署名した版を上書きで入れる。
+
+2までで、公開の鍵で作ったAPKは上書きで入らなくなり、データは残る。1だけでも上書きは防げるが、公開の鍵で署名した別のアプリが、このアプリの決めた権限（signature）を受け取れる状態が残る。この権限の引き継ぎを外した `carry` は、スマホが断る（INSTALL_FAILED_DUPLICATE_PERMISSION）ので作れない。2を入れると、渡っていた権限も取り上げられる。
+
+アンインストールしてから `fresh` の版を入れてもよい。その場合、アプリのデータは全部消える。
+
+### Android 7.1用など、ほかの枝のAPK
+
+mainの `apk sign` に実行の番号を渡せば署名できる。対象に9より前が入るAPKは、方式v3を読めないスマホのために、方式v2でも署名する。`carry` は使えない。Android 9より前では、公開の鍵の署名も残す必要があり、切り替えの意味がなくなるため。
 
 ## 確かめ方
 
