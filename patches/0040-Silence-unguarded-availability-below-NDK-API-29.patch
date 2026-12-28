@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Muse <noreply@anthropic.com>
 Date: Tue, 29 Dec 2026 01:12:47 +0900
-Subject: [PATCH 37/37] Silence unguarded-availability below NDK API 29
+Subject: [PATCH 40/40] Silence unguarded-availability below NDK API 29
 
 With default_min_sdk_version=25, hundreds of call sites fail with
 -Werror,-Wunguarded-availability: AHardwareBuffer, AImageReader,
@@ -13,7 +13,7 @@ a large, hard-to-rebase patch series.
 The NDK headers declare post-minimum APIs as weak references, so the
 library still loads on older Android; only actually calling one would
 crash. Reachable paths therefore need runtime guards, added per
-feature (see patch 0036), and the final .so undefined symbols will be
+feature (see patch 0039), and the final .so undefined symbols will be
 audited against API 25. Silence the diagnostic when the NDK API level
 is below 29 so the build can proceed to that audit. Upstream-minimum
 builds are unchanged.
