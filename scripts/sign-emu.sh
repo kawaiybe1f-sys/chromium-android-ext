@@ -20,7 +20,8 @@ put() { # put <入るはず|断るはず> <説明> <APK> [adbの追加の引数]
 given() { local g; g=$(adb shell dumpsys package t.b | grep -m1 -oE "t.a.P: granted=[a-z]+" | tr -d "\r"); echo "${g:-なし}"; }
 mark() { adb shell "run-as $1 sh -c 'echo keep > /data/data/$1/mark'"; }
 kept() { [[ "$(adb shell "run-as $1 cat /data/data/$1/mark" 2>&1 | tr -d '\r')" == keep ]] && echo "合格 データが残っている" || { echo "不合格 データが残っていない"; n=$((n+1)); }; }
-if (( api < 28 )); then
+if [[ ! -f "$o/a28.apk" ]]; then echo "小さなAPKの試験は省く"
+elif (( api < 28 )); then
   put 入るはず "専用の鍵だけの版を初めて入れる" "$o/a25-fresh.apk"; mark t.a25
   put 断るはず "他人が公開の鍵で作った版" "$o/a25-debug.apk"
   put 入るはず "専用の鍵の版で更新" "$o/a25-fresh.apk"; kept t.a25
@@ -48,7 +49,8 @@ fi
 if [[ -f "$o/apk/from.apk" ]] && (( api == 30 )); then      # Android 11の仮想のスマホには、64ビットのARMのAPKも入る（起動はできない）
   echo "== 渡したリリース版そのもの（入るかだけ。起動はしない）"; a=(--abi arm64-v8a)
   put 入るはず "渡したリリース版（公開の鍵）" "$o/apk/from.apk" "${a[@]}"; put 断るはず "同じ中身の、専用の鍵だけの版" "$o/apk/fresh.apk" "${a[@]}"
-  put 入るはず "同じ中身の、引き継ぎ付きの版" "$o/apk/carry.apk" "${a[@]}"; put 断るはず "他人が引き継いだ版" "$o/apk/evil.apk" "${a[@]}"; put 断るはず "公開の鍵の版に戻す" "$o/apk/from.apk" "${a[@]}"
-  put 入るはず "引き継ぎなしの専用の鍵の版で更新" "$o/apk/fresh.apk" "${a[@]}"
+  put 入るはず "同じ中身の、引き継ぎ付きの版" "$o/apk/carry.apk" "${a[@]}"; [[ ! -f "$o/apk/evil.apk" ]] || put 断るはず "他人が引き継いだ版" "$o/apk/evil.apk" "${a[@]}"; put 断るはず "公開の鍵の版に戻す" "$o/apk/from.apk" "${a[@]}"
+  put 入るはず "引き継ぎなしの専用の鍵の版で更新" "$o/apk/fresh.apk" "${a[@]}"; put 断るはず "その後も、公開の鍵の版" "$o/apk/from.apk" "${a[@]}"
+  adb pull "$(adb shell pm path org.chromium.chrome | tr -d '\r' | sed 's/^package://;1q')" got.apk > /dev/null; cmp got.apk "$o/apk/fresh.apk" && echo "合格 入っているのは最後の版" || n=$((n+1))
 fi
 echo "不合格の数: $n"; (( n == 0 ))

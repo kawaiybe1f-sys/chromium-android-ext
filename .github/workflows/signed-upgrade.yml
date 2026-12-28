@@ -1,0 +1,32 @@
+# 専用の鍵で署名したAPKそのものを、Android 11の仮想のスマホに順に上書きで入れる。鍵は使わない。ARMなので起動はしない。
+name: signed upgrade
+on:
+  workflow_dispatch:
+    inputs:
+      from_run: { description: 公開の鍵の版の実行の番号, required: true }
+      from_artifact: { description: その成果物の名前, required: true }
+      carry_run: { description: carryで署名した実行の番号, required: true }
+      carry_artifact: { description: その成果物の名前, required: true }
+      fresh_run: { description: freshで署名した実行の番号, required: true }
+      fresh_artifact: { description: その成果物の名前, required: true }
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  phone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.from_artifact }}", path: d/from, run-id: "${{ inputs.from_run }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.carry_artifact }}", path: d/carry, run-id: "${{ inputs.carry_run }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.fresh_artifact }}", path: d/fresh, run-id: "${{ inputs.fresh_run }}", github-token: "${{ github.token }}" }
+      - run: |
+          mkdir -p work/apk; for k in from carry fresh; do mv d/$k/*.apk work/apk/$k.apk; done; sha256sum work/apk/*
+          scripts/sign-emu.sh "system-images;android-30;google_apis;x86_64" work
