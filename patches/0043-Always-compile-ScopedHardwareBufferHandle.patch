@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 07:18:47 +0900
+Subject: [PATCH 43/43] Always compile ScopedHardwareBufferHandle
+
+With default_min_sdk_version=25, linking libchrome.so fails with
+undefined symbols for ScopedHardwareBufferHandle and
+ScopedHardwareBufferFenceSync. base only compiled them at NDK API
+level 29+, for Cronet, but other targets reference them
+unconditionally.
+
+Compile them at every NDK API level. Their AHardwareBuffer calls
+(Android 26+) become weak references; those paths must not be reached
+below API 26 at runtime. The build_info_aidl_native dep stays gated
+at 29, where the AIDL NDK backend exists.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+ base/BUILD.gn | 19 +++++++++++--------
+ 1 file changed, 11 insertions(+), 8 deletions(-)
+
+diff --git a/base/BUILD.gn b/base/BUILD.gn
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -1407,15 +1407,17 @@
+ 
+     if (android_ndk_api_level >= 29) {
+       deps += [ ":build_info_aidl_native" ]
+-      sources += [
+-        # Cronet uses lower NDK API level than is required for these files,
+-        # but it doesn't need AHardwareBuffer anyway.
+-        "android/scoped_hardware_buffer_fence_sync.cc",
+-        "android/scoped_hardware_buffer_fence_sync.h",
+-        "android/scoped_hardware_buffer_handle.cc",
+-        "android/scoped_hardware_buffer_handle.h",
+-      ]
+     }
++    # These use AHardwareBuffer (Android 26+), but other targets reference
++    # them unconditionally, so they must be compiled at lower NDK API
++    # levels too. The AHardwareBuffer references are weak; the code paths
++    # must not be reached below API 26 at runtime.
++    sources += [
++      "android/scoped_hardware_buffer_fence_sync.cc",
++      "android/scoped_hardware_buffer_fence_sync.h",
++      "android/scoped_hardware_buffer_handle.cc",
++      "android/scoped_hardware_buffer_handle.h",
++    ]
+ 
+     if (use_clang_profiling) {
+       deps += [ ":clang_profiler_jni" ]
