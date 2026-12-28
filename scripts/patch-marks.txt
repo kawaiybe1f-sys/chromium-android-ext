@@ -33,6 +33,11 @@
 0034 sym UblockOriginGate ReloadAfterCrash
 0034 sym UblockOriginGate WillReloadAfterCrash
 0034 sym UblockOriginGate MaybeCreateAndAddThrottle
+0035 sym media GetDeviceOnlyAudioDecoderConfigs
+0035 sym media IsDecoderDtsSupported
+0035 sym media DeviceDecoderMayChangeOutput
+0036 sym media AddAc4SyncHeader
+0036 str audio/ac4
 動画 sym aac_decode_frame
 動画 sym media H265Parser
 動画 sym media HlsManifestDemuxerEngine
