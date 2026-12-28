@@ -37,7 +37,7 @@ jobs:
       - run: timeout 2400 scripts/stage.sh fetch
       - name: ソースの変更が今のパッチの分だけかを確かめる
         run: |
-          cd /cr/src; git status --porcelain -uall --ignore-submodules=all | cut -c4- | sort -u > /tmp/changed; grep -hoP '^\+\+\+ b/\K\S+' /tmp/all-patches/*.patch | sort -u > /tmp/want
+          cp /cr/state/changed.list /tmp/changed; grep -hoP '^\+\+\+ b/\K\S+' /tmp/all-patches/*.patch | sort -u > /tmp/want
           echo "変わったファイル $(wc -l < /tmp/changed)、パッチのファイル $(wc -l < /tmp/want)"; echo "パッチにない変更:"; comm -23 /tmp/changed /tmp/want | head -20; echo "今の日時が付いたファイル:"; sort -t"$(printf '\t')" -k3 /cr/state/mtimes.tsv | tail -12
       - id: b
         run: |

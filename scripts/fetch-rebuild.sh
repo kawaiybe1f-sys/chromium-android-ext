@@ -5,6 +5,10 @@
 #    C/C++の .o だけは前の物を写す。できたAPKを前のAPKと1つずつ比べる。
 set -euo pipefail
 R="${CR_ROOT:-/cr}"; W="$GITHUB_WORKSPACE"; cd "$R/src"; export PATH="$PATH:$R/depot_tools"; s=third_party/siso/cipd/siso
+if [[ "${1:-}" == v8 ]]; then     # 32ビットの道具を動かす工程だけを、最初から作る
+  t=$(date +%s); rc=0; timeout --signal=INT --kill-after=300 9000 env --default-signal=INT $s ninja -C out/Stock -offline run_mksnapshot_default > /tmp/b.log 2>&1 || rc=$?
+  echo "V8のスナップショット: 終了コード $rc、$(( $(date +%s) - t ))秒"; tr '\r' '\n' < /tmp/b.log | grep -aE -A15 'FAILED|error:|not found' | head -40 | cut -c1-300; ls -l out/Stock/snapshot_blob*.bin; exit $rc
+fi
 $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true
 echo "続きとして残る工程:"; python3 -I "$W/scripts/count_steps.py" out/Stock/siso_metrics.json | head -4
 [[ "${ONLY_CONTINUE:-}" == 1 ]] && exit 0
