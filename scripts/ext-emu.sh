@@ -18,6 +18,12 @@ case " $* " in *" codecs "*|*" vdiag "*|"  ")      # H.264とAACの、短い試�
   [[ " $* " != *" vdiag "* ]] || ffmpeg -v error -y -i "$MP4" -c:v libx264 -profile:v baseline -bf 0 -refs 1 -pix_fmt yuv420p -g 30 -c:a copy -movflags +frag_keyframe+empty_moov+default_base_moof "${MP4%.mp4}.base.mp4"
   [[ " $* " != *" vdiag "* ]] || ffmpeg -v error -y -i "$MP4" -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 300k -c:a libopus "${MP4%.mp4}.webm";;
 esac
+case " $* " in *" dolby "*)      # 試験のページを作る。作れない物（AC-4と本物のDolby Vision）は、Chromiumのソースにある見本を使う
+  sudo apt-get install -y -q ffmpeg > /dev/null 2>&1; export CHECK="$HOME/codec-check.html" SAMPLES="$HOME/samples"; mkdir -p "$SAMPLES" "$HOME/chromium-data"; here="$(cd "$(dirname "$0")/.." && pwd)"
+  get() { curl -fsSL --retry 3 "https://raw.githubusercontent.com/chromium/chromium/162.0.8222.0/media/test/data/$1" -o "$2/$1" && ls -l "$2/$1"; }
+  get ac4-only-channel-based-coding-frag.mp4 "$HOME/chromium-data"; get glass-blowing2-dolby-vision-profile-8-1-frag.mp4 "$SAMPLES"; get glass-blowing2-dolby-vision-profile-5-frag.mp4 "$SAMPLES"; get noise-xhe-aac.mp4 "$SAMPLES"
+  python3 -I "$here/tests/codec-check/make.py" "$CHECK" "$HOME/chromium-data";;
+esac
 case " $* " in *" devtools "*|"  ") sudo apt-get install -y -q tesseract-ocr > /dev/null 2>&1;; esac      # 画面の写真から、メニューの文字を読む
 export NEW_APK="$apk" ABI="$abi" FROM_APK="${FROM_APK:-}"      # FROM_APKがあれば先に入れ、upgradeの試験で$apkを上書きする
 adb install --abi "$abi" "${FROM_APK:-$apk}" 2>&1 | tail -1; adb root > /dev/null; adb wait-for-device

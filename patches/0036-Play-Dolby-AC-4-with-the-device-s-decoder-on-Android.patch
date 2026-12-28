@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 12:55:26 +0000
+Subject: [PATCH 36/36] Play Dolby AC-4 with the device's decoder on Android
+
+Chromium can read AC-4 from MP4, but only Windows can decode it. Let Android
+report and use a device's audio/ac4 decoder, too. These decoders expect a sync
+header before each frame, which MP4 leaves out, so add it. Encrypted AC-4 stays
+unsupported.
+
+Needs enable_platform_ac4_audio.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ media/base/android/media_codec_bridge_impl.cc |  1 +
+ media/base/android/media_codec_util.cc        |  3 +
+ media/base/mime_util_internal.cc              |  2 +-
+ media/base/supported_types.cc                 |  6 +-
+ media/ffmpeg/ffmpeg_common.cc                 | 10 ++++
+ .../android/media_codec_audio_decoder.cc      | 60 +++++++++++++++++++
+ .../services/gpu_mojo_media_client_android.cc |  3 +
+ media/renderers/audio_renderer_impl.cc        |  1 +
+ 8 files changed, 83 insertions(+), 3 deletions(-)
+
+diff --git a/media/base/android/media_codec_bridge_impl.cc b/media/base/android/media_codec_bridge_impl.cc
+index a641d1f6a6..4e7625bf79 100644
+--- a/media/base/android/media_codec_bridge_impl.cc
++++ b/media/base/android/media_codec_bridge_impl.cc
+@@ -186,6 +186,7 @@ bool MediaCodecBridgeImpl::GetCodecSpecificDataForAudio(
+     }
+     case AudioCodec::kAC3:
+     case AudioCodec::kEAC3:
++    case AudioCodec::kAC4:
+     case AudioCodec::kDTS:
+     case AudioCodec::kDTSXP2:
+     case AudioCodec::kDTSE:
+diff --git a/media/base/android/media_codec_util.cc b/media/base/android/media_codec_util.cc
+index f3bbe0e334..1fc0facb95 100644
+--- a/media/base/android/media_codec_util.cc
++++ b/media/base/android/media_codec_util.cc
+@@ -39,6 +39,7 @@ constexpr char kVorbisMimeType[] = "audio/vorbis";
+ constexpr char kFLACMimeType[] = "audio/flac";
+ constexpr char kAc3MimeType[] = "audio/ac3";
+ constexpr char kEac3MimeType[] = "audio/eac3";
++constexpr char kAc4MimeType[] = "audio/ac4";
+ constexpr char kBitstreamAudioMimeType[] = "audio/raw";
+ constexpr char kAvcMimeType[] = "video/avc";
+ constexpr char kDolbyVisionMimeType[] = "video/dolby-vision";
+@@ -150,6 +151,8 @@ std::string MediaCodecUtil::CodecToAndroidMimeType(AudioCodec codec,
+       return kAc3MimeType;
+     case AudioCodec::kEAC3:
+       return kEac3MimeType;
++    case AudioCodec::kAC4:
++      return kAc4MimeType;
+     case AudioCodec::kDTS:
+       return kDtsMimeType;
+     case AudioCodec::kDTSE:
+diff --git a/media/base/mime_util_internal.cc b/media/base/mime_util_internal.cc
+index 402f2e6a79..5b0e819569 100644
+--- a/media/base/mime_util_internal.cc
++++ b/media/base/mime_util_internal.cc
+@@ -667,7 +667,7 @@ bool MimeUtil::IsCodecSupportedOnAndroid(Codec codec,
+ #endif
+ 
+     case AC4:
+-      return false;
++      return BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO);
+ 
+     case IAMF:
+       return !is_encrypted && IsIamfAudioDecodingSupported();
+diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
+index a59254473e..34def3c345 100644
+--- a/media/base/supported_types.cc
++++ b/media/base/supported_types.cc
+@@ -373,12 +373,14 @@ bool IsDecoderDtsSupported(const AudioType& type) {
+ 
+ bool IsDecoderDolbyAc4Supported(const AudioType& type) {
+ #if BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO) && \
+-    BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER) && BUILDFLAG(IS_WIN)
++    BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER) && \
++    (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID))
+   return GetSupplementalDecoderAudioTypeCache()->IsProfileSupported(type);
+ #else
+   return false;
+ #endif  // BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO) &&
+-        // BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER) && BUILDFLAG(IS_WIN)
++        // BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER) && (BUILDFLAG(IS_WIN) ||
++        // BUILDFLAG(IS_ANDROID))
+ }
+ 
+ bool IsEncoderH264BuiltInVideoType(const VideoType& type) {
+diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
+index 2db179d19d..d28e5cd34f 100644
+--- a/media/ffmpeg/ffmpeg_common.cc
++++ b/media/ffmpeg/ffmpeg_common.cc
+@@ -179,6 +179,10 @@ AudioCodec CodecIDToAudioCodec(AVCodecID codec_id) {
+     case AV_CODEC_ID_EAC3:
+       return AudioCodec::kEAC3;
+ #endif
++#if BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
++    case AV_CODEC_ID_AC4:
++      return AudioCodec::kAC4;
++#endif
+ #if BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
+     case AV_CODEC_ID_DTS:
+       return AudioCodec::kDTS;
+@@ -511,6 +515,12 @@ bool AVCodecContextToAudioDecoderConfig(const AVCodecContext* codec_context,
+ #else
+       NOTREACHED();
+ #endif
++#if BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
++    case AudioCodec::kAC4:
++      // Demuxed only, like AC3 above.
++      sample_format = kSampleFormatS16;
++      break;
++#endif
+ #if BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
+     case AudioCodec::kDTS:
+     case AudioCodec::kDTSE:
+diff --git a/media/filters/android/media_codec_audio_decoder.cc b/media/filters/android/media_codec_audio_decoder.cc
+index 58578819cf..4a9e93508c 100644
+--- a/media/filters/android/media_codec_audio_decoder.cc
++++ b/media/filters/android/media_codec_audio_decoder.cc
+@@ -4,9 +4,12 @@
+ 
+ #include "media/filters/android/media_codec_audio_decoder.h"
+ 
++#include <array>
+ #include <cmath>
+ #include <memory>
+ 
++#include "base/containers/heap_array.h"
++#include "base/containers/span.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+@@ -17,6 +20,7 @@
+ #include "media/base/android/media_codec_bridge_impl.h"
+ #include "media/base/android/media_codec_util.h"
+ #include "media/base/audio_timestamp_helper.h"
++#include "media/base/decoder_buffer.h"
+ #include "media/base/media_serializers.h"
+ #include "media/base/media_switches.h"
+ #include "media/base/status.h"
+@@ -27,6 +31,43 @@
+ 
+ namespace media {
+ 
++#if BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
++namespace {
++
++// MP4 stores raw AC-4 frames, while Android's decoders expect each one to start
++// with the sync header of ETSI TS 103 190-1, Annex G: the sync word for a frame
++// without CRC, 0xffff, and the size of the frame in 24 bits. Returns nullptr if
++// the size doesn't fit. Don't look for a header that is already there, since
++// the first bytes of a raw frame can have the same value.
++scoped_refptr<DecoderBuffer> AddAc4SyncHeader(const DecoderBuffer& frame) {
++  constexpr size_t kHeaderSize = 7;
++  const size_t size = frame.size();
++  if (size > 0xffffff) {
++    return nullptr;
++  }
++
++  const std::array<uint8_t, kHeaderSize> header = {
++      0xac,
++      0x40,
++      0xff,
++      0xff,
++      static_cast<uint8_t>(size >> 16),
++      static_cast<uint8_t>(size >> 8),
++      static_cast<uint8_t>(size)};
++  auto data = base::HeapArray<uint8_t>::Uninit(kHeaderSize + size);
++  data.first(kHeaderSize).copy_from(header);
++  data.subspan(kHeaderSize).copy_from(base::span(frame));
++
++  auto result = DecoderBuffer::FromArray(std::move(data));
++  result->set_timestamp(frame.timestamp());
++  result->set_duration(frame.duration());
++  result->set_is_key_frame(frame.is_key_frame());
++  return result;
++}
++
++}  // namespace
++#endif  // BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
++
+ MediaCodecAudioDecoder::MediaCodecAudioDecoder(
+     scoped_refptr<base::SequencedTaskRunner> task_runner)
+     : task_runner_(task_runner),
+@@ -119,6 +160,15 @@ void MediaCodecAudioDecoder::Initialize(const AudioDecoderConfig& config,
+       }
+       break;
+ 
++#if BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
++    case AudioCodec::kAC4:
++      // The sync header that Decode() adds isn't covered by the subsamples of
++      // an encrypted buffer. No key system offers AC-4 on Android anyway.
++      platform_codec_supported =
++          !config.is_encrypted() && MediaCodecUtil::CanDecode(config.codec());
++      break;
++#endif  // BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
++
+     case AudioCodec::kDTS:
+     case AudioCodec::kDTSXP2:
+     case AudioCodec::kDTSE:
+@@ -250,6 +300,16 @@ void MediaCodecAudioDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
+ 
+   DCHECK_EQ(state_, STATE_READY) << " unexpected state " << AsString(state_);
+ 
++#if BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
++  if (config_.codec() == AudioCodec::kAC4 && !buffer->end_of_stream()) {
++    buffer = AddAc4SyncHeader(*buffer);
++    if (!buffer) {
++      std::move(bound_decode_cb).Run(DecoderStatus::Codes::kInvalidArgument);
++      return;
++    }
++  }
++#endif  // BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
++
+   // AudioDecoder requires that "Only one decode may be in flight at any given
+   // time".
+   DCHECK(input_queue_.empty());
+diff --git a/media/mojo/services/gpu_mojo_media_client_android.cc b/media/mojo/services/gpu_mojo_media_client_android.cc
+index d1f4a55ed0..1b23c189b5 100644
+--- a/media/mojo/services/gpu_mojo_media_client_android.cc
++++ b/media/mojo/services/gpu_mojo_media_client_android.cc
+@@ -51,6 +51,9 @@ const SupportedAudioDecoderConfigs& GetDeviceOnlyAudioDecoderConfigs() {
+     add_if_decodable(AudioCodec::kAC3);
+     add_if_decodable(AudioCodec::kEAC3);
+ #endif
++#if BUILDFLAG(ENABLE_PLATFORM_AC4_AUDIO)
++    add_if_decodable(AudioCodec::kAC4);
++#endif
+ #if BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO)
+     add_if_decodable(AudioCodec::kDTS);
+     add_if_decodable(AudioCodec::kDTSXP2);
+diff --git a/media/renderers/audio_renderer_impl.cc b/media/renderers/audio_renderer_impl.cc
+index e5254df8a2..7ee801a26f 100644
+--- a/media/renderers/audio_renderer_impl.cc
++++ b/media/renderers/audio_renderer_impl.cc
+@@ -95,6 +95,7 @@ bool DeviceDecoderMayChangeOutput(AudioCodec codec) {
+   switch (codec) {
+     case AudioCodec::kAC3:
+     case AudioCodec::kEAC3:
++    case AudioCodec::kAC4:
+     case AudioCodec::kDTS:
+     case AudioCodec::kDTSXP2:
+     case AudioCodec::kDTSE:
