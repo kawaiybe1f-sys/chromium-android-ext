@@ -7,6 +7,7 @@ on:
       artifact: { description: 成果物の名前, default: ChromePublic-dist-arm64, required: true }
       measure: { description: 区画ごとの大きさも数える, type: boolean, default: false }
       keep: { description: 圧縮したAPKを成果物に残す, type: boolean, default: false }
+      unsigned: { description: "配る物の元にする、署名なしのAPK（ChromePublic-unsigned）を残す。この後に apk sign で署名する", type: boolean, default: false }
       emulator: { description: 仮想のスマホで導入後の容量も比べる（arm64の変換が落ちるので起動は調べられない）, type: boolean, default: false }
 
 permissions:
@@ -30,6 +31,7 @@ jobs:
         if: inputs.measure
         run: python3 -I scripts/apk_squeeze.py measure "$(find apk -name '*.apk')" so
       - name: 詰め直して、試験用（公開のデバッグ用）の鍵で署名する
+        if: "!inputs.unsigned"
         run: |
           f=$(find apk -name '*.apk'); mkdir out; cp "$f" out/base.apk
           for w in lib lib+dex; do scripts/apk-squeeze.sh "$f" "out/$w.apk" $w test-key; done
@@ -38,6 +40,17 @@ jobs:
       - if: inputs.keep
         uses: actions/upload-artifact@v7
         with: { name: ChromePublic-small-testkey, path: keep, retention-days: 3, compression-level: 0 }
+      - name: 署名なしのAPKを作り、署名できる形かを使い捨ての鍵で確かめる（試しに署名した物は残さない）
+        if: inputs.unsigned
+        run: |
+          f=$(find apk -name '*.apk'); mkdir unsigned; scripts/apk-squeeze.sh "$f" unsigned/ChromePublic-unsigned.apk
+          if "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify unsigned/ChromePublic-unsigned.apk > /dev/null 2>&1; then echo "::error::署名が残っている"; exit 1; fi; echo "署名がないことを確かめた"
+          p=throwaway-$RANDOM; t=$(mktemp -d); keytool -genkeypair -keystore "$t/k" -storetype PKCS12 -alias release -keyalg RSA -keysize 4096 -validity 36500 -dname CN=throwaway -storepass $p 2> /dev/null
+          KEYSTORE_B64=$(base64 -w0 "$t/k") KEYSTORE_PASSWORD=$p CERT_SHA256=$(keytool -list -v -keystore "$t/k" -storepass $p 2> /dev/null | sed -n 's/^.*SHA256: //p' | head -1) scripts/apk-sign.sh unsigned/ChromePublic-unsigned.apk "$t/s.apk" fresh
+          python3 -I scripts/apk_compare.py "$f" "$t/s.apk"; ls -l unsigned; rm -rf "$t"
+      - if: inputs.unsigned
+        uses: actions/upload-artifact@v7
+        with: { name: ChromePublic-unsigned, path: unsigned, retention-days: 3, compression-level: 0 }
       - name: 仮想のスマホで比べる
         if: inputs.emulator
         timeout-minutes: 35
