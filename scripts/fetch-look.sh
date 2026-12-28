@@ -8,7 +8,16 @@ TAG=162.0.8222.0; GIT=https://chromium.googlesource.com; R="${CR_ROOT:-/cr}"
 export DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0 PATH="$PATH:$R/depot_tools"
 t0=$SECONDS; last=$SECONDS; lap() { echo "工程 $1 | $((SECONDS-last))秒 | 通算 $((SECONDS-t0))秒"; last=$SECONDS; }
 rx() { awk '$2=="eth0:"||$1=="eth0:"{print $2}' /proc/net/dev; }
-mode="$1"; j=8; case "$mode" in jobs:*) j=${mode#jobs:} ;; esac
+mode="$1"
+if [[ "$mode" == code ]]; then     # 片付けの内訳と、部品を外す設定の読み方を見る
+  df -h / | tail -1
+  for d in /usr/share/dotnet /usr/share/swift /usr/share/miniconda /usr/local/lib/android /usr/local/.ghcup /opt/ghc /opt/az /opt/google /opt/microsoft /opt/hostedtoolcache /usr/local/share/powershell /usr/local/share/chromium /usr/local/share/boost /usr/local/julia* /home/linuxbrew /usr/lib/jvm; do
+    [[ -e $d ]] || continue; a=$(df -Bm --output=avail / | tail -1 | tr -dc 0-9); s=$(date +%s%N); sudo rm -rf "$d"; echo "$(( ($(date +%s%N)-s)/1000000 ))ms $(( $(df -Bm --output=avail / | tail -1 | tr -dc 0-9)-a ))MB $d"
+  done
+  s=$SECONDS; sudo docker system prune --all --force --volumes > /dev/null 2>&1 || true; echo "docker $((SECONDS-s))秒"; df -h / | tail -1
+  cd /tmp; git clone -q --depth 1 $GIT/chromium/tools/depot_tools.git dt; grep -n "custom_deps" dt/gclient.py; grep -n -A45 "class CipdDependency" dt/gclient.py; grep -n -A14 "def get_custom_deps" dt/gclient.py; grep -n -A60 "def _deps_to_objects" dt/gclient.py; exit 0
+fi
+j=8; case "$mode" in jobs:*) j=${mode#jobs:} ;; esac
 cd "$R"; echo "CPU: $(lscpu | sed -n 's/^Model name: *//p')"; n0=$(rx)
 net() { echo "  受信 $(( ($(rx)-n0)/1000000 ))MB"; n0=$(rx); }
 git clone -q $GIT/chromium/tools/depot_tools.git depot_tools; lap "depot_toolsの取得"; "$R/depot_tools/ensure_bootstrap" > /dev/null 2>&1; lap "depot_toolsの準備"; net
