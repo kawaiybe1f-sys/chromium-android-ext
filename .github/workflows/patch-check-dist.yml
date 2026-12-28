@@ -1,0 +1,58 @@
+# パッチを当てた全体を、NetBirdでつないだ複数のランナーで分散コンパイルして確かめる。
+# patch check（1台）の分散版。対象は既定で chrome_public_apk 全体。
+# 使う秘密は参加用の鍵 NETBIRD_SETUP_KEY だけ。同時に動くのは最大12台。
+name: patch check dist
+on:
+  workflow_dispatch:
+    inputs:
+      patches: { description: "patchesフォルダーのパッチを当てる", type: boolean, default: true }
+      profile: { description: "設定の組", type: choice, options: ["", debug, debug-arm, debug-x64, debug-api25, release], default: debug-api25 }
+      extra_args: { description: "GNに足す設定（; 区切り）", default: "" }
+      target: { description: "作る対象（空白区切り）", default: chrome_public_apk }
+      workers: { description: "作業役の候補（JSON）。ほかの実行と合わせて12台までにする", default: '["w0","w1","w2","w3","w4","w5","w6","w7","w8"]' }
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: patch-check-dist
+  cancel-in-progress: false
+
+jobs:
+  r1:
+    uses: ./.github/workflows/apk-dist-round.yml
+    with:
+      round: "1"
+      patches: ${{ inputs.patches }}
+      profile: ${{ inputs.profile }}
+      extra_args: ${{ inputs.extra_args }}
+      target: ${{ inputs.target }}
+      workers: ${{ inputs.workers }}
+    secrets: { NETBIRD_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
+  r2:
+    needs: r1
+    if: needs.r1.outputs.next != ''
+    uses: ./.github/workflows/apk-dist-round.yml
+    with:
+      round: "2"
+      restore_key: ${{ needs.r1.outputs.next }}
+      patches: ${{ inputs.patches }}
+      profile: ${{ inputs.profile }}
+      extra_args: ${{ inputs.extra_args }}
+      target: ${{ inputs.target }}
+      workers: ${{ inputs.workers }}
+    secrets: { NETBIRD_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
+  r3:
+    needs: r2
+    if: needs.r2.outputs.next != ''
+    uses: ./.github/workflows/apk-dist-round.yml
+    with:
+      round: "3"
+      restore_key: ${{ needs.r2.outputs.next }}
+      patches: ${{ inputs.patches }}
+      profile: ${{ inputs.profile }}
+      extra_args: ${{ inputs.extra_args }}
+      target: ${{ inputs.target }}
+      workers: ${{ inputs.workers }}
+    secrets: { NETBIRD_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
