@@ -25,6 +25,7 @@ if [[ "$mode" == mirror ]]; then     # 公式の写し（GitHub）から取る�
 fi
 if [[ "$mode" == rebuild* || "$mode" == fetch* || "$mode" == v8 ]]; then     # stage.sh の手順そのものを確かめる
   W=$GITHUB_WORKSPACE; mkdir -p "$R/logs"; bash -c 'while sleep 5; do echo "$(date +%T) $(awk "/eth0|ens|enp/{s+=\$2}END{printf \"%d\", s/1e6}" /proc/net/dev)MB $(df -Bm --output=used / | tail -1)MB $(cut -d" " -f1 /proc/loadavg) $(vmstat 1 2 | tail -1 | tr -s " " | cut -d" " -f10,11,14-18)"; done' > /tmp/mon.log & mon=$!
+  [[ "$mode" != fetch-full ]] || export CR_FULL_DEPS=1     # 省いた物もすべて取る
   GIT_TRACE2_EVENT="$R/logs/git2.log" bash "$W/scripts/stage.sh" fetch > /tmp/fetch.log 2>&1 || { tail -60 /tmp/fetch.log; exit 1; }
   echo "fetchの合計 $((SECONDS-t0))秒"; grep -E "^工程|  長かった|使用|^gn|Done|OS用" /tmp/fetch.log
   git -C "$R/src" log -1 --format=%H; grep -hoP '^\+\+\+ b/\K\S+' /tmp/all-patches/*.patch | sort -u > /tmp/want
