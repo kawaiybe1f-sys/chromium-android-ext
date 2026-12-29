@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 06:45:00 +0900
+Subject: [PATCH 58/58] Guard startup-path API 26-29 calls from audit
+
+UrlBar onTextChanged reaches AutofillManager (API 26) during
+inflation. Also guard audit candidates on startup paths:
+Window.setColorMode and View.setTooltipText and
+StorageManager.getUuidForPath/getCacheQuotaBytes (API 26),
+InputDevice.isEnabled (API 27) / isExternal (API 29), and
+PowerManager thermal status (API 29).
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+@@ -835,9 +835,11 @@
+         // the domain changes. We restore this behavior by mimicking the relevant part of
+         // TextView.notifyListeningManagersAfterTextChanged().
+         // https://cs.android.com/android/platform/superproject/+/5d123b67756dffcfdebdb936ab2de2b29c799321:frameworks/base/core/java/android/widget/TextView.java;l=10618;drc=master;bpv=0
+-        final AutofillManager afm = getContext().getSystemService(AutofillManager.class);
+-        if (afm != null) {
+-            afm.notifyValueChanged(this);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            final AutofillManager afm = getContext().getSystemService(AutofillManager.class);
++            if (afm != null) {
++                afm.notifyValueChanged(this);
++            }
+         }
+ 
+         limitDisplayableLength(/* updateExistingSpan= */ false);
+diff --git a/ui/android/java/src/org/chromium/ui/base/WindowAndroid.java b/ui/android/java/src/org/chromium/ui/base/WindowAndroid.java
+--- a/ui/android/java/src/org/chromium/ui/base/WindowAndroid.java
++++ b/ui/android/java/src/org/chromium/ui/base/WindowAndroid.java
+@@ -1597,7 +1597,7 @@
+                 enabled
+                         ? ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+                         : ActivityInfo.COLOR_MODE_DEFAULT;
+-        window.setColorMode(colorMode);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) window.setColorMode(colorMode);
+     }
+ 
+     private void recomputeSupportedRefreshRates() {
+diff --git a/ui/android/java/src/org/chromium/ui/base/ViewAndroidDelegate.java b/ui/android/java/src/org/chromium/ui/base/ViewAndroidDelegate.java
+--- a/ui/android/java/src/org/chromium/ui/base/ViewAndroidDelegate.java
++++ b/ui/android/java/src/org/chromium/ui/base/ViewAndroidDelegate.java
+@@ -172,7 +172,7 @@
+     public final void setContainerView(@Nullable ViewGroup containerView) {
+         ViewGroup oldContainerView = mContainerView;
+         if (oldContainerView != null) {
+-            oldContainerView.setTooltipText("");
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) oldContainerView.setTooltipText("");
+         }
+         mContainerView = containerView;
+         updateAnchorViews(oldContainerView);
+@@ -616,7 +616,9 @@
+     @CalledByNative
+     private void setTooltipText(@JniType("std::u16string") String text) {
+         View container = getContainerView();
+-        if (container != null) container.setTooltipText(text);
++        if (container != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) container.setTooltipText(text);
++        }
+     }
+ 
+     @CalledByNative
+@@ -633,7 +635,7 @@
+         if (container == null) return;
+ 
+         // Forward to Android system-default accessibility handler.
+-        container.setTooltipText(text);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) container.setTooltipText(text);
+         container.performAccessibilityAction(
+                 AccessibilityActionCompat.ACTION_SHOW_TOOLTIP.getId(), null);
+     }
+@@ -644,7 +646,7 @@
+         if (container == null) return;
+ 
+         // Forward to Android system-default accessibility handler.
+-        container.setTooltipText("");
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) container.setTooltipText("");
+         container.performAccessibilityAction(
+                 AccessibilityActionCompat.ACTION_HIDE_TOOLTIP.getId(), null);
+     }
+diff --git a/base/android/java/src/org/chromium/base/PowerMonitor.java b/base/android/java/src/org/chromium/base/PowerMonitor.java
+--- a/base/android/java/src/org/chromium/base/PowerMonitor.java
++++ b/base/android/java/src/org/chromium/base/PowerMonitor.java
+@@ -112,7 +112,7 @@
+                 powerConnectedFilter);
+ 
+         PowerManager powerManager = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+-        if (powerManager != null) {
++        if (powerManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+             powerManager.addThermalStatusListener(
+                     new PowerManager.OnThermalStatusChangedListener() {
+                         @Override
+@@ -308,7 +308,7 @@
+                 (PowerManager)
+                         ContextUtils.getApplicationContext()
+                                 .getSystemService(Context.POWER_SERVICE);
+-        if (powerManager == null) return -1;
++        if (powerManager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return -1;
+         return powerManager.getCurrentThermalStatus();
+     }
+ 
+diff --git a/base/android/java/src/org/chromium/base/PathUtils.java b/base/android/java/src/org/chromium/base/PathUtils.java
+--- a/base/android/java/src/org/chromium/base/PathUtils.java
++++ b/base/android/java/src/org/chromium/base/PathUtils.java
+@@ -379,6 +379,7 @@
+      */
+     @CalledByNative
+     public static long getCacheQuotaBytes() {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return -1;
+         try {
+             StorageManager storageManager =
+                     ContextUtils.getApplicationContext().getSystemService(StorageManager.class);
+diff --git a/ui/android/java/src/org/chromium/ui/events/devices/InputDeviceObserver.java b/ui/android/java/src/org/chromium/ui/events/devices/InputDeviceObserver.java
+--- a/ui/android/java/src/org/chromium/ui/events/devices/InputDeviceObserver.java
++++ b/ui/android/java/src/org/chromium/ui/events/devices/InputDeviceObserver.java
+@@ -7,6 +7,7 @@
+ import static org.chromium.build.NullUtil.assumeNonNull;
+ 
+ import android.content.Context;
++import android.os.Build;
+ import android.hardware.input.InputManager;
+ import android.hardware.input.InputManager.InputDeviceListener;
+ import android.view.InputDevice;
+@@ -125,7 +126,8 @@
+         } catch (RuntimeException e) {
+             // Swallow the exception. See crbug.com/781377.
+         }
+-        if (device == null || !device.isEnabled()) {
++        if (device == null
++                || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && !device.isEnabled())) {
+             return null;
+         }
+         return device;
+@@ -140,7 +142,7 @@
+         return new InputDeviceData(
+                 device.getId(),
+                 Objects.requireNonNullElse(device.getName(), ""),
+-                device.isExternal(),
++                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && device.isExternal(),
+                 device.isVirtual(),
+                 device.getVendorId(),
+                 device.getProductId(),
