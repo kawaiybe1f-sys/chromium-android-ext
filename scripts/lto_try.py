@@ -138,6 +138,7 @@ def link(pl, work, jobs, sec, index=""):
         a.append(x)
     lto = any("lto" in x for x in d["link"])
     if lto: a += [f"-Wl,--thinlto-jobs={jobs}", f"-Wl,--thinlto-cache-dir={cache}", "-Wl,--thinlto-cache-policy=prune_after=0s:cache_size=0%"]
+    a += shlex.split(os.environ.get("EXTRA_LD", ""))
     if index: a += ["-Wl,--thinlto-index-only", f"-Wl,--thinlto-prefix-replace=obj/;{work}/index/obj/"]
     rsp = os.path.join(work, "link.rsp"); open(rsp, "w").write("\n".join('"' + x.replace("\\", "\\\\").replace('"', '\\"') + '"' for x in a[1:]))
     print(f".o {use}個でリンクする。並列 {jobs}{'、全体の解析だけ' if index else ''}", flush=True)
@@ -159,7 +160,7 @@ def link(pl, work, jobs, sec, index=""):
         if el > float(sec): why = "時間切れ"; os.killpg(p.pid, signal.SIGKILL); p.wait()
     n = len([x for x in os.listdir(cache) if x.startswith("llvmcache-")])
     print(f"終了コード {p.returncode} {why}、{time.time()-t0:.0f}秒、変換済み {n}個。最大（GB）:", {k: (round(v, 2), f"{at[k]:.0f}秒") for k, v in pk.items()}, f"使える残りの最小 {low:.1f}GB")
-    print(open(log.name).read()[-3000:])
+    t = open(log.name, errors="replace").read(); n = len(re.findall("symbol ordering file: (?:no such|unable)", t)); n and print(f"並び順のファイルにあるが、使えない名前 {n}個"); print(t[-3000:] if p.returncode else t[-600:])
     return 0 if p.returncode == 0 else 1
 
 def secs(p):

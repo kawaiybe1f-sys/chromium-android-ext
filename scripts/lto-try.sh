@@ -50,6 +50,9 @@ link)
   rc=0; $T link /cr/plan.json /cr/link "$JOBS" "$2" || rc=$?; df -h /cr | tail -1; du -sh /cr/link/cache || true
   (( rc == 0 )) || exit $rc
   mkdir -p /cr/res; $B/llvm-strip /cr/link/libchrome.so -o /cr/res/libchrome.so; mkdir -p /tmp/now; unzip -q -o "$(find /cr/now -name '*.apk')" 'lib/*' -d /tmp/now; find /tmp/now -name '*.so' | xargs ls -l; $T size "$(find /tmp/now -name libchrome.so)" /cr/res/libchrome.so
+  if [[ "$LTO" != true ]]; then     # 並び順のファイルも足したリンク。使えない名前を数えるので、警告は出す
+    EXTRA_LD="-Wl,--symbol-ordering-file,$PWD/$P/orderfile.arm64.out" $T link /cr/plan.json /cr/link2 "$JOBS" 3000 && $B/llvm-strip /cr/link2/libchrome.so -o /cr/link2/s.so && $T size /cr/res/libchrome.so /cr/link2/s.so || true
+  fi
   ;;
 *) sed -n '2,8p' "$0"; exit 2;;
 esac
