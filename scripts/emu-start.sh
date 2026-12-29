@@ -3,14 +3,14 @@
 # 仮想のスマホはx86で、ARMの命令はAndroidが付属の仕組みで変換する。変換で落ちても、実機で落ちるとは限らない。
 set -uo pipefail
 apk="$1" img="$2" abi="$3" shots="$4"; p=org.chromium.chrome; mkdir -p "$shots"
-sudo apt-get install -y -q libpulse0 > /dev/null || { sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libpulse0 > /dev/null; }
+sudo apt-get update -q > /dev/null 2>&1; sudo apt-get install -y -q libpulse0 > /dev/null 2>&1 || echo 'libpulse0を入れられなかった（音なしで続ける）'
 export ANDROID_AVD_HOME="$HOME/avd" PATH="$PATH:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin"
 mkdir -p "$ANDROID_AVD_HOME"; sudo chmod 666 /dev/kvm
 sdkmanager --install emulator platform-tools "$img" < /dev/null 2>&1 | tr '\r' '\n' | grep -v '%' | tail -3      # 使用許諾は、ランナーに最初から入っている物だけを使う
 echo no | avdmanager create avd -n t -k "$img" --force > /dev/null || exit 1
 printf 'disk.dataPartition.size=6G\nhw.ramSize=4096\nhw.cpu.ncore=4\n' >> "$ANDROID_AVD_HOME/t.avd/config.ini"
 emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > emu.log 2>&1 &
-timeout 420 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done' || { tail -20 emu.log; exit 1; }
+timeout 900 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done' || { tail -20 emu.log; exit 1; }
 echo "Android $(adb shell getprop ro.build.version.release)、対応: $(adb shell getprop ro.product.cpu.abilist)"
 adb install --abi "$abi" "$apk" 2>&1 | tail -1; adb root > /dev/null; adb wait-for-device; adb logcat -c
 adb shell "echo '_ --disable-fre --no-first-run' > /data/local/tmp/chrome-command-line"
