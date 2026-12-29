@@ -28,6 +28,7 @@ jobs:
   compile:
     name: 作る ${{ matrix.i }}
     needs: conf
+    if: "!fromJSON(needs.conf.outputs.c).from_run"     # 前の実行で作った物を使うときは作らない
     env: { LTO: "${{ fromJSON(needs.conf.outputs.c).lto }}", PGO: "${{ fromJSON(needs.conf.outputs.c).pgo }}", ORDER: "${{ fromJSON(needs.conf.outputs.c).order }}", PERCENT: "${{ fromJSON(needs.conf.outputs.c).percent }}", JOBS: "${{ fromJSON(needs.conf.outputs.c).jobs }}", MATCH: "${{ fromJSON(needs.conf.outputs.c).match }}", SHARDS: "${{ toJSON(fromJSON(needs.conf.outputs.c).shards) }}", LINK_SECONDS: "${{ fromJSON(needs.conf.outputs.c).link_seconds }}" }
     runs-on: ubuntu-24.04
     timeout-minutes: 355
@@ -56,7 +57,7 @@ jobs:
   link:
     name: リンクする
     needs: [conf, compile]
-    if: fromJSON(needs.conf.outputs.c).percent == 100
+    if: "!cancelled() && fromJSON(needs.conf.outputs.c).percent == 100 && (needs.compile.result == 'success' || fromJSON(needs.conf.outputs.c).from_run)"
     env: { LTO: "${{ fromJSON(needs.conf.outputs.c).lto }}", PGO: "${{ fromJSON(needs.conf.outputs.c).pgo }}", ORDER: "${{ fromJSON(needs.conf.outputs.c).order }}", PERCENT: "${{ fromJSON(needs.conf.outputs.c).percent }}", JOBS: "${{ fromJSON(needs.conf.outputs.c).jobs }}", MATCH: "${{ fromJSON(needs.conf.outputs.c).match }}", SHARDS: "${{ toJSON(fromJSON(needs.conf.outputs.c).shards) }}", LINK_SECONDS: "${{ fromJSON(needs.conf.outputs.c).link_seconds }}" }
     runs-on: ubuntu-24.04
     timeout-minutes: 355
@@ -68,11 +69,12 @@ jobs:
       - run: scripts/lto-try.sh profiles
       - run: scripts/lto-try.sh prepare
       - uses: actions/download-artifact@v8
-        with: { pattern: "lto-*", path: /cr/dl, merge-multiple: true }
+        with: { pattern: "lto-[0-9r]*", path: /cr/dl, merge-multiple: true, run-id: "${{ fromJSON(needs.conf.outputs.c).from_run || github.run_id }}", github-token: "${{ github.token }}" }
       - run: for f in /cr/dl/*.tar.zst; do zstd -dc "$f" | tar -xf - -C /cr/src/out/New; rm "$f"; done; df -h /cr
       - name: 比べるための、今のリリース版（1229-36）
         uses: actions/download-artifact@v8
         with: { name: ChromePublic-signed-arm64-1229-36, path: /cr/now, run-id: "52339577515", github-token: "${{ github.token }}" }
+      - run: scripts/lto-try.sh more
       - run: scripts/lto-try.sh link "$LINK_SECONDS"
       - if: failure()     # 時間切れのとき、できた分を次に使えるように残す
         run: "[[ ! -d /cr/link/cache ]] || { mkdir -p /cr/keep; tar -C /cr/link -cf - cache | zstd -q -3 -T0 > /cr/keep/cache.tar.zst; ls -l /cr/keep; }"

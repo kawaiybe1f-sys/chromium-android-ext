@@ -3,6 +3,7 @@
 #   lto-try.sh prepare              設定を作り、作る .o を決める（stage.sh fetch の後に）。out/Stock=今のリリース、out/New=今回、out/Pgo=PGOだけ
 #   lto-try.sh profiles             プロファイルがあるか、V8の組み込み関数用の物を取れるかを調べる
 #   lto-try.sh build <番号|rest> <秒>   自分の分を作る。rest はRustやアセンブラなど
+#   lto-try.sh more                 リンクの前に、まだ足りない物（Rustの標準ライブラリなど）を作る
 #   lto-try.sh compare <個数>       同じファイルを、今のリリースの設定とPGOだけの設定でも作り、大きさと時間を比べる
 #   lto-try.sh link <秒>            退避用の場所を足してからリンクする
 set -euo pipefail
@@ -39,6 +40,11 @@ build)
   # 運ぶ物: 自分の分だけ。まだ無い物があれば止まる
   mkdir -p /cr/up; printf '%s\n' "${o[@]}" | ( cd out/New; tar --verbatim-files-from -T - -chf - ) | zstd -q -3 -T0 > "/cr/up/lto-$2.tar.zst"; ls -l /cr/up; exit $rc
   ;;
+more)
+  mapfile -t o < <($T missing /cr/plan.json); echo "足りない入力 ${#o[@]}個: ${o[*]:0:3}"; [[ -n "${o[0]:-}" ]] || exit 0
+  t=$(date +%s); $S ninja -C out/New -offline "${o[@]}" > /tmp/b.log 2>&1 || { tr '\r' '\n' < /tmp/b.log | tail -40 | cut -c1-400; exit 1; }
+  echo "$(( $(date +%s) - t ))秒"; python3 -I "$H/dist.py" stats out/New/siso_metrics.json | head -6 || true; echo "まだ足りない:"; $T missing /cr/plan.json
+  ;;
 compare)
   $T list /cr/plan.json 0 "$n" > /tmp/o.txt
   for a in 今のリリース PGOだけ; do echo "== $a"; $T compile /cr/plan.json "/cr/alt/$a" 0 "$n" 5400 "$a" || true; ( cd "/cr/alt/$a"; python3 -I "$H/obj_size.py" save /tmp/o.txt "/tmp/$a.json" ); done
@@ -54,5 +60,5 @@ link)
     EXTRA_LD="-Wl,--symbol-ordering-file,$PWD/$P/orderfile.arm64.out" $T link /cr/plan.json /cr/link2 "$JOBS" 3000 && $B/llvm-strip /cr/link2/libchrome.so -o /cr/link2/s.so && $T size /cr/res/libchrome.so /cr/link2/s.so || true
   fi
   ;;
-*) sed -n '2,8p' "$0"; exit 2;;
+*) sed -n '2,9p' "$0"; exit 2;;
 esac

@@ -1,6 +1,7 @@
 """PGOとThinLTOの試し。libchrome.so に入る物だけを作ってリンクする。APKは作らない。
   lto_try.py plan <gnの出力> <割合%> <計画.json> [<名前>=<別のgnの出力>...]   作る .o と、リンクの命令を決める
   lto_try.py list <計画.json> <番号|rest> <総数>                自分の台が作る物の一覧
+  lto_try.py missing <計画.json>                               リンクの前に、足りない入力を挙げる
   lto_try.py compile <計画.json> <置き場> <番号> <総数> <秒> [<名前>]   同じファイルを別の設定で作る（大きさと時間を比べるため）
   lto_try.py match <計画.json> <個数> [<パッチのファイル一覧>]   プロファイルが今のソースとどれだけ合うかを数える
   lto_try.py link <計画.json> <作業場所> <並列> <秒> [index]     リンクし、メモリーと時間を測る（index は全体の解析だけ）
@@ -61,6 +62,11 @@ def plan(gen, pct, dst, *others):
 def list_(pl, i, n):
     """この番号の台が作る物。rest はC/C++以外"""
     d = json.load(open(pl)); print("\n".join(d["rest"] if i == "rest" else [o for o in d["cc"] if h("s" + o) % int(n) == int(i)]))
+
+def missing(pl):
+    """リンクの命令に出てくるのに、まだ無い物（Rustの標準ライブラリなど）"""
+    d = json.load(open(pl)); os.chdir(d["out"]); r = {x for i, x in enumerate(d["link"]) if i and not x.startswith("-") and d["link"][i - 1] != "-o" and not os.path.exists(x)}
+    print("\n".join(sorted(map(os.path.normpath, r))))
 
 def one(o, a, dst, extra=()):
     a = list(a); i = a.index("-o"); a[i + 1] = os.path.join(dst, o)
@@ -175,4 +181,4 @@ def size(x, y):
     print(f"ファイル {len(ba)/1e6:.1f} → {len(bb)/1e6:.1f}MB、圧縮（zlib 9）{z[0]/1e6:.1f} → {z[1]/1e6:.1f}MB（{(z[1]-z[0])/1e6:+.1f}MB）")
 
 if __name__ == "__main__":
-    c, *a = sys.argv[1:]; sys.exit({"plan": plan, "list": list_, "compile": compile_, "match": match, "link": link, "size": size}[c](*a))
+    c, *a = sys.argv[1:]; sys.exit({"plan": plan, "list": list_, "missing": missing, "compile": compile_, "match": match, "link": link, "size": size}[c](*a))
