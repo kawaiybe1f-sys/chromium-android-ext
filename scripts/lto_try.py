@@ -41,13 +41,14 @@ def plan(gen, pct, dst, *others):
             if NAME not in x: rest.add(os.path.normpath(m[1]))
         link.append(x)
     objs = [o for o in objs if not (o in seen or seen.add(o))]
-    def cmds(g):
+    want = lambda o: h(o) % 10000 < float(pct) * 100
+    def cmds(g):                                # shlexは遅いので、作る分だけに使う
         r = {}
         for c in json.load(open(os.path.join(g, "compile_commands.json"))):
-            a = shlex.split(c["command"])
-            if "-o" in a and (o := os.path.normpath(a[a.index("-o") + 1])) in seen: r[o] = (os.path.normpath(c["file"]), a)
+            m = re.search(r" -o (\S+)", c["command"]); o = m and os.path.normpath(m[1])
+            if o in seen: r[o] = (os.path.normpath(c["file"]), shlex.split(c["command"]) if want(o) else None)
         return r
-    cc = cmds(gen); rest |= {o for o in objs if o not in cc}; pick = sorted(o for o in cc if h(o) % 10000 < float(pct) * 100)
+    cc = cmds(gen); rest |= {o for o in objs if o not in cc}; pick = sorted(o for o in cc if want(o))
     d = {"out": os.path.abspath(gen), "link": link, "all": len(objs), "ncc": len(cc), "rest": sorted(rest), "cc": {o: cc[o] for o in pick}, "alt": {}}
     for x in others:
         n, g = x.split("="); c = cmds(g); d["alt"][n] = {o: c[o] for o in pick if o in c}
