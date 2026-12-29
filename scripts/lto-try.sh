@@ -9,7 +9,7 @@ set -euo pipefail
 H="$(cd "$(dirname "$0")" && pwd)"; cd /cr/src; export PATH="$PATH:/cr/depot_tools" DEPOT_TOOLS_UPDATE=0
 export NINJA=$PWD/third_party/ninja/ninja; B=$PWD/third_party/llvm-build/Release+Asserts/bin
 P=chrome/android/orderfiles/arm64; T="python3 -I $H/lto_try.py"; S=third_party/siso/cipd/siso
-n=$(python3 -I -c 'import json,os; print(len(json.loads(os.environ["SHARDS"])))')
+n=$(python3 -I -c 'import json,os; print(sum(x != "rest" for x in json.loads(os.environ["SHARDS"])))')
 conf() {      # $1=出力 $2=LTO $3=PGO
   mkdir -p "out/$1"; grep -vE '^(use_thin_lto|chrome_pgo_phase|chrome_orderfile_path) *=' out/Stock/args.gn > "out/$1/args.gn"
   { echo "use_thin_lto = $2"; echo "chrome_pgo_phase = $([[ "$3" == true ]] && echo 2 || echo 0)"
