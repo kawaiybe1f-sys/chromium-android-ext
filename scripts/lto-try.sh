@@ -46,10 +46,10 @@ compare)
   ;;
 link)
   sudo swapoff -a || true; sudo fallocate -l 16G /cr/swap; sudo chmod 600 /cr/swap; sudo mkswap /cr/swap > /dev/null; sudo swapon /cr/swap; free -m; nproc; df -h /cr | tail -1
-  if [[ "$LTO" == true ]]; then $T link /cr/plan.json /cr/index "$JOBS" 5400 index || echo "全体の解析だけでも終わらない"; rm -rf /cr/index; fi
+  if [[ "$LTO" == true ]]; then $T link /cr/plan.json /cr/index "$JOBS" 2400 index || echo "全体の解析だけでも終わらない"; rm -rf /cr/index; fi
   rc=0; $T link /cr/plan.json /cr/link "$JOBS" "$2" || rc=$?; df -h /cr | tail -1; du -sh /cr/link/cache || true
   (( rc == 0 )) || exit $rc
-  mkdir -p /cr/res; $B/llvm-strip /cr/link/libchrome.so -o /cr/res/libchrome.so; $T size /cr/res/libchrome.so /cr/res/libchrome.so
+  mkdir -p /cr/res; $B/llvm-strip /cr/link/libchrome.so -o /cr/res/libchrome.so; mkdir -p /tmp/now; unzip -q -o "$(find /cr/now -name '*.apk')" 'lib/*' -d /tmp/now; find /tmp/now -name '*.so' | xargs ls -l; $T size "$(find /tmp/now -name libchrome.so)" /cr/res/libchrome.so
   ;;
 *) sed -n '2,8p' "$0"; exit 2;;
 esac

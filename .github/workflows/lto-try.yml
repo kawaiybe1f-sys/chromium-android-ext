@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   CR_ROOT: /cr
@@ -69,6 +70,14 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { pattern: "lto-*", path: /cr/dl, merge-multiple: true }
       - run: for f in /cr/dl/*.tar.zst; do zstd -dc "$f" | tar -xf - -C /cr/src/out/New; rm "$f"; done; df -h /cr
+      - name: 比べるための、今のリリース版（1229-36）
+        uses: actions/download-artifact@v8
+        with: { name: ChromePublic-signed-arm64-1229-36, path: /cr/now, run-id: "52339577515", github-token: "${{ github.token }}" }
       - run: scripts/lto-try.sh link "$LINK_SECONDS"
+      - if: failure()     # 時間切れのとき、できた分を次に使えるように残す
+        run: "[[ ! -d /cr/link/cache ]] || { mkdir -p /cr/keep; tar -C /cr/link -cf - cache | zstd -q -3 -T0 > /cr/keep/cache.tar.zst; ls -l /cr/keep; }"
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with: { name: lto-cache, path: /cr/keep, retention-days: 1, compression-level: 0, if-no-files-found: ignore }
       - uses: actions/upload-artifact@v7
         with: { name: "lto-result", path: /cr/res, retention-days: 3 }
