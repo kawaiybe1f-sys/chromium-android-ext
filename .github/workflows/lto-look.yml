@@ -1,0 +1,17 @@
+# 使える途中経過が残っているかだけを見る（読み込まない）。枝 lto-pgo の lto-look.json を送ると動く。
+name: lto look
+on:
+  push: { branches: [lto-pgo], paths: [lto-look.json] }
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: { k: [apk-one-state-52326700723-1, apk-one-state-52156073151-1, apk-one-state-52075078721-1, apk-dist-state-51999636887-1-r1-end, apk-one-state-52065221646-1, apk-one-state-51999628934-1, apk-dist-results-162.0.8222.0-] }
+    steps:
+      - id: c
+        uses: actions/cache/restore@v5
+        with: { path: /cr/pack, key: "${{ matrix.k }}", restore-keys: "${{ matrix.k }}", lookup-only: true }
+      - run: echo "RESULT ${{ matrix.k }} -> ${{ steps.c.outputs.cache-matched-key }}"
