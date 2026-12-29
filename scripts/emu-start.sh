@@ -20,7 +20,7 @@ for i in $(seq 1 12); do sleep 10; adb shell ls -l /data/local/tmp/chrome.apk 2>
 wait $pushpid; echo "送った: $?"
 timeout 1800 adb shell pm install -r -d -g --abi "$abi" /data/local/tmp/chrome.apk 2>&1 | tail -3; echo "入れた: $?"; adb root > /dev/null; adb wait-for-device; adb logcat -c
 adb shell "echo '_ --disable-fre --no-first-run' > /data/local/tmp/chrome-command-line"
-adb shell am start -W -n $p/com.google.android.apps.chrome.Main -a android.intent.action.VIEW -d "data:text/html,\<h1\>HELLO\</h1\>" | grep -E 'Status|TotalTime|LaunchState'
+timeout 60 adb shell am start -W -n $p/com.google.android.apps.chrome.Main -a android.intent.action.VIEW -d "data:text/html,\<h1\>HELLO\</h1\>" | grep -E 'Status|TotalTime|LaunchState'
 ok=0; for i in 1 2 3 4 5 6; do sleep 10; n=$(adb shell ps -A -o NAME | grep -c "$p"); echo "$((i*10))秒後のプロセス: $n"; (( n > 0 )) && ok=$((ok+1)); done
 adb exec-out screencap -p > "$shots/start.png"
 adb logcat -d | grep -iE "FATAL|Fatal signal|UnsatisfiedLink|$p.*died|dlopen failed|Displayed $p" | head -8 | cut -c1-220
