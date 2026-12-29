@@ -8,11 +8,14 @@ export ANDROID_AVD_HOME="$HOME/avd" PATH="$PATH:$ANDROID_HOME/platform-tools:$AN
 mkdir -p "$ANDROID_AVD_HOME"; sudo chmod 666 /dev/kvm
 sdkmanager --install emulator platform-tools "$img" < /dev/null 2>&1 | tr '\r' '\n' | grep -v '%' | tail -3      # 使用許諾は、ランナーに最初から入っている物だけを使う
 echo no | avdmanager create avd -n t -k "$img" --force > /dev/null || exit 1
-printf 'disk.dataPartition.size=6G\nhw.ramSize=4096\nhw.cpu.ncore=4\n' >> "$ANDROID_AVD_HOME/t.avd/config.ini"
+printf 'disk.dataPartition.size=12G\nhw.ramSize=8192\nhw.cpu.ncore=4\n' >> "$ANDROID_AVD_HOME/t.avd/config.ini"
 emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > emu.log 2>&1 &
 timeout 900 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done' || { tail -20 emu.log; exit 1; }
 echo "Android $(adb shell getprop ro.build.version.release)、対応: $(adb shell getprop ro.product.cpu.abilist)"
-echo "APKを入れる: $(du -h "$apk" | cut -f1)"; timeout 1200 adb install --abi "$abi" "$apk" 2>&1 | tail -3; echo "入れた: $?"; adb root > /dev/null; adb wait-for-device; adb logcat -c
+echo "APKを入れる: $(du -h "$apk" | cut -f1)"
+adb shell settings put global verifier_verify_adb_installs 0; adb shell settings put global package_verifier_enable 0
+timeout 600 adb push "$apk" /data/local/tmp/chrome.apk 2>&1 | tail -1; echo "送った: $?"
+timeout 1800 adb shell pm install -r -d -g --abi "$abi" /data/local/tmp/chrome.apk 2>&1 | tail -3; echo "入れた: $?"; adb root > /dev/null; adb wait-for-device; adb logcat -c
 adb shell "echo '_ --disable-fre --no-first-run' > /data/local/tmp/chrome-command-line"
 adb shell am start -W -n $p/com.google.android.apps.chrome.Main -a android.intent.action.VIEW -d "data:text/html,\<h1\>HELLO\</h1\>" | grep -E 'Status|TotalTime|LaunchState'
 ok=0; for i in 1 2 3 4 5 6; do sleep 10; n=$(adb shell ps -A -o NAME | grep -c "$p"); echo "$((i*10))秒後のプロセス: $n"; (( n > 0 )) && ok=$((ok+1)); done
