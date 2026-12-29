@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 21:45:00 +0900
+Subject: [PATCH 51/51] Fix timeout null, guard LocalDate/NotificationChannel
+
+Patch 0049 missed a delegating constructor passing null for the new
+long timeout. Fourth lint run: java.time.LocalDate and
+NotificationChannel.getId are API 26; guard them.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/AccountManagedStatusFinder.java b/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/AccountManagedStatusFinder.java
+--- a/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/AccountManagedStatusFinder.java
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/AccountManagedStatusFinder.java
+@@ -37,7 +37,7 @@
+             IdentityManager identityManager,
+             CoreAccountInfo account,
+             Callback<Integer> asyncCallback) {
+-        this(identityManager, account, asyncCallback, null);
++        this(identityManager, account, asyncCallback, -1);
+     }
+ 
+     /**
+diff --git a/components/autofill/android/java/src/org/chromium/components/autofill/autofill_ai/AttributeInstance.java b/components/autofill/android/java/src/org/chromium/components/autofill/autofill_ai/AttributeInstance.java
+--- a/components/autofill/android/java/src/org/chromium/components/autofill/autofill_ai/AttributeInstance.java
++++ b/components/autofill/android/java/src/org/chromium/components/autofill/autofill_ai/AttributeInstance.java
+@@ -5,6 +5,7 @@
+ package org.chromium.components.autofill.autofill_ai;
+ 
+ import android.text.TextUtils;
++import android.os.Build;
+ 
+ import org.jni_zero.CalledByNative;
+ import org.jni_zero.JNINamespace;
+@@ -74,7 +75,10 @@
+ 
+         private @Nullable LocalDate parseDate(
+                 @Nullable String day, @Nullable String month, @Nullable String year) {
+-            if (TextUtils.isEmpty(day) || TextUtils.isEmpty(month) || TextUtils.isEmpty(year)) {
++            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O
++                    || TextUtils.isEmpty(day)
++                    || TextUtils.isEmpty(month)
++                    || TextUtils.isEmpty(year)) {
+                 return null;
+             }
+             try {
+@@ -86,7 +90,7 @@
+         }
+ 
+         private @Nullable LocalDate parseDate(String date) {
+-            if (TextUtils.isEmpty(date)) {
++            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || TextUtils.isEmpty(date)) {
+                 return null;
+             }
+             try {
+@@ -98,15 +102,21 @@
+         }
+ 
+         public String getDay() {
+-            return mDate != null ? Integer.toString(mDate.getDayOfMonth()) : "";
++            return mDate != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
++                    ? Integer.toString(mDate.getDayOfMonth())
++                    : "";
+         }
+ 
+         public String getMonth() {
+-            return mDate != null ? Integer.toString(mDate.getMonthValue()) : "";
++            return mDate != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
++                    ? Integer.toString(mDate.getMonthValue())
++                    : "";
+         }
+ 
+         public String getYear() {
+-            return mDate != null ? Integer.toString(mDate.getYear()) : "";
++            return mDate != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
++                    ? Integer.toString(mDate.getYear())
++                    : "";
+         }
+ 
+         public @Nullable LocalDate getDate() {
+diff --git a/components/browser_ui/notifications/android/java/src/org/chromium/components/browser_ui/notifications/AsyncNotificationManagerProxyImpl.java b/components/browser_ui/notifications/android/java/src/org/chromium/components/browser_ui/notifications/AsyncNotificationManagerProxyImpl.java
+--- a/components/browser_ui/notifications/android/java/src/org/chromium/components/browser_ui/notifications/AsyncNotificationManagerProxyImpl.java
++++ b/components/browser_ui/notifications/android/java/src/org/chromium/components/browser_ui/notifications/AsyncNotificationManagerProxyImpl.java
+@@ -5,6 +5,7 @@
+ package org.chromium.components.browser_ui.notifications;
+ 
+ import android.app.NotificationChannel;
++import android.os.Build;
+ import android.app.NotificationChannelGroup;
+ 
+ import androidx.core.app.NotificationManagerCompat;
+@@ -125,6 +126,7 @@
+         runRunnable(
+                 "AsyncNotificationManagerProxyImpl.deleteAllNotificationChannels",
+                 () -> {
++                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+                     for (NotificationChannel channel :
+                             mNotificationManager.getNotificationChannels()) {
+                         if (func.apply(channel.getId())) {
