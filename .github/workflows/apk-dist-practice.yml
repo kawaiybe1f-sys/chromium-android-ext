@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       lose: { description: "yesなら、作業役の1台が途中で急にいなくなる（3台以上そろったとき）", default: "yes" }
+      profile: { description: "設定の組（空なら変更なしの設定）。releaseならパッチも当てる", type: choice, options: ["", debug, release], default: "" }
       restore_key: { description: "2回目だけを練習するときの、途中経過の名前", default: "" }
 
 permissions:
@@ -25,9 +26,11 @@ jobs:
       servers: '["s0","s1"]'
       workers: '["w0","w1","w2","w3","w4"]'
       min_workers: "2"
-      part_seconds: "240"
-      stop_after: "1800"
+      part_seconds: ${{ inputs.profile != '' && '1700' || '240' }}
+      stop_after: ${{ inputs.profile != '' && '3600' || '1800' }}
       lose: ${{ inputs.lose }}
+      profile: ${{ inputs.profile }}
+      patches: ${{ inputs.profile != '' }}
     secrets: { NETBIRD_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }
   r2:
     needs: r1
@@ -40,5 +43,7 @@ jobs:
       workers: '["w0","w1","w2","w3","w4"]'
       min_workers: "2"
       part_seconds: "1500"
+      profile: ${{ inputs.profile }}
+      patches: ${{ inputs.profile != '' }}
       restore_key: ${{ inputs.restore_key || needs.r1.outputs.next }}
     secrets: { NETBIRD_SETUP_KEY: "${{ secrets.NETBIRD_SETUP_KEY }}" }

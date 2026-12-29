@@ -1,9 +1,10 @@
 # リリース用: 全言語、APKファイル200MB以下。できたAPKは apk-squeeze.sh で圧縮する
 enable_desktop_android_extensions = true
 is_official_build = true
-# LTOはリンク1つに20GBほど要り、16GBのランナーでは動かない見込み。PGOは使わない
-use_thin_lto = false
-chrome_pgo_phase = 0
+# PGOとThinLTO（arm64の公式ビルドの既定と同じ）。プロファイルは stage.sh の pgo_profiles が用意する。
+# libchrome.so のリンクは、4コア16GBの機械で26分、メモリーは最大4.6GB（2026年12月29日の実測）
+use_thin_lto = true
+chrome_pgo_phase = 2
 clang_use_default_sample_profile = false
 # スタックをたどる表を外す（落ちた場所の記録が読みにくくなる）
 exclude_unwind_tables = true

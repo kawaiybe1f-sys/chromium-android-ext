@@ -140,6 +140,7 @@ G
   os_deps
   lap "OS用の部品"
   ( cd src && gclient runhooks )
+  pgo_profiles
   lap "追加の取得と設定"
   size "追加部品の取得後"
 
@@ -172,6 +173,20 @@ G
     ( cd "$SRC" && gn gen "out/$OUT_NAME" )
   fi
   size "ビルド開始前"
+}
+
+# リリースの設定（PGO）で使うプロファイル。arm64の物は、依存部品と一緒に入っている。
+# DEPSの checkout_pgo_profiles と同じ取り方で、使う2つだけを取る: V8の組み込み関数用と、gn genが読むarm32用
+pgo_profiles() {
+  [[ "${CR_PROFILE:-}" == release ]] || return 0
+  cd "$SRC"; local f
+  python3 v8/tools/builtins-pgo/download_profiles.py download --depot-tools third_party/depot_tools --check-v8-revision --quiet
+  python3 tools/update_pgo_profiles.py --target=android-arm32 update --gs-url-base=chromium-optimization-profiles/pgo_profiles
+  for f in chrome/android/orderfiles/arm64/pgo_profile.arm64.profdata v8/tools/builtins-pgo/profiles/x64.profile "chrome/build/pgo_profiles/$(cat chrome/build/android-arm32.pgo.txt)"; do
+    [[ -s "$f" ]] || { echo "プロファイルがない: $f" >&2; exit 1; }
+    sha256sum "$f"
+  done
+  cd "$ROOT"
 }
 
 # 本体を取り、gclientが仮のDEPSを読み終えてから（部品を取り始めてから）、src に展開する
