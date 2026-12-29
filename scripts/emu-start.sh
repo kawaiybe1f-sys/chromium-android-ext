@@ -13,8 +13,8 @@ emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no
 timeout 900 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done' || { tail -20 emu.log; exit 1; }
 echo "Android $(adb shell getprop ro.build.version.release)、対応: $(adb shell getprop ro.product.cpu.abilist)"
 echo "APKを入れる: $(du -h "$apk" | cut -f1)"
-adb shell settings put global verifier_verify_adb_installs 0; adb shell settings put global package_verifier_enable 0; adb shell setprop pm.dexopt.install verify; adb shell setprop pm.dexopt.first-boot verify
-adb shell df /data /data/local/tmp; adb shell ls -la /data/local/tmp
+echo 設定; timeout 60 adb shell settings put global verifier_verify_adb_installs 0; echo "設定1: $?"; timeout 60 adb shell setprop pm.dexopt.install verify; echo "設定2: $?"
+echo 空き; timeout 60 adb shell df /data; echo "空き: $?"
 timeout 120 adb push "$apk" /data/local/tmp/chrome.apk & pushpid=$!
 for i in $(seq 1 12); do sleep 10; adb shell ls -l /data/local/tmp/chrome.apk 2>/dev/null; kill -0 $pushpid 2>/dev/null || break; done
 wait $pushpid; echo "送った: $?"
