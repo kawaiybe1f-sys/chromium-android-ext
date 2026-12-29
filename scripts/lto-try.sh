@@ -14,7 +14,7 @@ conf() {      # $1=出力 $2=LTO $3=PGO
   mkdir -p "out/$1"; grep -vE '^(use_thin_lto|chrome_pgo_phase|chrome_orderfile_path) *=' out/Stock/args.gn > "out/$1/args.gn"
   { echo "use_thin_lto = $2"; echo "chrome_pgo_phase = $([[ "$3" == true ]] && echo 2 || echo 0)"
     if [[ "$ORDER" == true ]]; then echo "chrome_orderfile_path = \"//$P/orderfile.arm64.out\""; fi; } | tee -a "out/$1/args.gn"
-  gn gen "out/$1" --export-compile-commands | tail -2
+  gn gen "out/$1" --export-compile-commands > /tmp/gen.log 2>&1 || { cat /tmp/gen.log; exit 1; }; tail -2 /tmp/gen.log
 }
 case "$1" in
 prepare)
