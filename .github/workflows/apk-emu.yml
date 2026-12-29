@@ -29,7 +29,15 @@ jobs:
         with: { name: "${{ inputs.artifact }}", path: apk, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
       - if: inputs.upterm
         env: { IMG: "${{ matrix.image }}", ABI: "${{ inputs.abi }}" }
-        run: scripts/upterm-host.sh
+        run: |
+          scripts/upterm-host.sh &
+          for i in $(seq 1 60); do [ -s session.json ] && break; sleep 5; done
+          cat session.json
+      - if: inputs.upterm
+        uses: actions/upload-artifact@v7
+        with: { name: upterm-session, path: session.json, retention-days: 1 }
+      - if: inputs.upterm
+        run: for i in $(seq 1 330); do [ -e /tmp/upterm-done ] && break; sleep 10; done; echo done
       - if: ${{ !inputs.upterm }}
         run: scripts/emu-start.sh "$(find apk -name '*.apk')" "system-images;${{ matrix.image }}" ${{ inputs.abi }} shots
       - id: n
