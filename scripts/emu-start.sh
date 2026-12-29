@@ -14,7 +14,10 @@ timeout 900 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)
 echo "Android $(adb shell getprop ro.build.version.release)、対応: $(adb shell getprop ro.product.cpu.abilist)"
 echo "APKを入れる: $(du -h "$apk" | cut -f1)"
 adb shell settings put global verifier_verify_adb_installs 0; adb shell settings put global package_verifier_enable 0; adb shell setprop pm.dexopt.install verify; adb shell setprop pm.dexopt.first-boot verify
-timeout 600 adb push "$apk" /data/local/tmp/chrome.apk 2>&1 | tail -1; echo "送った: $?"
+adb shell df /data /data/local/tmp; adb shell ls -la /data/local/tmp
+timeout 120 adb push "$apk" /data/local/tmp/chrome.apk & pushpid=$!
+for i in $(seq 1 12); do sleep 10; adb shell ls -l /data/local/tmp/chrome.apk 2>/dev/null; kill -0 $pushpid 2>/dev/null || break; done
+wait $pushpid; echo "送った: $?"
 timeout 1800 adb shell pm install -r -d -g --abi "$abi" /data/local/tmp/chrome.apk 2>&1 | tail -3; echo "入れた: $?"; adb root > /dev/null; adb wait-for-device; adb logcat -c
 adb shell "echo '_ --disable-fre --no-first-run' > /data/local/tmp/chrome-command-line"
 adb shell am start -W -n $p/com.google.android.apps.chrome.Main -a android.intent.action.VIEW -d "data:text/html,\<h1\>HELLO\</h1\>" | grep -E 'Status|TotalTime|LaunchState'
