@@ -1,9 +1,10 @@
-"""PGOとThinLTOの試し。libchrome.so に入る .o だけを新しい設定で作り直し、残りは前のビルドの物を使ってリンクする。APKは作らない。
-  lto_try.py plan <gnの出力> <前のout> <割合%> <計画.json>       作り直す .o と、リンクの命令を決める
-  lto_try.py compile <計画.json> <置き場> <番号> <総数> <秒>     自分の分をコンパイルする
+"""PGOとThinLTOの試し。libchrome.so に入る物だけを作ってリンクする。APKは作らない。
+  lto_try.py plan <gnの出力> <割合%> <計画.json> [<名前>=<別のgnの出力>...]   作る .o と、リンクの命令を決める
+  lto_try.py list <計画.json> <番号|rest> <総数>                自分の台が作る物の一覧
+  lto_try.py compile <計画.json> <置き場> <番号> <総数> <秒> [<名前>]   同じファイルを別の設定で作る（大きさと時間を比べるため）
   lto_try.py match <計画.json> <個数> [<パッチのファイル一覧>]   プロファイルが今のソースとどれだけ合うかを数える
-  lto_try.py link <計画.json> <置き場> <作業場所> <並列> <秒> [index]   リンクし、メモリーと時間を測る（index は全体の解析だけ）
-  lto_try.py size <前の.so> <新しい.so>                       区画ごとの大きさと、圧縮した大きさを比べる
+  lto_try.py link <計画.json> <作業場所> <並列> <秒> [index]     リンクし、メモリーと時間を測る（index は全体の解析だけ）
+  lto_try.py size <前の.so> <新しい.so>                         区画ごとの大きさと、圧縮した大きさを比べる
 """
 import collections, concurrent.futures as cf, hashlib, json, os, re, shlex, shutil, signal, struct, subprocess, sys, time, zlib
 
@@ -11,42 +12,44 @@ NAME = "libchrome.so"
 h = lambda s: int(hashlib.sha256(s.encode()).hexdigest()[:12], 16)
 def run(c, **k): return subprocess.run(c, capture_output=True, text=True, errors="replace", **k)
 
-def members(a, ar):
-    """薄い書庫（中身は .o の場所だけ）なら、.o の一覧を返す"""
-    with open(a, "rb") as f:
-        if f.read(8) != b"!<thin>\n": return None
-    r = []
-    for m in run([ar, "t", a]).stdout.split("\n"):
-        if m: r.append(m if os.path.exists(m) else os.path.join(os.path.dirname(a), m))
-    return [os.path.normpath(x) for x in r]
+def compdb(gen, rule): return json.loads(run([os.environ["NINJA"], "-C", gen, "-t", "compdb", "-x", rule]).stdout)
 
-def plan(gen, out, pct, dst):
-    ninja, ar = os.environ["NINJA"], os.environ["AR"]
-    edges = json.loads(run([ninja, "-C", gen, "-t", "compdb", "-x", os.environ.get("SOLINK", "solink")]).stdout)
-    e = [x for x in edges if os.path.basename(x["output"]) == NAME and "/" not in os.path.normpath(x["output"])]
+def plan(gen, pct, dst, *others):
+    """リンクの命令から入力を並べ、C/C++とそれ以外に分ける。何も作っていないoutでも使える"""
+    ar = {}
+    for x in compdb(gen, "alink"):
+        c = shlex.split(x["command"]); o = os.path.normpath(x["output"]); ar[o] = [os.path.normpath(t) for t in c if t.lstrip("@").endswith(".o")]
+    e = [x for x in compdb(gen, os.environ.get("SOLINK", "solink")) if os.path.normpath(x["output"]) == NAME]
     assert len(e) == 1, [x["output"] for x in e]
     cmd = shlex.split(e[0]["command"]); cmd = cmd[cmd.index("--") + 1:] if "--" in cmd else cmd
-    os.chdir(out); link, objs, seen = [], [], set()
+    link, objs, rest, seen = [], [], set(), set()
     for x in cmd:
         p = os.path.normpath(x)
-        if x.endswith(".a") and os.path.exists(p) and (m := members(p, ar)) is not None:
-            link += ["-Wl,--start-lib"] + m + ["-Wl,--end-lib"]; objs += m
-        else:
-            if x.endswith(".o"): objs.append(p); x = p
-            link.append(x)
+        if p in ar: link += ["-Wl,--start-lib"] + ar[p] + ["-Wl,--end-lib"]; objs += ar[p]; continue
+        if x.endswith(".o"): objs.append(p); x = p
+        elif m := re.search(r"(?:^|[=,@])((?:\./)?(?:obj|gen|clang_\w+|lib)[\w.]*/[^,\"]+)$", x):
+            if NAME not in x: rest.add(os.path.normpath(m[1]))
+        link.append(x)
     objs = [o for o in objs if not (o in seen or seen.add(o))]
-    lost = [o for o in objs if not os.path.exists(o)]
-    cc = {}
-    for c in json.load(open(os.path.join(gen, "compile_commands.json"))):
-        a = shlex.split(c["command"])
-        if "-o" in a:
-            o = os.path.normpath(a[a.index("-o") + 1])
-            if o in seen: cc[o] = (os.path.normpath(c["file"]), a)
-    pick = sorted(o for o in cc if h(o) % 10000 < float(pct) * 100)
-    json.dump({"out": os.getcwd(), "link": link, "cc": {o: cc[o] for o in pick}, "all": len(objs)}, open(dst, "w"))
-    lto = [x for x in link if re.search(r"lto|order|inline|O[0-3]$", x)]
-    print(f"リンクに入る .o {len(objs)}個（前のビルドに無い物 {len(lost)}個）、C/C++ {len(cc)}個、作り直すのは {len(pick)}個"); print(lost[:5]); print("リンクの設定:", " ".join(lto))
-    if pick: print("コンパイルの設定の例:", " ".join(x for x in cc[pick[0]][1] if re.search(r"lto|prof|ext-tsp|pgo|inline|^-O", x)))
+    def cmds(g):
+        r = {}
+        for c in json.load(open(os.path.join(g, "compile_commands.json"))):
+            a = shlex.split(c["command"])
+            if "-o" in a and (o := os.path.normpath(a[a.index("-o") + 1])) in seen: r[o] = (os.path.normpath(c["file"]), a)
+        return r
+    cc = cmds(gen); rest |= {o for o in objs if o not in cc}; pick = sorted(o for o in cc if h(o) % 10000 < float(pct) * 100)
+    d = {"out": os.path.abspath(gen), "link": link, "all": len(objs), "ncc": len(cc), "rest": sorted(rest), "cc": {o: cc[o] for o in pick}, "alt": {}}
+    for x in others:
+        n, g = x.split("="); c = cmds(g); d["alt"][n] = {o: c[o] for o in pick if o in c}
+    json.dump(d, open(dst, "w"))
+    print(f"リンクに入る .o {len(objs)}個（うちC/C++ {len(cc)}個）、作るC/C++ {len(pick)}個、C/C++以外の入力 {len(rest)}個"); print(sorted(rest)[:12])
+    print("リンクの設定:", " ".join(x for x in link if re.search(r"lto|order|inline|call-graph|icf|gc-|O[0-3]$", x)))
+    for n, c in [("今回", d["cc"])] + list(d["alt"].items()):
+        o = pick[0]; print(f"コンパイルの設定の例（{n}）:", " ".join(x for x in c[o][1] if re.search(r"lto|prof|ext-tsp|pgo|inline|vtables|^-O", x)))
+
+def list_(pl, i, n):
+    """この番号の台が作る物。rest はC/C++以外"""
+    d = json.load(open(pl)); print("\n".join(d["rest"] if i == "rest" else [o for o in d["cc"] if h("s" + o) % int(n) == int(i)]))
 
 def one(o, a, dst, extra=()):
     a = list(a); i = a.index("-o"); a[i + 1] = os.path.join(dst, o)
@@ -56,8 +59,8 @@ def one(o, a, dst, extra=()):
     p = subprocess.Popen(a + list(extra), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE); err = p.stderr.read(); _, st, ru = os.wait4(p.pid, 0); p.returncode = st
     return o, st, ru.ru_utime + ru.ru_stime, ru.ru_maxrss, err.decode(errors="replace")
 
-def compile_(pl, dst, i, n, sec):
-    d = json.load(open(pl)); os.chdir(d["out"]); t0 = time.time(); end = t0 + float(sec)
+def compile_(pl, dst, i, n, sec, alt=None):
+    d = json.load(open(pl)); os.chdir(d["out"]); d["cc"] = d["alt"][alt] if alt else d["cc"]; t0 = time.time(); end = t0 + float(sec)
     todo = [o for o in d["cc"] if h("s" + o) % int(n) == int(i)]; cpu = rss = bad = done = 0; big = []
     with cf.ThreadPoolExecutor(os.cpu_count()) as ex:
         def job(o): return one(o, d["cc"][o][1], dst) if time.time() < end else None
@@ -110,21 +113,23 @@ def tree(pid):
         except OSError: pass
     return r
 
-def link(pl, objs, work, jobs, sec, index=""):
+def link(pl, work, jobs, sec, index=""):
     d = json.load(open(pl)); os.chdir(d["out"]); os.makedirs(work, exist_ok=True); a = []; use = 0; skip = False; res = os.path.join(work, NAME)
     cache = os.path.join(work, "cache"); os.makedirs(cache, exist_ok=True)
+    lost = {x for x in d["link"] if x.endswith(".o") and not os.path.exists(x)}; print(f"足りない .o {len(lost)}個", sorted(lost)[:5])
     for x in d["link"]:
         if skip: skip = False; a.append(res); continue
         if x == "-o": skip = True; a.append(x); continue
         if x in ("-Wl,--start-group", "-Wl,--end-group"): continue     # lldは順番を気にしないので要らない。--start-lib と重ねられない
+        if x in lost: continue
         if re.search(r"--thinlto-(jobs|cache-dir|cache-policy)|lldltocache|,-Map|separate-debug-file", x): continue
-        if x.endswith(".o") and os.path.exists(p := os.path.join(objs, x)): x = p; use += 1
+        if x.endswith(".o") and os.path.exists(x): use += 1
         a.append(x)
     lto = any("lto" in x for x in d["link"])
     if lto: a += [f"-Wl,--thinlto-jobs={jobs}", f"-Wl,--thinlto-cache-dir={cache}", "-Wl,--thinlto-cache-policy=prune_after=0s:cache_size=0%"]
-    if index: a += ["-Wl,--thinlto-index-only", f"-Wl,--thinlto-prefix-replace={objs}/;{work}/index/"]
+    if index: a += ["-Wl,--thinlto-index-only", f"-Wl,--thinlto-prefix-replace=obj/;{work}/index/obj/"]
     rsp = os.path.join(work, "link.rsp"); open(rsp, "w").write("\n".join('"' + x.replace("\\", "\\\\").replace('"', '\\"') + '"' for x in a[1:]))
-    print(f"新しい .o {use}個でリンクする。並列 {jobs}{'、全体の解析だけ' if index else ''}", flush=True)
+    print(f".o {use}個でリンクする。並列 {jobs}{'、全体の解析だけ' if index else ''}", flush=True)
     t0 = time.time(); log = open(os.path.join(work, "link.log"), "w"); p = subprocess.Popen([a[0], "@" + rsp], stdout=log, stderr=log, start_new_session=True)
     pk = collections.Counter(); at = {}; nxt = 300; low = 1e9; sw0 = mem(); why = ""
     while p.poll() is None:
@@ -158,4 +163,4 @@ def size(x, y):
     print(f"ファイル {len(ba)/1e6:.1f} → {len(bb)/1e6:.1f}MB、圧縮（zlib 9）{z[0]/1e6:.1f} → {z[1]/1e6:.1f}MB（{(z[1]-z[0])/1e6:+.1f}MB）")
 
 if __name__ == "__main__":
-    c, *a = sys.argv[1:]; sys.exit({"plan": plan, "compile": compile_, "match": match, "link": link, "size": size}[c](*a))
+    c, *a = sys.argv[1:]; sys.exit({"plan": plan, "list": list_, "compile": compile_, "match": match, "link": link, "size": size}[c](*a))

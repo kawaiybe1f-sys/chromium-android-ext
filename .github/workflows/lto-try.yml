@@ -37,29 +37,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - run: mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/; scripts/stage.sh clean
-      - uses: actions/cache/restore@v5
-        with: { path: /cr/pack, key: "${{ fromJSON(needs.conf.outputs.c).state_key }}", fail-on-cache-miss: true }
-      - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
       - run: timeout 2400 scripts/stage.sh fetch
-      - if: matrix.i == 0
-        run: scripts/lto-try.sh profiles
+      - run: scripts/lto-try.sh profiles
       - run: scripts/lto-try.sh prepare
-      - name: コンパイルする
-        run: |
-          n=$(python3 -I -c 'import json,os; print(len(json.loads(os.environ["SHARDS"])))')
-          python3 -I scripts/lto_try.py compile /cr/plan.json /cr/bc "${{ matrix.i }}" "$n" 17000
+        env: { ALT: "${{ matrix.i == 0 && fromJSON(needs.conf.outputs.c).compare }}" }
+      - run: scripts/lto-try.sh build "${{ matrix.i }}" 16000
+      - if: matrix.i == 0 && fromJSON(needs.conf.outputs.c).compare
+        run: scripts/lto-try.sh compare
       - name: プロファイルが今のソースとどれだけ合うか
-        if: always() && matrix.i == 0 && fromJSON(needs.conf.outputs.c).pgo && fromJSON(needs.conf.outputs.c).match > 0
+        if: matrix.i == 1 && fromJSON(needs.conf.outputs.c).match > 0
         run: |
           grep -hoP '^\+\+\+ b/\K\S+' /tmp/all-patches/*.patch | sort -u > /tmp/want
           python3 -I scripts/lto_try.py match /cr/plan.json "$MATCH" /tmp/want
-      - run: mkdir -p /cr/up; tar -C /cr/bc -cf - . | zstd -q -3 -T0 > /cr/up/bc-${{ matrix.i }}.tar.zst; ls -l /cr/up
       - uses: actions/upload-artifact@v7
-        with: { name: "bc-${{ matrix.i }}", path: /cr/up, retention-days: 1, compression-level: 0, if-no-files-found: error }
+        with: { name: "lto-${{ matrix.i }}", path: /cr/up, retention-days: 1, compression-level: 0, if-no-files-found: error }
 
   link:
     name: リンクする
     needs: [conf, compile]
+    if: fromJSON(needs.conf.outputs.c).percent == 100
     env: { LTO: "${{ fromJSON(needs.conf.outputs.c).lto }}", PGO: "${{ fromJSON(needs.conf.outputs.c).pgo }}", ORDER: "${{ fromJSON(needs.conf.outputs.c).order }}", PERCENT: "${{ fromJSON(needs.conf.outputs.c).percent }}", JOBS: "${{ fromJSON(needs.conf.outputs.c).jobs }}", MATCH: "${{ fromJSON(needs.conf.outputs.c).match }}", SHARDS: "${{ toJSON(fromJSON(needs.conf.outputs.c).shards) }}", LINK_SECONDS: "${{ fromJSON(needs.conf.outputs.c).link_seconds }}" }
     runs-on: ubuntu-24.04
     timeout-minutes: 355
@@ -67,12 +63,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - run: mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/; CR_CLEAN_BELOW_GB=999 scripts/stage.sh clean     # 退避用の場所に16GB使うので、必ず空ける
-      - uses: actions/cache/restore@v5
-        with: { path: /cr/pack, key: "${{ fromJSON(needs.conf.outputs.c).state_key }}", fail-on-cache-miss: true }
-      - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
       - run: timeout 2400 scripts/stage.sh fetch
+      - run: scripts/lto-try.sh profiles
       - run: scripts/lto-try.sh prepare
       - uses: actions/download-artifact@v8
-        with: { pattern: "bc-*", path: /cr/dl, merge-multiple: true }
-      - run: mkdir -p /cr/bc; for f in /cr/dl/*.tar.zst; do zstd -dc "$f" | tar -xf - -C /cr/bc; rm "$f"; done; du -sh /cr/bc
-      - run: scripts/lto-try.sh link /cr/bc "$LINK_SECONDS"
+        with: { pattern: "lto-*", path: /cr/dl, merge-multiple: true }
+      - run: for f in /cr/dl/*.tar.zst; do zstd -dc "$f" | tar -xf - -C /cr/src/out/New; rm "$f"; done; df -h /cr
+      - run: scripts/lto-try.sh link "$LINK_SECONDS"
+      - uses: actions/upload-artifact@v7
+        with: { name: "lto-result", path: /cr/res, retention-days: 3 }
