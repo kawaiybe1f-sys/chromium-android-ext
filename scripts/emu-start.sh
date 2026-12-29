@@ -8,8 +8,8 @@ export ANDROID_AVD_HOME="$HOME/avd" PATH="$PATH:$ANDROID_HOME/platform-tools:$AN
 mkdir -p "$ANDROID_AVD_HOME"; sudo chmod 666 /dev/kvm
 sdkmanager --install emulator platform-tools "$img" < /dev/null 2>&1 | tr '\r' '\n' | grep -v '%' | tail -3      # 使用許諾は、ランナーに最初から入っている物だけを使う
 echo no | avdmanager create avd -n t -k "$img" --force > /dev/null || exit 1
-printf 'disk.dataPartition.size=6G\nhw.ramSize=4096\nhw.cpu.ncore=4\n' >> "$ANDROID_AVD_HOME/t.avd/config.ini"
-emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > emu.log 2>&1 &
+printf 'disk.dataPartition.size=6G\nhw.ramSize=2048\nhw.cpu.ncore=1\n' >> "$ANDROID_AVD_HOME/t.avd/config.ini"
+emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -cores 1 -memory 2048 > emu.log 2>&1 &
 timeout 900 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done' || { tail -20 emu.log; exit 1; }
 echo "Android $(adb shell getprop ro.build.version.release)、対応: $(adb shell getprop ro.product.cpu.abilist)"
 echo "APKを入れる: $(du -h "$apk" | cut -f1)"
