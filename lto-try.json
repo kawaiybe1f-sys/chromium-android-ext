@@ -1,1 +1,1 @@
-{ "lto": true, "pgo": true, "order": false, "percent": 5, "shards": [0, 1, "rest"], "compare": true, "match": 300, "jobs": 4, "link_seconds": 15000 }
+{"lto": true, "pgo": true, "order": false, "percent": 5, "shards": [0, 1, "rest"], "compare": true, "match": 300, "jobs": 4, "link_seconds": 15000, "try": 4}

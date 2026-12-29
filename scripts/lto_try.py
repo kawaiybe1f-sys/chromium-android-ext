@@ -6,7 +6,7 @@
   lto_try.py link <計画.json> <作業場所> <並列> <秒> [index]     リンクし、メモリーと時間を測る（index は全体の解析だけ）
   lto_try.py size <前の.so> <新しい.so>                         区画ごとの大きさと、圧縮した大きさを比べる
 """
-import collections, concurrent.futures as cf, hashlib, json, os, re, shlex, shutil, signal, struct, subprocess, sys, time, zlib
+import collections, concurrent.futures as cf, glob, hashlib, json, os, re, shlex, shutil, signal, struct, subprocess, sys, time, zlib
 
 NAME = "libchrome.so"
 h = lambda s: int(hashlib.sha256(s.encode()).hexdigest()[:12], 16)
@@ -16,12 +16,22 @@ def compdb(gen, rule): return json.loads(run([os.environ["NINJA"], "-C", gen, "-
 
 def plan(gen, pct, dst, *others):
     """リンクの命令から入力を並べ、C/C++とそれ以外に分ける。何も作っていないoutでも使える"""
-    ar = {}
-    for x in compdb(gen, "alink"):
-        c = shlex.split(x["command"]); o = os.path.normpath(x["output"]); ar[o] = [os.path.normpath(t) for t in c if t.lstrip("@").endswith(".o")]
-    e = [x for x in compdb(gen, os.environ.get("SOLINK", "solink")) if os.path.normpath(x["output"]) == NAME]
-    assert len(e) == 1, [x["output"] for x in e]
+    ar, main, var = {}, None, {}                 # .aの中身とリンクの入力は、gnが書いた .ninja から読む（compdb -x は @"…" を展開しない）
+    for f in glob.glob(os.path.join(gen, "obj/**/*.ninja"), recursive=True) + [os.path.join(gen, "build.ninja")]:
+        cur = False
+        for l in open(f):
+            if l.startswith("build "):
+                m = re.match(r"build (.*?)(?<!\$): (\S+)(.*)", l); t = lambda z: [os.path.normpath(re.sub(r"\$(.)", r"\1", y)) for y in re.findall(r"(?:\$.|[^\s$])+", z)]; cur = False
+                if m[2].endswith(("alink", "solink")):
+                    o = t(m[1])[0]; i = t(re.split(r" \|\|? ", m[3].rstrip("\n") + " ")[0])
+                    if m[2] == "alink": ar[o] = [y for y in i if y.endswith(".o")]
+                    elif o == NAME: main = i; cur = True
+            elif cur and (m := re.match(r"  (libs|solibs) = (.*)", l)): var[m[1]] = shlex.split(m[2])
+    e = [x for x in compdb(gen, "solink") if os.path.normpath(x["output"]) == NAME]
+    assert len(e) == 1 and main, [x["output"] for x in e]
     cmd = shlex.split(e[0]["command"]); cmd = cmd[cmd.index("--") + 1:] if "--" in cmd else cmd
+    r = [i for i, x in enumerate(cmd) if x.startswith("@") and x.endswith(".rsp")]; assert len(r) == 1, r
+    cmd[r[0]:r[0] + 1] = main + var.get("solibs", []) + var.get("libs", [])
     link, objs, rest, seen = [], [], set(), set()
     for x in cmd:
         p = os.path.normpath(x)
@@ -45,7 +55,7 @@ def plan(gen, pct, dst, *others):
     print(f"リンクに入る .o {len(objs)}個（うちC/C++ {len(cc)}個）、作るC/C++ {len(pick)}個、C/C++以外の入力 {len(rest)}個"); print(sorted(rest)[:12])
     print("リンクの設定:", " ".join(x for x in link if re.search(r"lto|order|inline|call-graph|icf|gc-|O[0-3]$", x)))
     for n, c in [("今回", d["cc"])] + list(d["alt"].items()):
-        o = pick[0]; print(f"コンパイルの設定の例（{n}）:", " ".join(x for x in c[o][1] if re.search(r"lto|prof|ext-tsp|pgo|inline|vtables|^-O", x)))
+        o = pick[0] if pick else ""; o and print(f"コンパイルの設定の例（{n}）:", " ".join(x for x in c[o][1] if re.search(r"lto|prof|ext-tsp|pgo|inline|vtables|^-O", x)))
 
 def list_(pl, i, n):
     """この番号の台が作る物。rest はC/C++以外"""
