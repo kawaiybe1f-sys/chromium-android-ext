@@ -27,7 +27,9 @@ prepare)
 profiles)
   ls -l $P; cat chrome/build/android-arm64.orderfile.txt; echo; sha256sum $P/pgo_profile.arm64.profdata || true; wc -l $P/orderfile.arm64.out || true
   python3 v8/tools/builtins-pgo/download_profiles.py download --depot-tools third_party/depot_tools --check-v8-revision || echo "V8の組み込み関数用のプロファイルは取れない"
-  ls -l v8/tools/builtins-pgo/profiles || true
+  # gn genは32ビットの道具の設定も読むので、arm32の物も要る。取り方はDEPSの「Fetch PGO profiles for android arm32」と同じ
+  python3 tools/update_pgo_profiles.py --target=android-arm32 update --gs-url-base=chromium-optimization-profiles/pgo_profiles 2>&1 | tail -1
+  ls -l v8/tools/builtins-pgo/profiles chrome/build/pgo_profiles || true
   ;;
 build)
   mapfile -t o < <($T list /cr/plan.json "$2" "$n"); echo "作る物 ${#o[@]}個"; [[ -n "${o[0]:-}" ]] || exit 1; t=$(date +%s); rc=0
