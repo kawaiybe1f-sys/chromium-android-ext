@@ -1,0 +1,80 @@
+# PGOとThinLTOを入れるとどうなるかの試し。libchrome.so に入る .o を割合だけ作り直し、リンクのメモリーと時間、大きさを測る。
+# APKは作らない。キャッシュは読むだけで、保存しない。
+name: lto try
+on:
+  workflow_dispatch:
+    inputs:
+      state_key: { description: 完成したリリースの途中経過のキャッシュの名前, required: true }
+      lto: { description: ThinLTO, type: boolean, default: true }
+      pgo: { description: PGO, type: boolean, default: true }
+      order: { description: 関数の並び順のファイルも使う, type: boolean, default: false }
+      percent: { description: "作り直す割合（%）", default: "5" }
+      shards: { description: "分ける番号（JSON。ほかの実行と合わせて20台まで）", default: "[0]" }
+      jobs: { description: "リンクの中の並列数", default: "4" }
+      link_seconds: { description: "リンクを待つ秒数", default: "14400" }
+      match: { description: "プロファイルとの一致を調べるファイルの数（0なら調べない）", default: "300" }
+
+permissions:
+  contents: read
+
+env:
+  CR_ROOT: /cr
+  CR_PATCHES: /tmp/all-patches
+  LTO: ${{ inputs.lto }}
+  PGO: ${{ inputs.pgo }}
+  ORDER: ${{ inputs.order }}
+  PERCENT: ${{ inputs.percent }}
+  JOBS: ${{ inputs.jobs }}
+  MATCH: ${{ inputs.match }}
+  SHARDS: ${{ inputs.shards }}
+
+jobs:
+  compile:
+    name: 作る ${{ matrix.i }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix: { i: "${{ fromJSON(inputs.shards) }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/; scripts/stage.sh clean
+      - uses: actions/cache/restore@v5
+        with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
+      - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
+      - run: timeout 2400 scripts/stage.sh fetch
+      - if: matrix.i == 0
+        run: scripts/lto-try.sh profiles
+      - run: scripts/lto-try.sh prepare
+      - name: コンパイルする
+        run: |
+          n=$(python3 -I -c 'import json,os; print(len(json.loads(os.environ["SHARDS"])))')
+          python3 -I scripts/lto_try.py compile /cr/plan.json /cr/bc "${{ matrix.i }}" "$n" 17000
+      - name: プロファイルが今のソースとどれだけ合うか
+        if: always() && matrix.i == 0 && inputs.pgo && inputs.match != '0'
+        run: |
+          grep -hoP '^\+\+\+ b/\K\S+' /tmp/all-patches/*.patch | sort -u > /tmp/want
+          python3 -I scripts/lto_try.py match /cr/plan.json "$MATCH" /tmp/want
+      - run: mkdir -p /cr/up; tar -C /cr/bc -cf - . | zstd -q -3 -T0 > /cr/up/bc-${{ matrix.i }}.tar.zst; ls -l /cr/up
+      - uses: actions/upload-artifact@v7
+        with: { name: "bc-${{ matrix.i }}", path: /cr/up, retention-days: 1, compression-level: 0, if-no-files-found: error }
+
+  link:
+    name: リンクする
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/; CR_CLEAN_BELOW_GB=999 scripts/stage.sh clean     # 退避用の場所に16GB使うので、必ず空ける
+      - uses: actions/cache/restore@v5
+        with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
+      - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
+      - run: timeout 2400 scripts/stage.sh fetch
+      - run: scripts/lto-try.sh prepare
+      - uses: actions/download-artifact@v8
+        with: { pattern: "bc-*", path: /cr/dl, merge-multiple: true }
+      - run: mkdir -p /cr/bc; for f in /cr/dl/*.tar.zst; do zstd -dc "$f" | tar -xf - -C /cr/bc; rm "$f"; done; du -sh /cr/bc
+      - run: scripts/lto-try.sh link /cr/bc "${{ inputs.link_seconds }}"

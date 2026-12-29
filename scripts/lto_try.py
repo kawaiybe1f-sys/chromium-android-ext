@@ -1,0 +1,161 @@
+"""PGOとThinLTOの試し。libchrome.so に入る .o だけを新しい設定で作り直し、残りは前のビルドの物を使ってリンクする。APKは作らない。
+  lto_try.py plan <gnの出力> <前のout> <割合%> <計画.json>       作り直す .o と、リンクの命令を決める
+  lto_try.py compile <計画.json> <置き場> <番号> <総数> <秒>     自分の分をコンパイルする
+  lto_try.py match <計画.json> <個数> [<パッチのファイル一覧>]   プロファイルが今のソースとどれだけ合うかを数える
+  lto_try.py link <計画.json> <置き場> <作業場所> <並列> <秒> [index]   リンクし、メモリーと時間を測る（index は全体の解析だけ）
+  lto_try.py size <前の.so> <新しい.so>                       区画ごとの大きさと、圧縮した大きさを比べる
+"""
+import collections, concurrent.futures as cf, hashlib, json, os, re, shlex, shutil, signal, struct, subprocess, sys, time, zlib
+
+NAME = "libchrome.so"
+h = lambda s: int(hashlib.sha256(s.encode()).hexdigest()[:12], 16)
+def run(c, **k): return subprocess.run(c, capture_output=True, text=True, errors="replace", **k)
+
+def members(a, ar):
+    """薄い書庫（中身は .o の場所だけ）なら、.o の一覧を返す"""
+    with open(a, "rb") as f:
+        if f.read(8) != b"!<thin>\n": return None
+    r = []
+    for m in run([ar, "t", a]).stdout.split("\n"):
+        if m: r.append(m if os.path.exists(m) else os.path.join(os.path.dirname(a), m))
+    return [os.path.normpath(x) for x in r]
+
+def plan(gen, out, pct, dst):
+    ninja, ar = os.environ["NINJA"], os.environ["AR"]
+    edges = json.loads(run([ninja, "-C", gen, "-t", "compdb", "-x", os.environ.get("SOLINK", "solink")]).stdout)
+    e = [x for x in edges if os.path.basename(x["output"]) == NAME and "/" not in os.path.normpath(x["output"])]
+    assert len(e) == 1, [x["output"] for x in e]
+    cmd = shlex.split(e[0]["command"]); cmd = cmd[cmd.index("--") + 1:] if "--" in cmd else cmd
+    os.chdir(out); link, objs, seen = [], [], set()
+    for x in cmd:
+        p = os.path.normpath(x)
+        if x.endswith(".a") and os.path.exists(p) and (m := members(p, ar)) is not None:
+            link += ["-Wl,--start-lib"] + m + ["-Wl,--end-lib"]; objs += m
+        else:
+            if x.endswith(".o"): objs.append(p); x = p
+            link.append(x)
+    objs = [o for o in objs if not (o in seen or seen.add(o))]
+    lost = [o for o in objs if not os.path.exists(o)]
+    cc = {}
+    for c in json.load(open(os.path.join(gen, "compile_commands.json"))):
+        a = shlex.split(c["command"])
+        if "-o" in a:
+            o = os.path.normpath(a[a.index("-o") + 1])
+            if o in seen: cc[o] = (os.path.normpath(c["file"]), a)
+    pick = sorted(o for o in cc if h(o) % 10000 < float(pct) * 100)
+    json.dump({"out": os.getcwd(), "link": link, "cc": {o: cc[o] for o in pick}, "all": len(objs)}, open(dst, "w"))
+    lto = [x for x in link if re.search(r"lto|order|inline|O[0-3]$", x)]
+    print(f"リンクに入る .o {len(objs)}個（前のビルドに無い物 {len(lost)}個）、C/C++ {len(cc)}個、作り直すのは {len(pick)}個"); print(lost[:5]); print("リンクの設定:", " ".join(lto))
+    if pick: print("コンパイルの設定の例:", " ".join(x for x in cc[pick[0]][1] if re.search(r"lto|prof|ext-tsp|pgo|inline|^-O", x)))
+
+def one(o, a, dst, extra=()):
+    a = list(a); i = a.index("-o"); a[i + 1] = os.path.join(dst, o)
+    for f in ("-MF",):                                          # 依存の記録は作らない
+        if f in a: j = a.index(f); a[j + 1] = os.path.join(dst, o + ".d")
+    os.makedirs(os.path.dirname(a[i + 1]), exist_ok=True)
+    p = subprocess.Popen(a + list(extra), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE); err = p.stderr.read(); _, st, ru = os.wait4(p.pid, 0); p.returncode = st
+    return o, st, ru.ru_utime + ru.ru_stime, ru.ru_maxrss, err.decode(errors="replace")
+
+def compile_(pl, dst, i, n, sec):
+    d = json.load(open(pl)); os.chdir(d["out"]); t0 = time.time(); end = t0 + float(sec)
+    todo = [o for o in d["cc"] if h("s" + o) % int(n) == int(i)]; cpu = rss = bad = done = 0; big = []
+    with cf.ThreadPoolExecutor(os.cpu_count()) as ex:
+        def job(o): return one(o, d["cc"][o][1], dst) if time.time() < end else None
+        for r in ex.map(job, todo):
+            if r is None: continue
+            done += 1; cpu += r[2]; rss = max(rss, r[3]); big.append((r[2], r[0]))
+            if r[1]:
+                bad += 1
+                if bad <= 5: print("失敗:", r[0], r[4][-600:])
+            if done % 500 == 0: print(f"  {done}/{len(todo)} {time.time()-t0:.0f}秒", flush=True)
+    s = sum(os.path.getsize(os.path.join(dst, o)) for o in todo if os.path.exists(os.path.join(dst, o))); b = sum(os.path.getsize(o) for o in todo if os.path.exists(o))
+    print(f"作った {done}/{len(todo)}個、失敗 {bad}個、{time.time()-t0:.0f}秒、CPU {cpu:.0f}秒（1個 {cpu/max(done,1):.2f}秒）、1個の最大メモリー {rss/1e6:.2f}GB")
+    print(f".o の合計 {s/1e6:.0f}MB（前のビルドの同じ物 {b/1e6:.0f}MB）。重い物:", [(f"{c:.0f}秒", os.path.basename(o)) for c, o in sorted(big)[-5:]])
+    return 1 if bad or done < len(todo) else 0
+
+ON = ["-Wprofile-instr-out-of-date", "-Wbackend-plugin", "-Wno-error", "-mllvm", "-pgo-warn-missing-function", "-mllvm", "-no-pgo-warn-mismatch=false", "-mllvm", "-no-pgo-warn-mismatch-comdat-weak=false"]
+def match(pl, n, lst=None):
+    d = json.load(open(pl)); os.chdir(d["out"]); src = d["cc"]
+    groups = {"無作為": sorted(src, key=h)[:int(n)]}
+    if lst:
+        want = set(open(lst).read().split()); groups["パッチで変えたファイル"] = [o for o in src if os.path.relpath(src[o][0], "../..") in want]
+    def job(o):
+        a = list(src[o][1]); a[a.index("-o") + 1] = "-"; a = [x for x in a if x not in ("-c", "-flto=thin", "-fsplit-lto-unit", "-fwhole-program-vtables", "-Wno-backend-plugin", "-Wno-profile-instr-out-of-date")]
+        if "-MF" in a: a[a.index("-MF") + 1] = "/dev/null"
+        r = run(a + ["-S", "-emit-llvm"] + ON)
+        if r.returncode: return o, None, r.stderr[-500:]
+        cnt = {m[1]: int(m[2]) for m in re.finditer(r'^!(\d+) = !\{!"(?:synthetic_)?function_entry_count", i64 (-?\d+)', r.stdout, re.M)}
+        have = hot = none = 0
+        for l in r.stdout.split("\n"):
+            if l.startswith("define "):
+                m = re.search(r"!prof !(\d+)", l)
+                if m and m[1] in cnt: have += 1; hot += cnt[m[1]] > 0
+                else: none += 1
+        return o, (have, hot, none, len(set(re.findall(r"hash mismatch\)\s*(\S+)", r.stderr))), len(set(re.findall(r"[Nn]o profile data available for function (\S+)", r.stderr)))), ""
+    with cf.ThreadPoolExecutor(os.cpu_count()) as ex:
+        for g, os_ in groups.items():
+            t = [0] * 5; ok = 0
+            for o, v, err in ex.map(job, os_):
+                if v is None: print("失敗:", o, err); continue
+                ok += 1; t = [x + y for x, y in zip(t, v)]
+            print(f"{g}: {ok}/{len(os_)}ファイル。残った関数のうち記録あり {t[0]}（うち動いた記録 {t[1]}）、記録なし {t[2]}。形が変わって使えない {t[3]}、記録に名前がない {t[4]}")
+
+def mem():
+    return {l.split(":")[0]: int(l.split()[1]) / 1e6 for l in open("/proc/meminfo")}
+def tree(pid):
+    r, todo = [], [pid]
+    while todo:
+        p = todo.pop(); r.append(p)
+        try: todo += [int(x) for t in os.listdir(f"/proc/{p}/task") for x in open(f"/proc/{p}/task/{t}/children").read().split()]
+        except OSError: pass
+    return r
+
+def link(pl, objs, work, jobs, sec, index=""):
+    d = json.load(open(pl)); os.chdir(d["out"]); os.makedirs(work, exist_ok=True); a = []; use = 0; skip = False; res = os.path.join(work, NAME)
+    cache = os.path.join(work, "cache"); os.makedirs(cache, exist_ok=True)
+    for x in d["link"]:
+        if skip: skip = False; a.append(res); continue
+        if x == "-o": skip = True; a.append(x); continue
+        if x in ("-Wl,--start-group", "-Wl,--end-group"): continue     # lldは順番を気にしないので要らない。--start-lib と重ねられない
+        if re.search(r"--thinlto-(jobs|cache-dir|cache-policy)|lldltocache|,-Map|separate-debug-file", x): continue
+        if x.endswith(".o") and os.path.exists(p := os.path.join(objs, x)): x = p; use += 1
+        a.append(x)
+    lto = any("lto" in x for x in d["link"])
+    if lto: a += [f"-Wl,--thinlto-jobs={jobs}", f"-Wl,--thinlto-cache-dir={cache}", "-Wl,--thinlto-cache-policy=prune_after=0s:cache_size=0%"]
+    if index: a += ["-Wl,--thinlto-index-only", f"-Wl,--thinlto-prefix-replace={objs}/;{work}/index/"]
+    rsp = os.path.join(work, "link.rsp"); open(rsp, "w").write("\n".join('"' + x.replace("\\", "\\\\").replace('"', '\\"') + '"' for x in a[1:]))
+    print(f"新しい .o {use}個でリンクする。並列 {jobs}{'、全体の解析だけ' if index else ''}", flush=True)
+    t0 = time.time(); log = open(os.path.join(work, "link.log"), "w"); p = subprocess.Popen([a[0], "@" + rsp], stdout=log, stderr=log, start_new_session=True)
+    pk = collections.Counter(); at = {}; nxt = 300; low = 1e9; sw0 = mem(); why = ""
+    while p.poll() is None:
+        time.sleep(1); s = collections.Counter()
+        for q in tree(p.pid):
+            try:
+                for l in open(f"/proc/{q}/status"):
+                    k = l.split(":")[0]
+                    if k in ("RssAnon", "RssFile", "VmSwap"): s[k] += int(l.split()[1]) / 1e6
+            except OSError: pass
+        s["本体（退避を含む）"] = s["RssAnon"] + s["VmSwap"]; m = mem(); low = min(low, m["MemAvailable"])
+        for k, v in s.items():
+            if v > pk[k]: pk[k] = v; at[k] = time.time() - t0
+        el = time.time() - t0
+        if el > nxt: print(f"  {el:.0f}秒: 本体 {s['本体（退避を含む）']:.1f}GB、退避 {s['VmSwap']:.1f}GB、使える残り {m['MemAvailable']:.1f}GB、変換済み {len(os.listdir(cache))}個", flush=True); nxt += 300
+        if el > float(sec): why = "時間切れ"; os.killpg(p.pid, signal.SIGKILL); p.wait()
+    n = len([x for x in os.listdir(cache) if x.startswith("llvmcache-")])
+    print(f"終了コード {p.returncode} {why}、{time.time()-t0:.0f}秒、変換済み {n}個。最大（GB）:", {k: (round(v, 2), f"{at[k]:.0f}秒") for k, v in pk.items()}, f"使える残りの最小 {low:.1f}GB")
+    print(open(log.name).read()[-3000:])
+    return 0 if p.returncode == 0 else 1
+
+def secs(p):
+    b = open(p, "rb").read(); off, = struct.unpack("<Q", b[40:48]); es, n, sx = struct.unpack("<HHH", b[58:64])
+    S = [struct.unpack("<IIQQQQIIQQ", b[off + i * es:off + i * es + 64]) for i in range(n)]; st = S[sx][4]
+    return {b[st + s[0]:b.index(b"\0", st + s[0])].decode(): s[5] for s in S if s[2] & 2 and s[1] != 8}, b
+def size(x, y):
+    (a, ba), (b, bb) = secs(x), secs(y)
+    for k in sorted(a.keys() | b.keys(), key=lambda k: -a.get(k, 0)):
+        if max(a.get(k, 0), b.get(k, 0)) > 2e5: print(f"  {k:24s} {a.get(k,0)/1e6:8.2f} → {b.get(k,0)/1e6:8.2f}MB")
+    z = [len(zlib.compress(v, 9)) for v in (ba, bb)]
+    print(f"ファイル {len(ba)/1e6:.1f} → {len(bb)/1e6:.1f}MB、圧縮（zlib 9）{z[0]/1e6:.1f} → {z[1]/1e6:.1f}MB（{(z[1]-z[0])/1e6:+.1f}MB）")
+
+if __name__ == "__main__":
+    c, *a = sys.argv[1:]; sys.exit({"plan": plan, "compile": compile_, "match": match, "link": link, "size": size}[c](*a))
