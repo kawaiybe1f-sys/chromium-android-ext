@@ -7,6 +7,7 @@ on:
       artifact: { description: 成果物の名前, default: ChromePublic-dist-arm64, required: true }
       abi: { description: 入れるABI, type: choice, options: [arm64-v8a, armeabi-v7a, x86_64], default: arm64-v8a }
       images: { description: 試す仮想のスマホ（JSON）, default: '["android-30;google_apis;x86_64","android-31;google_apis;x86_64","android-35;google_apis;x86_64"]' }
+      upterm: { description: Uptermで直接入って作業する, type: boolean, default: false }
 
 permissions:
   contents: read
@@ -26,7 +27,11 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/download-artifact@v8
         with: { name: "${{ inputs.artifact }}", path: apk, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
-      - run: scripts/emu-start.sh "$(find apk -name '*.apk')" "system-images;${{ matrix.image }}" ${{ inputs.abi }} shots
+      - if: inputs.upterm
+        env: { IMG: "${{ matrix.image }}", ABI: "${{ inputs.abi }}" }
+        run: scripts/upterm-host.sh
+      - if: ${{ !inputs.upterm }}
+        run: scripts/emu-start.sh "$(find apk -name '*.apk')" "system-images;${{ matrix.image }}" ${{ inputs.abi }} shots
       - id: n
         if: always()
         run: echo "n=$(tr -c 'a-z0-9_\n-' - <<<'${{ matrix.image }}')" >> "$GITHUB_OUTPUT"
