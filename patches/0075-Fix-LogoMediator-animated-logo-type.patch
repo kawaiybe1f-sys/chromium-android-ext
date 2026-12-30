@@ -50,7 +50,7 @@ diff --git a/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser
                              if (result == null) return;
                              mLogoModel.set(LogoProperties.ANIMATED_LOGO, result);
                          }
-@@ -494,7 +481,7 @@
+@@ -494,14 +481,14 @@
      }
  
      @RequiresApi(Build.VERSION_CODES.P)
@@ -59,3 +59,11 @@ diff --git a/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser
          Drawable drawable =
                  ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(imageData)));
          if (!(drawable instanceof AnimatedImageDrawable)) {
+             Log.e(TAG, "Drawable is not animated.", drawable);
+             return null;
+         }
+-        return drawable;
++        return (AnimatedImageDrawable) drawable;
+     }
+ 
+     private void getSearchProviderLogo(final LogoObserver logoObserver) {
