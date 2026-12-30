@@ -63,6 +63,17 @@ jobs:
             bash scripts/patch-check.sh compile "$last" "$LIMIT" "${f[@]}" || bad=1
           fi
           exit $bad
+      - name: ログを成果物に残す
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: "logs-${{ inputs.label }}"
+          path: |
+            /cr/src/out/Set*/build.log
+            /cr/src/out/Set*/newapi.txt
+            /cr/src/out/Set*/gen.log
+          retention-days: 7
+          if-no-files-found: ignore
       - name: 生成物をまとめる
         if: inputs.keep != ''
         env:

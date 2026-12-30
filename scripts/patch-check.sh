@@ -63,7 +63,11 @@ PY
   esac; done
   echo "対象 ${#t[@]}件"
   rc=0; timeout --signal=INT --kill-after=300 "$limit" env --default-signal=INT autoninja -C "out/$n" -k 0 "${t[@]}" > "out/$n/build.log" 2>&1 || rc=$?
-  tr '\r' '\n' < "out/$n/build.log" | grep -E 'error:|unknown target|no such' | sed -E 's/^\.\.\/\.\.\///' | sort | uniq -c | sort -rn | head -200
+  tr '\r' '\n' < "out/$n/build.log" | grep -iE 'error:|unknown target|no such' | sed -E 's/^\.\.\/\.\.\///' | sort | uniq -c | sort -rn | head -200
+  # LintのNewApiは大文字Error:で出る。全件を別ファイルに残し、表示も切り捨てない
+  tr '\r' '\n' < "out/$n/build.log" | grep -E 'Error:.*\[NewApi\]' > "out/$n/newapi.txt" || true
+  echo "NewApi: $(wc -l < "out/$n/newapi.txt")件（全文は成果物のbuild.log/newapi.txt）"
+  cat "out/$n/newapi.txt"
   tr '\r' '\n' < "out/$n/build.log" | grep -E -A25 '^(FAILED|err:)|error:|unknown target|no such' | head -c 20000
   tr '\r' '\n' < "out/$n/build.log" | tail -8 | cut -c1-400
   note "コンパイル $n: 終了コード $rc（対象 ${#t[@]}件）"
