@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@muse.dev>
+Date: Thu, 31 Dec 2026 00:35:00 +0900
+Subject: [PATCH] BundleUtils replaceClassLoader below API 26
+
+ContextImpl.mClassLoader does not exist on Android 7.1; splits
+are unsupported below API 26, so do nothing there. Download
+foreground service crashed without this.
+---
+diff --git a/base/android/java/src/org/chromium/base/BundleUtils.java b/base/android/java/src/org/chromium/base/BundleUtils.java
+--- a/base/android/java/src/org/chromium/base/BundleUtils.java
++++ b/base/android/java/src/org/chromium/base/BundleUtils.java
+@@ -185,6 +185,7 @@
+ 
+     /** Replaces the ClassLoader of the passed in Context. */
+     public static void replaceClassLoader(Context baseContext, ClassLoader classLoader) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+         baseContext = ContextUtils.getBaseContext(baseContext);
+ 
+         try {
