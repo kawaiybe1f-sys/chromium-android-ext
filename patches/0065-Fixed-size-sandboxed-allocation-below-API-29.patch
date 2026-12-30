@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 13:26:00 +0900
+Subject: [PATCH 65/65] Fixed-size sandboxed allocation below API 29
+
+Below API 29 bindIsolatedService does not exist, so every renderer
+would bind to the same service and process. Use the existing
+fixed-size allocator over the 40 numbered services instead. GPU
+allocation is unchanged (privileged fallback stays). API 29+
+keeps the variable-size allocator.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/content/public/android/java/src/org/chromium/content/browser/ChildProcessLauncherHelperImpl.java b/content/public/android/java/src/org/chromium/content/browser/ChildProcessLauncherHelperImpl.java
+--- a/content/public/android/java/src/org/chromium/content/browser/ChildProcessLauncherHelperImpl.java
++++ b/content/public/android/java/src/org/chromium/content/browser/ChildProcessLauncherHelperImpl.java
+@@ -7,6 +7,7 @@
+ import static org.chromium.build.NullUtil.assumeNonNull;
+ 
+ import android.content.Context;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.IBinder;
+@@ -90,6 +91,8 @@
+     // Manifest values used to specify the service names.
+     private static final String NUM_PRIVILEGED_SERVICES_KEY =
+             "org.chromium.content.browser.NUM_PRIVILEGED_SERVICES";
++    private static final String NUM_SANDBOXED_SERVICES_KEY =
++            "org.chromium.content.browser.NUM_SANDBOXED_SERVICES";
+ 
+     // When decrementing the refcount on bindings, delay the decrement by this amount of time in
+     // case a new ref count is added in the mean time. This is a heuristic to avoid temporarily
+@@ -704,6 +707,21 @@
+                                         bindAsExternalService,
+                                         /* fallbackToNextSlot= */ false,
+                                         /* isSandboxedForHistograms= */ true);
++                    } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
++                        // bindIsolatedService (API 29) is unavailable, so use
++                        // numbered services with a fixed-size allocator.
++                        connectionAllocator =
++                                ChildConnectionAllocator.create(
++                                        context,
++                                        LauncherThread.getHandler(),
++                                        freeSlotRunnable,
++                                        packageName,
++                                        ChildProcessCreationParamsImpl
++                                                .getSandboxedServicesName(),
++                                        NUM_SANDBOXED_SERVICES_KEY,
++                                        bindAsExternalService,
++                                        /* fallbackToNextSlot= */ false,
++                                        /* isSandboxedForHistograms= */ true);
+                     } else {
+                         final int maxIsolatedServices;
+                         if (SysUtils.hasLargeProcessCountSupport()
