@@ -1,6 +1,9 @@
 # ビルドとエミュレーターを1台に置いて保つ。秘密は渡さない（公開リポジトリ）。
 name: dev session
 on:
+  push:
+    branches: [api25-android71]
+    paths: ['dev-session.json']
   workflow_dispatch:
     inputs:
       state_key: { description: 完成したビルドの途中経過のキャッシュの名前, required: true }
@@ -18,11 +21,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+      - id: cfg
+        env: { IN_KEY: "${{ inputs.state_key }}", IN_LABEL: "${{ inputs.label }}" }
+        run: |
+          key="$IN_KEY"; label="$IN_LABEL"
+          if [[ -z "$key" && -f dev-session.json ]]; then
+            key=$(python3 -c 'import json; print(json.load(open("dev-session.json")).get("state_key",""))')
+            label=$(python3 -c 'import json; print(json.load(open("dev-session.json")).get("label",""))')
+          fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"; echo "label=$label" >> "$GITHUB_OUTPUT"; echo "state_key=$key label=$label"
       - run: |
           t0=$(date +%s); echo "T0=$t0" >> "$GITHUB_ENV"; ls -l /dev/kvm; df -BG --output=avail / | tail -1
           mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/; scripts/stage.sh clean
       - uses: actions/cache/restore@v5
-        with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
+        with: { path: /cr/pack, key: "${{ steps.cfg.outputs.key }}", fail-on-cache-miss: true }
       - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
       - run: timeout 2400 scripts/stage.sh fetch
       - run: |
