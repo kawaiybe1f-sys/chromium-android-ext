@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 09:15:00 +0900
+Subject: [PATCH 61/61] Guard setSystemGestureExclusionRects below API 29
+
+Added in API 29; ToolbarControlContainer's override calls super and
+crashes on Android 7.1. Guard all call sites.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabSearchOverlayCoordinator.java b/chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabSearchOverlayCoordinator.java
+--- a/chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabSearchOverlayCoordinator.java
++++ b/chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabSearchOverlayCoordinator.java
+@@ -1158,7 +1158,7 @@
+                 }
+             }
+         }
+-        mPanelContainer.setSystemGestureExclusionRects(rects);
++        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) mPanelContainer.setSystemGestureExclusionRects(rects);
+     }
+ 
+     /**
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlay_panel/contextualsearch/NoSystemGestureFrameLayout.java b/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlay_panel/contextualsearch/NoSystemGestureFrameLayout.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlay_panel/contextualsearch/NoSystemGestureFrameLayout.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlay_panel/contextualsearch/NoSystemGestureFrameLayout.java
+@@ -24,7 +24,7 @@
+     @SuppressWarnings("DrawAllocation")
+     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+         super.onLayout(changed, left, top, right, bottom);
+-        setSystemGestureExclusionRects(
++        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) setSystemGestureExclusionRects(
+                 Collections.singletonList(
+                         new Rect(0, 0, Math.abs(right - left), Math.abs(top - bottom))));
+     }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelperManager.java b/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelperManager.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelperManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelperManager.java
+@@ -1465,7 +1465,7 @@
+         if ((getStripVisibilityStateSupplier().get() & StripVisibilityState.HIDDEN_BY_FADE) != 0) {
+             // Reset the system gesture exclusion rects to allow system gestures on the tab strip
+             // area.
+-            mControlContainer.setSystemGestureExclusionRects(List.of(new Rect(0, 0, 0, 0)));
++            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) mControlContainer.setSystemGestureExclusionRects(List.of(new Rect(0, 0, 0, 0)));
+             return;
+         }
+ 
+@@ -1542,7 +1542,7 @@
+             rects.add(actorRect);
+         }
+ 
+-        mControlContainer.setSystemGestureExclusionRects(rects);
++        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) mControlContainer.setSystemGestureExclusionRects(rects);
+     }
+ 
+     /** Returns the opacity to use for the fade on the left side of the tab strip. */
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/media/document_picture_in_picture_header/DocumentPictureInPictureHeaderViewBinder.java b/chrome/android/java/src/org/chromium/chrome/browser/media/document_picture_in_picture_header/DocumentPictureInPictureHeaderViewBinder.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/media/document_picture_in_picture_header/DocumentPictureInPictureHeaderViewBinder.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/media/document_picture_in_picture_header/DocumentPictureInPictureHeaderViewBinder.java
+@@ -58,7 +58,7 @@
+             view.addOnLayoutChangeListener(
+                     model.get(DocumentPictureInPictureHeaderProperties.ON_LAYOUT_CHANGE_LISTENER));
+         } else if (key == DocumentPictureInPictureHeaderProperties.NON_DRAGGABLE_AREAS) {
+-            view.setSystemGestureExclusionRects(
++            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) view.setSystemGestureExclusionRects(
+                     model.get(DocumentPictureInPictureHeaderProperties.NON_DRAGGABLE_AREAS));
+         } else if (key == DocumentPictureInPictureHeaderProperties.IS_BACK_TO_TAB_SHOWN) {
+             view.setBackToTabShown(
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarControlContainer.java
+@@ -1700,14 +1700,14 @@
+             int bottom = top + appHeaderState.getCaptionControlsHeight();
+ 
+             Rect exclusionRect = new Rect(left, top, right, bottom);
+-            super.setSystemGestureExclusionRects(List.of(exclusionRect));
++            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) super.setSystemGestureExclusionRects(List.of(exclusionRect));
+         } else {
+-            super.setSystemGestureExclusionRects(rects);
++            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) super.setSystemGestureExclusionRects(rects);
+         }
+     }
+ 
+     private void updateSystemGestureExclusions() {
+-        setSystemGestureExclusionRects(List.of());
++        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) setSystemGestureExclusionRects(List.of());
+     }
+ 
+     public void onXrSpaceModeChanged(Boolean fullSpaceMode) {
