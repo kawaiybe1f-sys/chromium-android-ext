@@ -1,0 +1,50 @@
+# ビルドとエミュレーターを1台に置いて保つ。秘密は渡さない（公開リポジトリ）。
+name: dev session
+on:
+  workflow_dispatch:
+    inputs:
+      state_key: { description: 完成したビルドの途中経過のキャッシュの名前, required: true }
+      label: { description: 目印, default: "" }
+permissions:
+  contents: read
+concurrency:
+  group: dev-session
+  cancel-in-progress: false
+jobs:
+  dev:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env: { CR_ROOT: /cr, CR_PROFILE: debug-x64-api25, CR_PATCHES: /tmp/all-patches, LABEL: "${{ inputs.label }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          t0=$(date +%s); echo "T0=$t0" >> "$GITHUB_ENV"; ls -l /dev/kvm; df -BG --output=avail / | tail -1
+          mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/; scripts/stage.sh clean
+      - uses: actions/cache/restore@v5
+        with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
+      - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
+      - run: timeout 2400 scripts/stage.sh fetch
+      - run: |
+          bash scripts/apk-dist.sh configure
+          cd /cr/src; PATH="$PATH:/cr/depot_tools" gn gen out/Stock | tail -1
+          echo "用意: $(( $(date +%s) - T0 ))秒"
+      - name: エミュレーターを用意（cleanの後、別の場所へ）
+        run: scripts/emu-prepare.sh "system-images;android-25;google_apis;x86_64"
+      - name: Uptermを開く
+        run: |
+          nohup bash scripts/upterm-host.sh > upterm.log 2>&1 &
+          for i in $(seq 1 60); do [[ -s session.json ]] && break; sleep 5; done
+          cat session.json; echo "用意合計: $(( $(date +%s) - T0 ))秒"
+      - uses: actions/upload-artifact@v7
+        with: { name: upterm-session, path: session.json, retention-days: 1 }
+      - name: 終わりを待つ（upterm-done / 5時間15分 / 30分操作なし）
+        run: |
+          while [[ ! -e /tmp/upterm-done ]]; do sleep 20; done; echo 終了
+      - if: always()
+        run: |
+          kill "$(cat /tmp/emu.pid 2>/dev/null)" 2>/dev/null || true
+          scripts/stage.sh pack /cr/pack; du -sh /cr/pack
+      - if: always()
+        uses: actions/cache/save@v5
+        with: { path: /cr/pack, key: "dev-session-state-${{ github.run_id }}-${{ github.run_attempt }}" }
