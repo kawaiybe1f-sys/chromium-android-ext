@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 10:15:00 +0900
+Subject: [PATCH 62/62] Guard splitNames/splitSourceDirs below API 26
+
+ApplicationInfo.splitNames was added in API 26; reading it in
+ChildConnectionAllocator.haveSplitsChanged crashes the process
+launcher thread on Android 7.1 (after the main activity displayed).
+Also guard PackagePaths.splitSourceDirs.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/base/android/java/src/org/chromium/base/process_launcher/ChildConnectionAllocator.java b/base/android/java/src/org/chromium/base/process_launcher/ChildConnectionAllocator.java
+--- a/base/android/java/src/org/chromium/base/process_launcher/ChildConnectionAllocator.java
++++ b/base/android/java/src/org/chromium/base/process_launcher/ChildConnectionAllocator.java
+@@ -59,6 +59,7 @@
+     private static String @Nullable [] sInitialAppInfoSplitNames;
+ 
+     private static boolean haveSplitsChanged() {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
+         String[] currentSplits =
+                 ContextUtils.getApplicationContext().getApplicationInfo().splitNames;
+         if (!sRecordedSplitNames) {
+diff --git a/components/crash/android/java/src/org/chromium/components/crash/browser/PackagePaths.java b/components/crash/android/java/src/org/chromium/components/crash/browser/PackagePaths.java
+--- a/components/crash/android/java/src/org/chromium/components/crash/browser/PackagePaths.java
++++ b/components/crash/android/java/src/org/chromium/components/crash/browser/PackagePaths.java
+@@ -5,6 +5,7 @@
+ package org.chromium.components.crash.browser;
+ 
+ import android.content.pm.PackageInfo;
++import android.os.Build;
+ import android.content.pm.PackageManager;
+ import android.text.TextUtils;
+ 
+@@ -44,7 +45,8 @@
+         if (pi.applicationInfo.sourceDir != null) {
+             zipPaths.add(pi.applicationInfo.sourceDir);
+         }
+-        if (pi.applicationInfo.splitSourceDirs != null) {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
++                && pi.applicationInfo.splitSourceDirs != null) {
+             Collections.addAll(zipPaths, pi.applicationInfo.splitSourceDirs);
+         }
+ 
