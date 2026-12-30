@@ -25,6 +25,7 @@ on:
 
 permissions:
   contents: read
+  actions: write  # 古いLint用キャッシュを消すため
 
 concurrency:
   group: patch-check-${{ inputs.label }}
@@ -41,9 +42,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - run: scripts/stage.sh clean
+      # Lintはdisable_android_lintの値がAPK用と違うので、途中経過は別の名前で持つ
+      - if: startsWith(inputs.label, 'lint')
+        uses: actions/cache/restore@v5
+        with: { path: /cr/pack, key: "lint-state-${{ github.run_id }}", restore-keys: "lint-state-" }
+      - if: startsWith(inputs.label, 'lint')
+        env: { CR_OUT_NAME: Set1 }
+        run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
       - env:
           CR_PATCHES: ${{ inputs.patches && format('{0}/patches', github.workspace) || '' }}
           CR_UBLOCK: "1"
+          CR_OUT_NAME: ${{ startsWith(inputs.label, 'lint') && 'Set1' || 'Stock' }}
         run: scripts/stage.sh fetch
       - name: gn gen とコンパイル
         env:
@@ -74,6 +83,18 @@ jobs:
             /cr/src/out/Set*/gen.log
           retention-days: 7
           if-no-files-found: ignore
+      # 古いLint用を消してから保存する（合計10GBでAPK用の最新を追い出さない）
+      - if: always() && startsWith(inputs.label, 'lint')
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" --jq '.actions_caches[] | select(.key | startswith("lint-state-")) | .id' |
+            while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" || true; done
+      - if: always() && startsWith(inputs.label, 'lint')
+        env: { CR_OUT_NAME: Set1, CR_DROP_SOURCE: "yes" }
+        run: scripts/stage.sh pack /cr/pack; du -sh /cr/pack
+      - if: always() && startsWith(inputs.label, 'lint')
+        uses: actions/cache/save@v5
+        with: { path: /cr/pack, key: "lint-state-${{ github.run_id }}" }
       - name: 生成物をまとめる
         if: inputs.keep != ''
         env:

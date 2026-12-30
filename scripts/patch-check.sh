@@ -10,7 +10,15 @@ note() { echo "$*" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
 case "${1:-}" in
 gen)
   n="$2"; shift 2; mkdir -p "out/$n"
-  { cat out/Stock/args.gn; printf '%s\n' "$@"; } > "out/$n/args.gn"
+  if [[ -f out/Stock/args.gn ]]; then base=$(cat out/Stock/args.gn); else base='target_os = "android"
+target_cpu = "arm64"
+is_debug = false
+dcheck_always_on = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+android_static_analysis = "off"'; fi
+  { printf '%s\n' "$base"; printf '%s\n' "$@"; } > "out/$n/args.gn"
   s=$(date +%s)
   if gn gen "out/$n" > "out/$n/gen.log" 2>&1; then note "gn gen $n: 成功（$(( $(date +%s) - s ))秒） $(tail -1 "out/$n/gen.log")"
     c=0; gn check "out/$n" "//extensions/*" > "out/$n/check.log" 2>&1 && gn check "out/$n" "//chrome/browser/extensions/*" >> "out/$n/check.log" 2>&1 || c=1
