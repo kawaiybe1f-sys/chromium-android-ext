@@ -13,6 +13,8 @@ if [[ ! -x /opt/android-emu/cmdline-tools/latest/bin/sdkmanager ]]; then
   mv /opt/android-emu/cmdline-tools/cmdline-tools /opt/android-emu/cmdline-tools/latest
 fi
 export PATH="$PATH:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin"
+command -v java >/dev/null || { echo "Javaがない（stage.sh cleanで消えた可能性）。入れ直す"; sudo apt-get install -y -q openjdk-17-jre-headless >/dev/null 2>&1 || true; }
+java -version 2>&1 | head -1
 yes | sdkmanager --licenses >/dev/null 2>&1 || true
 sdkmanager --install emulator platform-tools "$img" </dev/null 2>&1 | tr '\r' '\n' | grep -v '%' | tail -3
 mkdir -p "$ANDROID_AVD_HOME"; sudo chmod 666 /dev/kvm

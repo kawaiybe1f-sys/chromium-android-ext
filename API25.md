@@ -66,3 +66,10 @@ GPUは特権サービス側の退避を残すため変えない。
   切り替わるか無音になるか未確認。
 - 自動入力・PiP・TextClassifier・ContentCaptureなどAPI 26以降の
   機能は入口で切る方針（仕分け中）。
+
+- DRM: API 29未満はHandler版リスナーで代える（セッション喪失通知のみ
+  API 29以降）。鍵状態・期限・イベントは届く。
+- ArCore shim: 115シンボルをdlsymで取り、取得失敗でもtrueを返すため
+  7.1でも到達しうる。AR機能を使った場合に落ちる見込み。
+- ANGLE/DawnのAHardwareBuffer系: Vulkan/AHB経路に入った場合に通る。
+  0066の入口ガード外なので、GPU経路で当たれば個別に切る。

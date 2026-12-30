@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 起動済みエミュレーターへAPKを入れて試す（2回目以降はこれだけ）。 emu-test.sh <APK> <ABI> <画面の置き場> [URL]
 set -uo pipefail
-apk="$1"; abi="${2:-x86_64}"; shots="${3:-shots}"; url="${4:-data:text/html,<h1>HELLO</h1>}"; p=org.chromium.chrome; mkdir -p "$shots"
+apk="$1"; abi="${2:-x86_64}"; shots="${3:-shots}"; url="${4:-data:text/html,\<h1\>HELLO\</h1\>}"; p=org.chromium.chrome; mkdir -p "$shots"
 export ANDROID_HOME=/opt/android-emu ANDROID_AVD_HOME="$HOME/avd" PATH="$PATH:/opt/android-emu/platform-tools:/opt/android-emu/emulator"
 adb shell settings put global verifier_verify_adb_installs 0 >/dev/null 2>&1; adb shell setprop pm.dexopt.install verify >/dev/null 2>&1
 adb push "$apk" /data/local/tmp/chrome.apk >/dev/null && adb shell pm install -r -d -g --abi "$abi" /data/local/tmp/chrome.apk 2>&1 | tail -2
