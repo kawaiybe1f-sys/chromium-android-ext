@@ -60,5 +60,15 @@ jobs:
           for i in $(seq 1 60); do pgrep -f 'siso|ninja' >/dev/null || break; sleep 5; done
           scripts/stage.sh pack /cr/pack; du -sh /cr/pack
       - if: always()
+        run: |
+          mkdir -p dev-results; cp -r shots ext-out dev-results/ 2>/dev/null || true
+          export PATH="$PATH:/opt/android-emu/platform-tools"
+          adb logcat -d > dev-results/logcat.txt 2>/dev/null || true
+          sha256sum /cr/src/out/Stock/apks/ChromePublic.apk > dev-results/apk-sha256.txt 2>/dev/null || true
+          git rev-parse HEAD > dev-results/commit.txt
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: dev-session-results, path: dev-results, retention-days: 14 }
+      - if: always()
         uses: actions/cache/save@v5
         with: { path: /cr/pack, key: "dev-session-state-${{ github.run_id }}-${{ github.run_attempt }}" }
