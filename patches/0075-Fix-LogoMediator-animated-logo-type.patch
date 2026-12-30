@@ -10,86 +10,52 @@ Part of the Android 7.1 (API 25) compatibility series; see API25.md in
 the chromium-android-ext repository.
 ---
 diff --git a/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoMediator.java b/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoMediator.java
+diff --git a/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoMediator.java b/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoMediator.java
 --- a/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoMediator.java
 +++ b/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoMediator.java
-@@ -8,14 +8,20 @@
- import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.doesDefaultSearchEngineHaveLogo;
+@@ -457,24 +457,11 @@
+                         return;
+                     }
  
- import android.content.Context;
-+import android.graphics.Bitmap;
-+import android.graphics.BitmapFactory;
- import android.graphics.ImageDecoder;
- import android.graphics.drawable.AnimatedImageDrawable;
-+import android.graphics.drawable.BitmapDrawable;
- import android.graphics.drawable.Drawable;
-+import android.os.Build;
- 
- import androidx.annotation.IntDef;
-+import androidx.annotation.RequiresApi;
- import androidx.annotation.VisibleForTesting;
- 
- import org.chromium.base.Callback;
-+import org.chromium.base.ContextUtils;
- import org.chromium.base.Log;
- import org.chromium.base.ObserverList;
- import org.chromium.base.metrics.RecordHistogram;
-@@ -277,7 +283,7 @@
-         }
-     }
- 
--    /** Returns whether LogoView is visible.*/
-+    /** Returns whether LogoView is visible. */
-     boolean isLogoVisible() {
-         return mShouldShowLogo && mLogoModel.get(LogoProperties.VISIBILITY);
-     }
-@@ -454,18 +460,11 @@
-                     new AsyncTask<@Nullable AnimatedImageDrawable>() {
+-                    new AsyncTask<@Nullable Drawable>() {
++                    new AsyncTask<@Nullable AnimatedImageDrawable>() {
                          @Override
-                         protected @Nullable AnimatedImageDrawable doInBackground() {
-+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-+                                return null;
-+                            }
-                             try {
--                                Drawable drawable =
--                                        ImageDecoder.decodeDrawable(
--                                                ImageDecoder.createSource(
--                                                        ByteBuffer.wrap(
--                                                                animatedLogoImageFetchResult
--                                                                        .imageData)));
--                                if (!(drawable instanceof AnimatedImageDrawable)) {
--                                    Log.e(TAG, "Drawable is not animated.", drawable);
+-                        protected @Nullable Drawable doInBackground() {
+-                            // ImageDecoder and AnimatedImageDrawable require API 28; below
+-                            // that show the first frame as a static image instead.
++                        protected @Nullable AnimatedImageDrawable doInBackground() {
+                             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+-                                Bitmap bitmap =
+-                                        BitmapFactory.decodeByteArray(
+-                                                animatedLogoImageFetchResult.imageData,
+-                                                /* offset= */ 0,
+-                                                animatedLogoImageFetchResult.imageData.length);
+-                                if (bitmap == null) {
+-                                    Log.e(TAG, "Failed to parse logo");
 -                                    return null;
 -                                }
--                                return (AnimatedImageDrawable) drawable;
-+                                return decodeAnimatedLogo(animatedLogoImageFetchResult.imageData);
-                             } catch (IOException ex) {
-                                 Log.e(TAG, "Failed to parse logo", ex);
-                                 return null;
-@@ -481,6 +480,17 @@
-                 });
+-                                return new BitmapDrawable(
+-                                        ContextUtils.getApplicationContext().getResources(),
+-                                        bitmap);
++                                return null;
+                             }
+                             try {
+                                 return decodeAnimatedLogo(animatedLogoImageFetchResult.imageData);
+@@ -485,7 +472,7 @@
+                         }
+ 
+                         @Override
+-                        protected void onPostExecute(@Nullable Drawable result) {
++                        protected void onPostExecute(@Nullable AnimatedImageDrawable result) {
+                             if (result == null) return;
+                             mLogoModel.set(LogoProperties.ANIMATED_LOGO, result);
+                         }
+@@ -494,7 +481,7 @@
      }
  
-+    @RequiresApi(Build.VERSION_CODES.P)
+     @RequiresApi(Build.VERSION_CODES.P)
+-    private static @Nullable Drawable decodeAnimatedLogo(byte[] imageData) throws IOException {
 +    private static @Nullable AnimatedImageDrawable decodeAnimatedLogo(byte[] imageData) throws IOException {
-+        Drawable drawable =
-+                ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(imageData)));
-+        if (!(drawable instanceof AnimatedImageDrawable)) {
-+            Log.e(TAG, "Drawable is not animated.", drawable);
-+            return null;
-+        }
-+        return drawable;
-+    }
-+
-     private void getSearchProviderLogo(final LogoObserver logoObserver) {
-         assert mLogoBridge != null;
- 
-@@ -547,8 +557,7 @@
-      * @return The impression URL string to ping, or null if unpopulated.
-      */
-     @VisibleForTesting
--    @Nullable
--    String getImpressionLogUrl(@Nullable Logo logo) {
-+    @Nullable String getImpressionLogUrl(@Nullable Logo logo) {
-         if (logo == null) return null;
- 
-         if (mIsNightMode) {
+         Drawable drawable =
+                 ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(imageData)));
+         if (!(drawable instanceof AnimatedImageDrawable)) {
