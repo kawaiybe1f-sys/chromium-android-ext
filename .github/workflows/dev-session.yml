@@ -44,6 +44,8 @@ jobs:
       - if: always()
         run: |
           kill "$(cat /tmp/emu.pid 2>/dev/null)" 2>/dev/null || true
+          pkill -INT -f 'siso|ninja' || true
+          for i in $(seq 1 60); do pgrep -f 'siso|ninja' >/dev/null || break; sleep 5; done
           scripts/stage.sh pack /cr/pack; du -sh /cr/pack
       - if: always()
         uses: actions/cache/save@v5

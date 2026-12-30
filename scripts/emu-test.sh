@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 起動済みエミュレーターへAPKを入れて試す（2回目以降はこれだけ）。 emu-test.sh <APK> <ABI> <画面の置き場> [URL]
 set -uo pipefail
+touch /tmp/upterm-activity 2>/dev/null || true
 apk="$1"; abi="${2:-x86_64}"; shots="${3:-shots}"; url="${4:-data:text/html,\<h1\>HELLO\</h1\>}"; p=org.chromium.chrome; mkdir -p "$shots"
 export ANDROID_HOME=/opt/android-emu ANDROID_AVD_HOME="$HOME/avd" PATH="$PATH:/opt/android-emu/platform-tools:/opt/android-emu/emulator"
 adb shell settings put global verifier_verify_adb_installs 0 >/dev/null 2>&1; adb shell setprop pm.dexopt.install verify >/dev/null 2>&1
@@ -13,3 +14,4 @@ ok=0; first=""; for i in 1 2 3 4 5 6; do sleep 10; main=$(adb shell pidof "$p" |
 adb shell ps | grep "$p"; adb exec-out screencap -p > "$shots/start.png"
 adb logcat -d | grep -iE "FATAL|Fatal signal|Displayed $p" | head -8 | cut -c1-220
 (( ok == 6 )) && echo "結果: 60秒動き続けた" || echo "結果: 動き続けなかった"
+touch /tmp/upterm-activity 2>/dev/null || true
