@@ -22,7 +22,7 @@ timeout 1800 adb shell pm install -r -d -g --abi "$abi" /data/local/tmp/chrome.a
 adb shell "echo '_ --disable-fre --no-first-run' > /data/local/tmp/chrome-command-line"
 timeout 60 adb shell am start -W -n $p/com.google.android.apps.chrome.Main -a android.intent.action.VIEW -d "data:text/html,\<h1\>HELLO\</h1\>" | grep -E 'Status|TotalTime|LaunchState'
 # 7.1のtoolbox版psは -A を受け付けない。本体はpidof、子プロセスは引数なしpsで数える
-ok=0; for i in 1 2 3 4 5 6; do sleep 10; main=$(adb shell pidof "$p" | tr -d '\r'); n=$(adb shell ps | grep -c "$p"); echo "$((i*10))秒後: 本体pid=${main:-なし} プロセス数=$n"; [[ -n "$main" ]] && ok=$((ok+1)); done
+ok=0; first=""; for i in 1 2 3 4 5 6; do sleep 10; main=$(adb shell pidof "$p" | tr -d '\r'); n=$(adb shell ps | grep -c "$p"); echo "$((i*10))秒後: 本体pid=${main:-なし} プロセス数=$n"; [[ -z "$first" && -n "$main" ]] && first="$main"; [[ -n "$main" && "$main" == "$first" ]] && ok=$((ok+1)); done; echo "最初の本体pid: ${first:-なし}"
 adb shell ps | grep "$p" 
 adb exec-out screencap -p > "$shots/start.png"
 adb logcat -d | grep -iE "FATAL|Fatal signal|UnsatisfiedLink|$p.*died|dlopen failed|Displayed $p" | head -8 | cut -c1-220

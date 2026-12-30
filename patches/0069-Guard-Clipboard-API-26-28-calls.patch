@@ -75,18 +75,20 @@ diff --git a/ui/android/java/src/org/chromium/ui/base/ClipboardImpl.java b/ui/an
      }
  
      @Override
-@@ -808,7 +819,9 @@
+@@ -808,7 +819,11 @@
              if (clipData == null) {
                  clipData = ClipData.newUri(cr, null, uri);
              } else {
 -                clipData.addItem(cr, new ClipData.Item(uri));
 +                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
 +                    clipData.addItem(cr, new ClipData.Item(uri));
++                } else {
++                    clipData.addItem(new ClipData.Item(uri));
 +                }
              }
          }
          if (clipData != null) {
-@@ -821,7 +834,11 @@
+@@ -821,7 +836,11 @@
      @Override
      protected void clear() {
          try {
@@ -99,7 +101,7 @@ diff --git a/ui/android/java/src/org/chromium/ui/base/ClipboardImpl.java b/ui/an
          } catch (Exception e) {
              // Fall back to set an empty string to the clipboard.
              setPrimaryClipNoException(ClipData.newPlainText(null, null));
-@@ -941,8 +958,8 @@
+@@ -941,8 +960,8 @@
              notifyPrimaryClipUnavailable(/* clipChanged= */ true);
              return;
          }
@@ -110,7 +112,7 @@ diff --git a/ui/android/java/src/org/chromium/ui/base/ClipboardImpl.java b/ui/an
              if (clipTimestamp <= mLastObservedClipTimestamp
                      || clipTimestamp <= getLastModifiedTimeMs()) {
                  return;
-@@ -1021,7 +1038,7 @@
+@@ -1021,7 +1040,7 @@
              return;
          }
  
