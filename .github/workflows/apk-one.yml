@@ -50,8 +50,8 @@ jobs:
           codecs "作る前。上は新しい設定、下は前のビルドの値"
           python3 -I "$GITHUB_WORKSPACE/scripts/patch_in_apk.py" keep out/Stock /tmp/keep || true
           python3 -I "$GITHUB_WORKSPACE/scripts/marks_in_apk.py" keep out/Stock /tmp/keep /tmp/all-patches || true
-          t=$(date +%s); rc=0; timeout --signal=INT --kill-after=300 14400 env --default-signal=INT $s ninja -C out/Stock -offline chrome_public_apk > /tmp/b.log 2>&1 || rc=$?
-          echo "$(( $(date +%s) - t ))秒、終了コード $rc"; tr '\r' '\n' < /tmp/b.log | grep -aE -A15 'FAILED|error:' | head -80 | cut -c1-400; python3 -I "$GITHUB_WORKSPACE/scripts/dist.py" stats out/Stock/siso_metrics.json | head -8 || true
+          t=$(date +%s); rc=0; timeout --signal=INT --kill-after=300 14400 env --default-signal=INT $s ninja -C out/Stock -offline -k 0 chrome_public_apk > /tmp/b.log 2>&1 || rc=$?
+          echo "$(( $(date +%s) - t ))秒、終了コード $rc"; tr '\r' '\n' < /tmp/b.log | grep -aE 'FAILED|error:' | cut -c1-400; python3 -I "$GITHUB_WORKSPACE/scripts/dist.py" stats out/Stock/siso_metrics.json | head -8 || true
           (( rc == 0 )) || exit $rc; ls -l out/Stock/apks/ChromePublic.apk
           v=third_party/ublock_origin/version.json; if [[ -f $v ]]; then python3 "$GITHUB_WORKSPACE/scripts/ublock-in-apk.py" out/Stock/apks/ChromePublic.apk $v; fi
           python3 -I "$GITHUB_WORKSPACE/scripts/patch_in_apk.py" check out/Stock /tmp/keep "$(ls -d third_party/android_sdk/public/build-tools/*/dexdump | tail -1)" /tmp/all-patches || true
