@@ -31,9 +31,6 @@ diff --git a/content/public/android/java/src/org/chromium/content_public/browser
 diff --git a/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java b/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java
 --- a/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java
 +++ b/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java
-diff --git a/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java b/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java
---- a/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java
-+++ b/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java
 @@ -360,6 +360,7 @@
              float width,
              float height,
