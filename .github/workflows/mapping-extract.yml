@@ -1,0 +1,65 @@
+# 途中経過（キャッシュ）からmappingを取り出し、PGOとリンクの記録も出す。コンパイルはしない。
+name: mapping extract
+on:
+  workflow_dispatch:
+    inputs:
+      state_key: { description: 途中経過のキャッシュの名前, required: true }
+      label: { description: 成果物に付ける目印, default: "" }
+permissions:
+  contents: read
+jobs:
+  extract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: { CR_ROOT: /cr, LABEL: "${{ inputs.label }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: scripts/stage.sh clean
+      - uses: actions/cache/restore@v5
+        with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
+      - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack; ls -l /cr/src/out/Stock/apks/
+      - run: |
+          mkdir -p /tmp/map; gzip -c /cr/src/out/Stock/apks/ChromePublic.apk.mapping > /tmp/map/mapping.txt.gz
+          sha256sum /cr/src/out/Stock/apks/ChromePublic.apk /cr/src/out/Stock/apks/ChromePublic.apk.mapping; ls -l /tmp/map
+      - uses: actions/upload-artifact@v7
+        with: { name: "mapping-${{ github.run_id }}${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: /tmp/map, retention-days: 14 }
+      - run: |
+          cd /cr/src; export PATH="$PATH:/cr/depot_tools"
+          echo "== -fprofile-use の入ったコンパイルコマンド（無作為に5件）"
+          third_party/ninja/ninja -C out/Stock -t commands chrome_public_apk 2>/dev/null | grep -o '\-fprofile-use=[^ ]*' | sort | uniq -c | head
+          third_party/ninja/ninja -C out/Stock -t commands chrome_public_apk 2>/dev/null | grep '\-fprofile-use=' | shuf -n 5 | cut -c1-300
+          echo "== リンクの時間（.ninja_log）"
+          grep -E 'libchrome\.so$' out/Stock/.ninja_log | tail -3
+          python3 - <<'P'
+          rows=[l.split('\t') for l in open('out/Stock/.ninja_log') if l.rstrip().endswith('libchrome.so')]
+          for r in rows[-3:]: print('libchrome.so link', (int(r[1])-int(r[0]))/1000, '秒')
+          P
+      - run: |
+          cd /cr/src
+          prof=$(ls chrome/build/pgo_profiles/*.profdata | head -1); echo "profile: $prof"
+          pd=$(ls third_party/llvm-build/Release+Asserts/bin/llvm-profdata 2>/dev/null || find third_party -name llvm-profdata -type f | head -1); echo "llvm-profdata: $pd"
+          nm=$(dirname "$pd")/llvm-nm
+          "$pd" show --all-functions "$prof" > /tmp/prof.txt 2>/dev/null || "$pd" show "$prof" > /tmp/prof.txt
+          head -5 /tmp/prof.txt; grep -c . /tmp/prof.txt
+          python3 - "$nm" <<'P'
+          import random, re, subprocess, sys, glob
+          nm=sys.argv[1]
+          prof=set()
+          for l in open('/tmp/prof.txt',errors='replace'):
+              m=re.match(r'\s*(\S.*):\s*$',l)
+              if m and not l.startswith((' ','\t')): prof.add(m.group(1).strip())
+          print('profile functions:',len(prof))
+          objs=[o for o in glob.glob('out/Stock/obj/**/*.o',recursive=True)]
+          random.seed(1); sample=random.sample(objs,min(30,len(objs)))
+          tot=hit=0
+          for o in sample:
+              try: out=subprocess.run([nm,'--defined-only',o],capture_output=True,text=True,timeout=60).stdout
+              except Exception: continue
+              syms=[l.split()[-1] for l in out.splitlines() if len(l.split())>=3 and l.split()[-2] in 'TtWw']
+              syms=[s for s in syms if not s.startswith(('_ZTI','_ZTV','_ZTS'))]
+              h=sum(1 for s in syms if s in prof)
+              tot+=len(syms); hit+=h
+              print(o, h, '/', len(syms))
+          if tot: print(f'無作為{len(sample)}ファイル: プロファイルに記録がある関数 {hit}/{tot} = {hit/tot:.1%}')
+          P
