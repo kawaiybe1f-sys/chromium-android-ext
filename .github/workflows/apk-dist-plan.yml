@@ -69,7 +69,7 @@ jobs:
           import random, re, subprocess, sys, glob
           nm=sys.argv[1]; prof=set()
           for l in open('/tmp/prof.txt',errors='replace'):
-              m=re.match(r'Function:\s*(\S+)',l) or re.match(r'(\S.*):\s*$',l)
+              s=l.strip(); m=re.match(r'(\S+):$',s)
               if m: prof.add(m.group(1).strip())
           print('profile functions:',len(prof))
           objs=glob.glob('out/Stock/obj/**/*.o',recursive=True)
