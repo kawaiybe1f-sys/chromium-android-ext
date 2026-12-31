@@ -142,6 +142,12 @@ jobs:
         if: always() && steps.end.outputs.state == 'done' && inputs.target == 'chrome_public_apk'
         uses: actions/upload-artifact@v7
         with: { name: "ChromePublic-dist-${{ contains(inputs.profile, '-x64') && 'x64' || contains(inputs.profile, '-arm') && 'arm' || 'arm64' }}", path: /cr/src/out/Stock/apks/ChromePublic.apk, retention-days: 3, if-no-files-found: error }
+      - name: mappingを保存する
+        if: always() && steps.end.outputs.state == 'done' && inputs.target == 'chrome_public_apk'
+        run: mkdir -p /tmp/map && gzip -c /cr/src/out/Stock/apks/ChromePublic.apk.mapping > /tmp/map/mapping.txt.gz && ls -l /tmp/map
+      - if: always() && steps.end.outputs.state == 'done' && inputs.target == 'chrome_public_apk'
+        uses: actions/upload-artifact@v7
+        with: { name: "mapping-${{ github.run_id }}", path: /tmp/map, retention-days: 14 }
       - name: コンパイル結果だけを取り出す
         if: always() && steps.c1.outputs.state != ''
         run: bash scripts/apk-dist.sh results /cr/results
