@@ -8,6 +8,8 @@ on:
       abi: { description: 入れるABI, type: choice, options: [arm64-v8a, armeabi-v7a, x86_64], default: arm64-v8a }
       images: { description: 試す仮想のスマホ（JSON）, default: '["android-30;google_apis;x86_64","android-31;google_apis;x86_64","android-35;google_apis;x86_64"]' }
       upterm: { description: Uptermで直接入って作業する, type: boolean, default: false }
+      old_run_id: { description: 上書き前のAPKの実行番号（任意）, default: '' }
+      old_artifact: { description: 上書き前の成果物の名前, default: '' }
 
 permissions:
   contents: read
@@ -27,6 +29,9 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/download-artifact@v8
         with: { name: "${{ inputs.artifact }}", path: apk, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
+      - if: inputs.old_run_id != ''
+        uses: actions/download-artifact@v8
+        with: { name: "${{ inputs.old_artifact }}", path: apk-old, run-id: "${{ inputs.old_run_id }}", github-token: "${{ github.token }}" }
       - if: inputs.upterm
         env: { IMG: "${{ matrix.image }}", ABI: "${{ inputs.abi }}" }
         run: |
