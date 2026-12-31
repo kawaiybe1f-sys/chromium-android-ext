@@ -25,7 +25,7 @@ jobs:
                   assert re.fullmatch(r"\d+", str(r)) and re.fullmatch(r"[\w.-]+", a)
                   print(k, r, a)
           P
-          while read -r k r a; do mkdir -p "$k/$r"; gh run download "$r" -R "$GITHUB_REPOSITORY" -n "$a" -D "$k/$r"; done < runs.txt; find new old -type f | xargs ls -l
+          while read -r k r a; do mkdir -p "$k/$a"; gh run download "$r" -R "$GITHUB_REPOSITORY" -n "$a" -D "$k/$a"; done < runs.txt; find new old -type f | xargs ls -l
       - name: 圧縮して試験用の鍵で署名する
         run: scripts/apk-squeeze.sh "$(find new -name '*.apk')" ChromePublic-unsigned-api25-0088.apk lib+dex test-key
       - name: 確かめる
