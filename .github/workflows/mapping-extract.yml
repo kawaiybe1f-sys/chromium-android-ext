@@ -22,6 +22,10 @@ jobs:
       - run: |
           mkdir -p /tmp/map; gzip -c /cr/src/out/Stock/apks/ChromePublic.apk.mapping > /tmp/map/mapping.txt.gz
           sha256sum /cr/src/out/Stock/apks/ChromePublic.apk /cr/src/out/Stock/apks/ChromePublic.apk.mapping; ls -l /tmp/map
+          echo "== thinlto-cache（途中経過はout全体を固めるので、ここにあれば入っている）"
+          du -sh /cr/src/out/Stock/thinlto-cache 2>/dev/null || echo "thinlto-cacheなし"
+          find /cr/src/out/Stock/thinlto-cache -type f 2>/dev/null | wc -l
+          du -sh /cr/src/out/Stock
       - uses: actions/upload-artifact@v7
         with: { name: "mapping-${{ github.run_id }}${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: /tmp/map, retention-days: 14 }
       - run: |
