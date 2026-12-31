@@ -60,7 +60,7 @@ diff --git a/chrome/android/java/res_base/drawable/ic_launcher.xml b/chrome/andr
 +<!-- Fallback for Android below 26, which has no adaptive icons. The
 +     adaptive version lives in drawable-v26/. -->
 +<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
-+    android:src="@mipmap/layered_app_icon" />
++    android:src="@mipmap/app_icon" />
 diff --git a/chrome/android/java/res_base/drawable/ic_launcher_round.xml b/chrome/android/java/res_base/drawable/ic_launcher_round.xml
 --- a/chrome/android/java/res_base/drawable/ic_launcher_round.xml
 +++ b/chrome/android/java/res_base/drawable/ic_launcher_round.xml
@@ -76,4 +76,4 @@ diff --git a/chrome/android/java/res_base/drawable/ic_launcher_round.xml b/chrom
 +<!-- Fallback for Android below 26, which has no adaptive icons. The
 +     adaptive version lives in drawable-v26/. -->
 +<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
-+    android:src="@mipmap/layered_app_icon" />
++    android:src="@mipmap/app_icon" />

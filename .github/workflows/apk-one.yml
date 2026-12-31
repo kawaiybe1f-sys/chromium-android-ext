@@ -67,7 +67,7 @@ jobs:
         with: { name: "${{ inputs.profile == 'release' && 'ChromePublic-raw' || 'ChromePublic-one' }}-${{ (inputs.profile == 'debug-x64' || inputs.profile == 'debug-x64-api25') && 'x64' || (inputs.profile == 'debug-arm' || inputs.profile == 'debug-arm-api25') && 'arm' || 'arm64' }}${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: /tmp/art/*.apk, retention-days: 3, if-no-files-found: error }
       - if: steps.b.outputs.done     # 難読化した名前を元に戻す対応表（落ちたときの調査用）
         uses: actions/upload-artifact@v7
-        with: { name: "mapping-${{ github.run_id }}", path: /tmp/map, retention-days: 3 }
+        with: { name: "mapping-${{ github.run_id }}", path: /tmp/map, retention-days: 14 }
       - if: steps.b.outputs.done
         run: scripts/stage.sh pack /cr/pack
       - if: steps.b.outputs.done
