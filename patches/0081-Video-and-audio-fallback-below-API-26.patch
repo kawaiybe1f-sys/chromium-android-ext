@@ -28,25 +28,6 @@ diff --git a/media/audio/android/audio_manager_android.cc b/media/audio/android/
    if (!base::FeatureList::IsEnabled(features::kUseAAudioInput)) {
      return false;
    }
-@@ -1208,12 +1214,14 @@
-     frames_per_buffer = user_buffer_size;
-   }
- 
--  // Building with Dolby or DTS support also builds HDMI passthrough. Don't
--  // offer it: the compressed stream would then go to a connected display or
--  // receiver instead of the device's decoder, which changes how volume, speed
--  // and mixing behave. With no formats here, everything is decoded to PCM, as
--  // in a build without those codecs.
-+#if BUILDFLAG(ENABLE_PASSTHROUGH_AUDIO_CODECS)
-+  // Specify hardware capabilities for HDMI audio passthrough
-+  AudioParameters::HardwareCapabilities hardware_capabilities(
-+      GetJniDelegate().GetHdmiOutputEncodingFormats(),
-+      /*require_encapsulation=*/false);
-+#else
-   AudioParameters::HardwareCapabilities hardware_capabilities;
-+#endif
- 
-   return AudioParameters(AudioParameters::AUDIO_PCM_LOW_LATENCY,
                           channel_layout_config, sample_rate, frames_per_buffer,
 diff --git a/media/gpu/android/media_codec_video_decoder.cc b/media/gpu/android/media_codec_video_decoder.cc
 diff --git a/media/gpu/android/media_codec_video_decoder.cc b/media/gpu/android/media_codec_video_decoder.cc

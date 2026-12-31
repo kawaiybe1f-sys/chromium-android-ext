@@ -48,3 +48,22 @@ diff --git a/third_party/ffmpeg/ffmpeg_generated.gni b/third_party/ffmpeg/ffmpeg
    ffmpeg_c_sources += [
      "libavcodec/arm/h264chroma_init_arm.c",
      "libavcodec/arm/h264dsp_init_arm.c",
+diff --git a/third_party/ffmpeg/chromium/config/Chrome/android/arm-neon/libavcodec/codec_list.c b/third_party/ffmpeg/chromium/config/Chrome/android/arm-neon/libavcodec/codec_list.c
+--- a/third_party/ffmpeg/chromium/config/Chrome/android/arm-neon/libavcodec/codec_list.c
++++ b/third_party/ffmpeg/chromium/config/Chrome/android/arm-neon/libavcodec/codec_list.c
+@@ -1,3 +1,4 @@
+ static const FFCodec * const codec_list[] = {
+     &ff_aac_decoder,
++    &ff_h264_decoder,
+     NULL };
+diff --git a/third_party/ffmpeg/chromium/config/Chrome/android/arm-neon/libavcodec/parser_list.c b/third_party/ffmpeg/chromium/config/Chrome/android/arm-neon/libavcodec/parser_list.c
+--- a/third_party/ffmpeg/chromium/config/Chrome/android/arm-neon/libavcodec/parser_list.c
++++ b/third_party/ffmpeg/chromium/config/Chrome/android/arm-neon/libavcodec/parser_list.c
+@@ -1,6 +1,7 @@
+ static const FFCodecParser * const parser_list[] = {
+     &ff_aac_parser,
+     &ff_flac_parser,
++    &ff_h264_parser,
+     &ff_mpegaudio_parser,
+     &ff_vp9_parser,
+     NULL };
