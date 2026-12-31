@@ -9,6 +9,7 @@ on:
       profile: { description: "設定の組（build-args）", type: choice, options: ["", debug, debug-arm, debug-x64, debug-api25, debug-x64-api25, debug-arm-api25, release, release-arm-api25], default: debug }
       codecs: { description: 動画の設定の確認だけをする（関係する対象だけコンパイル）, type: boolean, default: false }
       try_compile: { description: 小さい割合だけコンパイルしてPGOの警告を見る, type: boolean, default: false }
+      extract_mapping: { description: mappingとPGO・リンク・thinlto-cacheの記録を取り出す（コンパイルしない）, type: boolean, default: false }
 
 permissions:
   contents: read
@@ -30,6 +31,48 @@ jobs:
         with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
       - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
       - run: timeout 2400 scripts/stage.sh fetch
+      - if: inputs.extract_mapping
+        run: |
+          ls -l /cr/src/out/Stock/apks/
+          mkdir -p /tmp/map; gzip -c /cr/src/out/Stock/apks/ChromePublic.apk.mapping > /tmp/map/mapping.txt.gz
+          sha256sum /cr/src/out/Stock/apks/ChromePublic.apk /cr/src/out/Stock/apks/ChromePublic.apk.mapping; ls -l /tmp/map
+          echo "== thinlto-cache"; du -sh /cr/src/out/Stock/thinlto-cache 2>/dev/null || echo "thinlto-cacheなし"
+          find /cr/src/out/Stock/thinlto-cache -type f 2>/dev/null | wc -l; du -sh /cr/src/out/Stock
+      - if: inputs.extract_mapping
+        uses: actions/upload-artifact@v7
+        with: { name: "mapping-${{ github.run_id }}-release-arm-api25", path: /tmp/map, retention-days: 14 }
+      - if: inputs.extract_mapping
+        run: |
+          cd /cr/src; export PATH="$PATH:/cr/depot_tools"
+          echo "== -fprofile-use"; third_party/ninja/ninja -C out/Stock -t commands chrome_public_apk 2>/dev/null | grep -o '\-fprofile-use=[^ ]*' | sort | uniq -c | head
+          third_party/ninja/ninja -C out/Stock -t commands chrome_public_apk 2>/dev/null | grep '\-fprofile-use=' | shuf -n 3 | cut -c1-300
+          echo "== リンク時間"; grep -E 'libchrome\.so$' out/Stock/.ninja_log | tail -3
+          grep -a 'libchrome.so' out/Stock/siso_metrics.json | tail -2 | cut -c1-1000
+          python3 - <<'P'
+          rows=[l.split('\t') for l in open('out/Stock/.ninja_log') if l.rstrip().endswith('libchrome.so')]
+          for r in rows[-3:]: print('libchrome.so link', (int(r[1])-int(r[0]))/1000, '秒')
+          P
+          prof=$(ls chrome/build/pgo_profiles/*.profdata | head -1); echo "profile: $prof"
+          pd=$(find third_party -name llvm-profdata -type f | head -1); echo "llvm-profdata: $pd"; nm=$(dirname "$pd")/llvm-nm
+          "$pd" show --all-functions "$prof" > /tmp/prof.txt 2>/dev/null || "$pd" show "$prof" > /tmp/prof.txt
+          head -5 /tmp/prof.txt
+          python3 - "$nm" <<'P'
+          import random, re, subprocess, sys, glob
+          nm=sys.argv[1]; prof=set()
+          for l in open('/tmp/prof.txt',errors='replace'):
+              m=re.match(r'Function:\s*(\S+)',l) or re.match(r'(\S.*):\s*$',l)
+              if m: prof.add(m.group(1).strip())
+          print('profile functions:',len(prof))
+          objs=glob.glob('out/Stock/obj/**/*.o',recursive=True)
+          random.seed(1); sample=random.sample(objs,min(30,len(objs))); tot=hit=0
+          for o in sample:
+              try: out=subprocess.run([nm,'--defined-only',o],capture_output=True,text=True,timeout=60).stdout
+              except Exception: continue
+              syms=[l.split()[-1] for l in out.splitlines() if len(l.split())>=3 and l.split()[-2] in 'TtWw']
+              syms=[s for s in syms if not s.startswith(('_ZTI','_ZTV','_ZTS'))]
+              h=sum(1 for s in syms if s in prof); tot+=len(syms); hit+=h; print(o,h,'/',len(syms))
+          if tot: print(f'無作為{len(sample)}ファイル: 記録がある関数 {hit}/{tot} = {hit/tot:.1%}')
+          P
       - if: inputs.codecs
         run: scripts/codec-look.sh "$CR_PROFILE" 5400
       - if: inputs.try_compile
@@ -43,7 +86,7 @@ jobs:
           tail -2 /tmp/b.log | cut -c1-300
           python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | head -4
           exit $rc
-      - if: "!inputs.codecs && !inputs.try_compile"
+      - if: "!inputs.codecs && !inputs.try_compile && !inputs.extract_mapping"
         run: |
           bash scripts/apk-dist.sh configure
           cd /cr/src; export PATH="$PATH:/cr/depot_tools"; for a in target_cpu default_min_sdk_version is_official_build use_thin_lto chrome_pgo_phase clang_use_default_sample_profile optimize_for_size disable_fieldtrial_testing_config enable_ffmpeg_video_decoders exclude_unwind_tables enable_resource_allowlist_generation enable_pseudolocales chrome_apk_locales enable_desktop_android_extensions; do gn args out/Stock --list=$a --short || true; done
