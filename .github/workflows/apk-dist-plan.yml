@@ -6,7 +6,7 @@ on:
       state_key: { description: 途中経過のキャッシュの名前, required: true }
       patches: { description: "patchesフォルダーのパッチを当てる", type: boolean, default: true }
       extra_args: { description: "GNに足す設定（; 区切り）", default: "" }
-      profile: { description: "設定の組（build-args）", type: choice, options: ["", debug, debug-arm, debug-x64, debug-api25, debug-x64-api25, debug-arm-api25, release], default: debug }
+      profile: { description: "設定の組（build-args）", type: choice, options: ["", debug, debug-arm, debug-x64, debug-api25, debug-x64-api25, debug-arm-api25, release, release-arm-api25], default: debug }
       codecs: { description: 動画の設定の確認だけをする（関係する対象だけコンパイル）, type: boolean, default: false }
 
 permissions:
@@ -34,7 +34,7 @@ jobs:
       - if: "!inputs.codecs"
         run: |
           bash scripts/apk-dist.sh configure
-          cd /cr/src; export PATH="$PATH:/cr/depot_tools"; for a in is_official_build use_thin_lto exclude_unwind_tables enable_resource_allowlist_generation enable_pseudolocales chrome_apk_locales enable_desktop_android_extensions; do gn args out/Stock --list=$a --short || true; done
+          cd /cr/src; export PATH="$PATH:/cr/depot_tools"; for a in target_cpu default_min_sdk_version is_official_build use_thin_lto chrome_pgo_phase clang_use_default_sample_profile optimize_for_size disable_fieldtrial_testing_config enable_ffmpeg_video_decoders exclude_unwind_tables enable_resource_allowlist_generation enable_pseudolocales chrome_apk_locales enable_desktop_android_extensions; do gn args out/Stock --list=$a --short || true; done
           cp out/Stock/siso_metrics.json /tmp/old.json 2>/dev/null || true
           third_party/siso/cipd/siso ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true
           tr '\r' '\n' < /tmp/n.log | grep -vE '^\[' | tail -8 | cut -c1-300

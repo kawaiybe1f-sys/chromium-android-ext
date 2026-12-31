@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       state_key: { description: 完成したビルドの途中経過のキャッシュの名前, required: true }
-      profile: { description: 設定の組（build-args）, type: choice, options: [debug, debug-arm, debug-x64, debug-api25, debug-x64-api25, debug-arm-api25, release], default: debug }
+      profile: { description: 設定の組（build-args）, type: choice, options: [debug, debug-arm, debug-x64, debug-api25, debug-x64-api25, debug-arm-api25, release, release-arm-api25], default: debug }
       patches_commit: { description: "当てるpatches/のコミット（空なら今のmain）", default: "" }
       label: { description: "成果物とAPKの名前に付ける目印（例 1226-2）", default: "" }
       max_cc: { description: "作るC/C++の上限。超えたら数えるだけで終わる", default: "2500" }
@@ -64,7 +64,7 @@ jobs:
           echo "done=1" >> "$GITHUB_OUTPUT"
       - if: steps.b.outputs.done
         uses: actions/upload-artifact@v7
-        with: { name: "${{ inputs.profile == 'release' && 'ChromePublic-raw' || 'ChromePublic-one' }}-${{ (inputs.profile == 'debug-x64' || inputs.profile == 'debug-x64-api25') && 'x64' || (inputs.profile == 'debug-arm' || inputs.profile == 'debug-arm-api25') && 'arm' || 'arm64' }}${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: /tmp/art/*.apk, retention-days: 3, if-no-files-found: error }
+        with: { name: "${{ contains(inputs.profile, 'release') && 'ChromePublic-raw' || 'ChromePublic-one' }}-${{ (inputs.profile == 'debug-x64' || inputs.profile == 'debug-x64-api25') && 'x64' || (inputs.profile == 'debug-arm' || inputs.profile == 'debug-arm-api25' || inputs.profile == 'release-arm-api25') && 'arm' || 'arm64' }}${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: /tmp/art/*.apk, retention-days: 3, if-no-files-found: error }
       - if: steps.b.outputs.done     # 難読化した名前を元に戻す対応表（落ちたときの調査用）
         uses: actions/upload-artifact@v7
         with: { name: "mapping-${{ github.run_id }}", path: /tmp/map, retention-days: 14 }
@@ -77,7 +77,7 @@ jobs:
   # 作る台は空きのためにAndroidの道具を消しているので、リリース用の圧縮は別の台で行う。署名はこの後に apk-sign.yml で行う
   squeeze:
     needs: build
-    if: inputs.profile == 'release' && needs.build.outputs.done
+    if: contains(inputs.profile, 'release') && needs.build.outputs.done
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env: { LABEL: "${{ inputs.label }}" }
@@ -85,7 +85,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/download-artifact@v8
-        with: { name: "ChromePublic-raw-arm64${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: apk }
-      - run: scripts/apk-squeeze.sh "$(find apk -name '*.apk')" "ChromePublic-unsigned${LABEL:+-$LABEL}.apk"
+        with: { name: "ChromePublic-raw-${{ inputs.profile == 'release-arm-api25' && 'arm' || 'arm64' }}${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: apk }
+      - run: scripts/apk-squeeze.sh "$(find apk -name '*.apk')" "ChromePublic-unsigned${LABEL:+-$LABEL}.apk" lib+dex ${{ inputs.profile == 'release-arm-api25' && 'test-key' || '' }}
       - uses: actions/upload-artifact@v7
-        with: { name: "ChromePublic-unsigned-arm64${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: "ChromePublic-unsigned*.apk", retention-days: 3, if-no-files-found: error }
+        with: { name: "ChromePublic-unsigned-${{ inputs.profile == 'release-arm-api25' && 'arm' || 'arm64' }}${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: "ChromePublic-unsigned*.apk", retention-days: 3, if-no-files-found: error }
