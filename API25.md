@@ -59,9 +59,11 @@ GPUは特権サービス側の退避を残すため変えない。
 
 ## 既知の制限（ビルド1時点）
 
-- 動画: `ImageReaderGLOwner` はAPI 26未満で空のまま返る（0066）。
-  TextureOwner::Createはこれしか作らないため、端末デコーダーを使う
-  再生は映らない見込み。ソフトウェアデコードに回るか未確認。
+- 動画: 0088で、端末のデコーダーの映像をSurfaceTexture経由で受け取る
+  （Chromium 139までの道。実機では未確認）。使えないときはソフトウェア
+  デコードに回る。`--disable-features=MediaCodecVideoOnSurfaceTexture` で
+  0087までと同じソフトウェアデコードに戻る。SurfaceViewへの直接表示は
+  API 26未満では切ってある（DRM用を除く）。
 - 音声: AAudioのOpenはAPI 26未満でfalseになる（0066）。別の出力に
   切り替わるか無音になるか未確認。
 - 自動入力・PiP・TextClassifier・ContentCaptureなどAPI 26以降の

@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: apk-one-${{ inputs.profile }}
+  group: apk-one-surfacetexture-${{ inputs.profile }}
   cancel-in-progress: false
 
 jobs:
@@ -68,11 +68,7 @@ jobs:
       - if: steps.b.outputs.done     # 難読化した名前を元に戻す対応表（落ちたときの調査用）
         uses: actions/upload-artifact@v7
         with: { name: "mapping-${{ github.run_id }}", path: /tmp/map, retention-days: 14 }
-      - if: steps.b.outputs.done
-        run: scripts/stage.sh pack /cr/pack
-      - if: steps.b.outputs.done
-        uses: actions/cache/save@v5
-        with: { path: /cr/pack, key: "apk-one-state-${{ github.run_id }}-${{ github.run_attempt }}" }
+      # この枝では途中経過を保存しない（上限10GBで、本線の途中経過を追い出さないため）
 
   # 作る台は空きのためにAndroidの道具を消しているので、リリース用の圧縮は別の台で行う。署名はこの後に apk-sign.yml で行う
   squeeze:
