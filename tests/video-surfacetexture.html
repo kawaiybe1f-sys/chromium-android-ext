@@ -1,0 +1,47 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width">
+<style>body{margin:0;background:#204060;color:#fff;font:14px sans-serif}video,canvas{display:block;width:100%;margin-bottom:6px}</style>
+<video id=v muted playsinline preload=auto></video><canvas id=c width=640 height=360></canvas><div id=o>…</div>
+<script>
+// 動画を何か所かで止め、画面に出た絵を2DのキャンバスとWebGLで読んで、scripts/video_emu.py に送る。
+const v = document.getElementById('v'), c = document.getElementById('c'), o = document.getElementById('o');
+const W = 32, H = 18, small = Object.assign(document.createElement('canvas'), {width: W, height: H});
+const s2 = small.getContext('2d', {willReadFrequently: false}), gc = Object.assign(document.createElement('canvas'), {width: W, height: H}), gl = gc.getContext('webgl');
+const q = new URLSearchParams(location.search), wait = ms => new Promise(r => setTimeout(r, ms));
+const limit = (p, ms, n) => Promise.race([p, wait(ms).then(() => { throw new Error(n + ' timeout'); })]);
+const post = (path, b) => fetch(path, {method: 'POST', body: JSON.stringify(b)});
+let prog;
+function glRead() {
+  if (!gl) return null;
+  if (!prog) {
+    prog = gl.createProgram();
+    for (const [t, s] of [[gl.VERTEX_SHADER, 'attribute vec2 p;varying vec2 u;void main(){u=p*.5+.5;gl_Position=vec4(p,0,1);}'], [gl.FRAGMENT_SHADER, 'precision mediump float;uniform sampler2D t;varying vec2 u;void main(){gl_FragColor=texture2D(t,u);}']]) { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); gl.attachShader(prog, x); }
+    gl.linkProgram(prog); gl.useProgram(prog);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); for (const [k, x] of [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR]]) gl.texParameteri(gl.TEXTURE_2D, k, x);
+  }
+  // 上下を入れ替えずに読むと、readPixelsの1行目が動画の1行目になる
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  const d = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, d); return {err: gl.getError(), d: Array.from(d)};
+}
+async function one(name) {
+  const r = {name, frames: []};
+  try {
+    v.src = 'media/' + name; await limit(new Promise((y, n) => { v.onloadeddata = y; v.onerror = () => n(new Error('error ' + v.error.code + ' ' + v.error.message)); }), 30000, 'load');
+    r.size = [v.videoWidth, v.videoHeight]; r.duration = v.duration;
+    let n = 0; const t0 = performance.now(); const cb = () => { n++; v.requestVideoFrameCallback(cb); }; v.requestVideoFrameCallback(cb);
+    await limit(v.play(), 20000, 'play'); await wait(2000); v.pause();
+    const p = v.getVideoPlaybackQuality(); r.play = {shown: n, ms: Math.round(performance.now() - t0), total: p.totalVideoFrames, dropped: p.droppedVideoFrames};
+    for (const t of [0.1, 0.5, 0.9, 1.3]) {
+      if (t >= v.duration) break;
+      let shown; const f = new Promise(y => v.requestVideoFrameCallback((_, m) => y(m.mediaTime)));
+      v.currentTime = t; await limit(new Promise(y => v.onseeked = y), 20000, 'seek');
+      shown = await Promise.race([f, wait(4000).then(() => null)]); await wait(300);
+      s2.drawImage(v, 0, 0, W, H); r.frames.push({t, shown, c2d: Array.from(s2.getImageData(0, 0, W, H).data), gl: glRead()});
+    }
+    c.height = Math.round(640 * v.videoHeight / v.videoWidth); c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+  } catch (e) { r.error = String(e); }
+  o.textContent = `${name} ${v.videoWidth}x${v.videoHeight} t=${v.currentTime}`; await wait(500);
+  await post('/shot?name=' + encodeURIComponent(name), r); return r;
+}
+(async () => { for (const n of q.get('files').split(',')) await one(n); await post('/done', {ua: navigator.userAgent, webgl: !!gl}); o.textContent += ' done'; })();
+</script>

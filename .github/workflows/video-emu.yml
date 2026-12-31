@@ -1,0 +1,34 @@
+# 0088（SurfaceTexture経由の動画）を、Android 7.1の仮想スマホで確かめる。できているx64のAPKを使い、ここではビルドしない。
+name: video emu
+on:
+  push:
+    branches: [api25-surfacetexture]
+    paths: [video-emu.json]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: video-emu
+  cancel-in-progress: true
+jobs:
+  video:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - id: cfg
+        run: python3 -I -c 'import json; d=json.load(open("video-emu.json")); print("run=%d\nname=%s" % (int(d["run_id"]), d["artifact"].split()[0]))' >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ steps.cfg.outputs.name }}", run-id: "${{ steps.cfg.outputs.run }}", github-token: "${{ github.token }}", path: apk }
+      - name: 試験用の動画だけを取る
+        run: |
+          git clone -q --depth 1 --branch 162.0.8222.0 --filter=blob:none --no-checkout https://chromium.googlesource.com/chromium/src.git /tmp/src
+          cd /tmp/src; for f in $(python3 -I -c 'import re,sys; s=open(sys.argv[1]).read(); print(*re.findall(r"\x27([^\x27]+)\x27", re.search(r"^FILES = \[(.*)\]", s, re.M)[1]))' "$GITHUB_WORKSPACE/scripts/video_emu.py"); do git checkout -q HEAD -- "media/test/data/$f"; done; ls -l media/test/data
+      - run: scripts/emu-prepare.sh "system-images;android-25;google_apis;x86_64"
+      - run: |
+          export PATH="$PATH:/opt/android-emu/platform-tools"
+          python3 -I scripts/video_emu.py "$(find apk -name '*.apk' | head -1)" x86_64 /tmp/src video-results
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: video-emu, path: video-results, retention-days: 7, if-no-files-found: ignore }
