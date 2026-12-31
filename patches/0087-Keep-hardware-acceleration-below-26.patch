@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@muse.dev>
+Date: Thu, 31 Dec 2026 16:32:00 +0900
+Subject: [PATCH] Keep hardware acceleration below API 26
+
+TextureView cannot draw in a window without hardware acceleration
+below API 26, so extension popups stay blank on low-end devices.
+Keep isLowEndDevice and its other memory savings unchanged.
+---
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -10,6 +10,7 @@
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.res.Configuration;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.PersistableBundle;
+@@ -1086,6 +1087,9 @@
+     }
+ 
+     private boolean shouldDisableHardwareAcceleration() {
++        // Below API 26, TextureView cannot draw in a window without hardware
++        // acceleration, which breaks extension popups on low-end devices.
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
+         // Low end devices should disable hardware acceleration for memory gains.
+         return SysUtils.isLowEndDevice();
+     }

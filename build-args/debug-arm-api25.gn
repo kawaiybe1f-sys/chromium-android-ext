@@ -14,3 +14,6 @@ enable_platform_ac4_audio = true
 enable_platform_dts_audio = true
 enable_platform_dolby_vision = true
 enable_ffmpeg_video_decoders = true
+
+# 試験用: フィールドトライアル設定を切る（OmahaMinSdkVersionAndroid=29による「Chromeを更新できません」表示を消す）
+disable_fieldtrial_testing_config = true
