@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@muse.dev>
+Date: Fri, 1 Jan 2027 01:00:00 +0900
+Subject: [PATCH] Read RecentTaskInfo.id below API 29
+
+TaskInfo.taskId (inherited by ActivityManager.RecentTaskInfo) was
+added in API 29, so reading it on Android 7.1 throws NoSuchFieldError.
+TabWebContentsDelegateAndroidImpl.activateContents reaches it through
+bringActivityToForeground -> MultiWindowUtils.launchIntentInInstance
+-> AndroidTaskUtils.getAppTaskFromId whenever the tab is not already
+user-interactable, which ordinary tab activation (for example
+chrome.tabs) can trigger. Route every RecentTaskInfo task id read in
+AndroidTaskUtils and MultiWindowUtils through one helper that uses
+RecentTaskInfo.id below API 29, the same identifier for a running
+task. MultiInstanceManagerApi31 is API 31-only and is left alone.
+---
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/multiwindow/MultiWindowUtils.java b/chrome/android/java/src/org/chromium/chrome/browser/multiwindow/MultiWindowUtils.java
+index 8646f99..7dd339a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/multiwindow/MultiWindowUtils.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/multiwindow/MultiWindowUtils.java
+@@ -827,7 +827,7 @@ public class MultiWindowUtils implements ActivityStateListener {
+ 
+             String baseActivity = getActivityNameFromTask(info);
+             if (TextUtils.equals(baseActivity, ChromeTabbedActivity.class.getName())) {
+-                Integer instanceId = taskIdToInstanceId.get(info.taskId);
++                Integer instanceId = taskIdToInstanceId.get(AndroidTaskUtils.getTaskId(info));
+                 if (instanceId != null) {
+                     return ChromeMultiInstancePersistentStore.readProfileType(instanceId);
+                 }
+@@ -1796,8 +1796,8 @@ public class MultiWindowUtils implements ActivityStateListener {
+         Map<Integer, @Nullable RecentTaskInfo> results = new HashMap<>();
+         for (AppTask task : appTasks) {
+             ActivityManager.RecentTaskInfo info = AndroidTaskUtils.getTaskInfoFromTask(task);
+-            if (info != null && info.taskId != INVALID_TASK_ID) {
+-                results.put(info.taskId, info);
++            if (info != null && AndroidTaskUtils.getTaskId(info) != INVALID_TASK_ID) {
++                results.put(AndroidTaskUtils.getTaskId(info), info);
+             }
+         }
+         // ActivityManager#getAppTasks() can omit the task of a tabbed activity that was launched
+@@ -1939,8 +1939,8 @@ public class MultiWindowUtils implements ActivityStateListener {
+         List<AppTask> appTasks = activityManager.getAppTasks();
+         for (AppTask task : appTasks) {
+             ActivityManager.RecentTaskInfo info = AndroidTaskUtils.getTaskInfoFromTask(task);
+-            if (info != null && info.taskId != INVALID_TASK_ID) {
+-                results.put(info.taskId, task);
++            if (info != null && AndroidTaskUtils.getTaskId(info) != INVALID_TASK_ID) {
++                results.put(AndroidTaskUtils.getTaskId(info), task);
+             }
+         }
+         return results;
+diff --git a/chrome/browser/util/android/java/src/org/chromium/chrome/browser/util/AndroidTaskUtils.java b/chrome/browser/util/android/java/src/org/chromium/chrome/browser/util/AndroidTaskUtils.java
+index 1ffdc2f..6faabce 100644
+--- a/chrome/browser/util/android/java/src/org/chromium/chrome/browser/util/AndroidTaskUtils.java
++++ b/chrome/browser/util/android/java/src/org/chromium/chrome/browser/util/AndroidTaskUtils.java
+@@ -318,7 +318,7 @@ public class AndroidTaskUtils {
+         for (var appTask : am.getAppTasks()) {
+             var taskInfo = getTaskInfoFromTask(appTask);
+             if (taskInfo == null) continue;
+-            int taskInfoId = taskInfo.taskId;
++            int taskInfoId = getTaskId(taskInfo);
+             if (taskInfoId == taskId) {
+                 return appTask;
+             }
+@@ -326,6 +326,14 @@ public class AndroidTaskUtils {
+         return null;
+     }
+ 
++    /**
++     * Returns the task id of a RecentTaskInfo. TaskInfo.taskId was added in API 29; below
++     * that, RecentTaskInfo.id holds the same identifier for a running task (-1 otherwise).
++     */
++    public static int getTaskId(RecentTaskInfo info) {
++        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? info.taskId : info.id;
++    }
++
+     public static void setAppTaskForTesting(@Nullable AppTask task) {
+         sAppTaskForTesting = task;
+         ResettersForTesting.register(() -> sAppTaskForTesting = null);
