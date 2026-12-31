@@ -8,6 +8,7 @@ on:
       extra_args: { description: "GNに足す設定（; 区切り）", default: "" }
       profile: { description: "設定の組（build-args）", type: choice, options: ["", debug, debug-arm, debug-x64, debug-api25, debug-x64-api25, debug-arm-api25, release, release-arm-api25], default: debug }
       codecs: { description: 動画の設定の確認だけをする（関係する対象だけコンパイル）, type: boolean, default: false }
+      try_compile: { description: 小さい割合だけコンパイルしてPGOの警告を見る, type: boolean, default: false }
 
 permissions:
   contents: read
@@ -31,7 +32,18 @@ jobs:
       - run: timeout 2400 scripts/stage.sh fetch
       - if: inputs.codecs
         run: scripts/codec-look.sh "$CR_PROFILE" 5400
-      - if: "!inputs.codecs"
+      - if: inputs.try_compile
+        run: |
+          bash scripts/apk-dist.sh configure
+          cd /cr/src; export PATH="$PATH:/cr/depot_tools"; s=third_party/siso/cipd/siso
+          t0=$(date +%s); rc=0
+          timeout --signal=INT --kill-after=120 2400 $s ninja -C out/Stock -offline base net media/base content/browser > /tmp/b.log 2>&1 || rc=$?
+          echo "$(( $(date +%s) - t0 ))秒、終了コード $rc"
+          tr '\r' '\n' < /tmp/b.log | grep -aiE 'warning:.*(profile|pgo)|FAILED|error:' | head -40 | cut -c1-400
+          tail -2 /tmp/b.log | cut -c1-300
+          python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | head -4
+          exit $rc
+      - if: "!inputs.codecs && !inputs.try_compile"
         run: |
           bash scripts/apk-dist.sh configure
           cd /cr/src; export PATH="$PATH:/cr/depot_tools"; for a in target_cpu default_min_sdk_version is_official_build use_thin_lto chrome_pgo_phase clang_use_default_sample_profile optimize_for_size disable_fieldtrial_testing_config enable_ffmpeg_video_decoders exclude_unwind_tables enable_resource_allowlist_generation enable_pseudolocales chrome_apk_locales enable_desktop_android_extensions; do gn args out/Stock --list=$a --short || true; done
