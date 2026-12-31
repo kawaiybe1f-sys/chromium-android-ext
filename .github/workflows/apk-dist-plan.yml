@@ -47,13 +47,20 @@ jobs:
           echo "== -fprofile-use"; third_party/ninja/ninja -C out/Stock -t commands chrome_public_apk 2>/dev/null | grep -o '\-fprofile-use=[^ ]*' | sort | uniq -c | head
           third_party/ninja/ninja -C out/Stock -t commands chrome_public_apk 2>/dev/null | grep '\-fprofile-use=' | shuf -n 3 | cut -c1-300
           echo "== リンク時間"; grep -E 'libchrome\.so$' out/Stock/.ninja_log | tail -3
-          grep -a 'libchrome.so' out/Stock/siso_metrics.json | tail -2 | cut -c1-1000
+          python3 - <<'P'
+          import json
+          for l in open('out/Stock/siso_metrics.json',errors='replace'):
+              if 'libchrome.so' in l and l.startswith('{'):
+                  r=json.loads(l.strip().rstrip(','))
+                  if r.get('outputs',[''])[0]=='libchrome.so':
+                      print('link duration_s',r.get('duration_nanos',0)/1e9,'exec_s',r.get('exec_nanos',0)/1e9,'max_rss',r.get('max_rss'))
+          P
           python3 - <<'P'
           rows=[l.split('\t') for l in open('out/Stock/.ninja_log') if l.rstrip().endswith('libchrome.so')]
           for r in rows[-3:]: print('libchrome.so link', (int(r[1])-int(r[0]))/1000, '秒')
           P
           prof=$(ls chrome/build/pgo_profiles/*.profdata | head -1); echo "profile: $prof"
-          pd=$(find third_party -name llvm-profdata -type f | head -1); echo "llvm-profdata: $pd"; nm=$(dirname "$pd")/llvm-nm
+          pd=third_party/llvm-build/Release+Asserts/bin/llvm-profdata; ls -l "$pd"; echo "llvm-profdata: $pd"; nm=$(dirname "$pd")/llvm-nm
           "$pd" show --all-functions "$prof" > /tmp/prof.txt 2>/dev/null || "$pd" show "$prof" > /tmp/prof.txt
           head -5 /tmp/prof.txt
           python3 - "$nm" <<'P'
