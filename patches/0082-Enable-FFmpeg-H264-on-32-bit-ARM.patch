@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@muse.dev>
+Date: Thu, 31 Dec 2026 13:30:00 +0900
+Subject: [PATCH] Enable FFmpeg H264 on 32-bit ARM Android
+
+Below API 26 video falls to software decoding; arm-neon ffmpeg
+config had H264 disabled. Enable decoder/parser and sources.
+---
+diff --git a/third_party/ffmpeg/chromium/config/Chrome/android/arm-neon/config_components.h b/third_party/ffmpeg/chromium/config/Chrome/android/arm-neon/config_components.h
+--- a/third_party/ffmpeg/chromium/config/Chrome/android/arm-neon/config_components.h
++++ b/third_party/ffmpeg/chromium/config/Chrome/android/arm-neon/config_components.h
+@@ -138,7 +138,7 @@
+ #define CONFIG_H263I_DECODER 0
+ #define CONFIG_H263P_DECODER 0
+ #define CONFIG_H263_V4L2M2M_DECODER 0
+-#define CONFIG_H264_DECODER 0
++#define CONFIG_H264_DECODER 1
+ #define CONFIG_H264_V4L2M2M_DECODER 0
+ #define CONFIG_H264_MEDIACODEC_DECODER 0
+ #define CONFIG_H264_MMAL_DECODER 0
+@@ -1055,7 +1055,7 @@
+ #define CONFIG_GSM_PARSER 0
+ #define CONFIG_H261_PARSER 0
+ #define CONFIG_H263_PARSER 0
+-#define CONFIG_H264_PARSER 0
++#define CONFIG_H264_PARSER 1
+ #define CONFIG_HEVC_PARSER 0
+ #define CONFIG_HDR_PARSER 0
+ #define CONFIG_IPU_PARSER 0
+diff --git a/third_party/ffmpeg/ffmpeg_generated.gni b/third_party/ffmpeg/ffmpeg_generated.gni
+--- a/third_party/ffmpeg/ffmpeg_generated.gni
++++ b/third_party/ffmpeg/ffmpeg_generated.gni
+@@ -276,7 +276,8 @@
+ if (((current_cpu == "arm64" || current_cpu == "arm64e") &&
+      ffmpeg_branding == "Chrome") ||
+     (current_cpu == "x64" && ffmpeg_branding == "Chrome") ||
++    (is_android && current_cpu == "arm" && ffmpeg_branding == "Chrome") ||
+     (is_android && current_cpu == "x86" && ffmpeg_branding == "Chrome") ||
+     (is_apple && ffmpeg_branding == "Chrome") ||
+     (is_win && ffmpeg_branding == "Chrome") ||
+@@ -465,7 +466,8 @@
+   ]
+ }
+ 
+-if (use_linux_config && current_cpu == "arm" && ffmpeg_branding == "Chrome") {
++if (((use_linux_config || is_android) && current_cpu == "arm" &&
++     ffmpeg_branding == "Chrome")) {
+   ffmpeg_c_sources += [
+     "libavcodec/arm/h264chroma_init_arm.c",
+     "libavcodec/arm/h264dsp_init_arm.c",
