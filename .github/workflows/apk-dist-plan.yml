@@ -60,7 +60,9 @@ jobs:
           for r in rows[-3:]: print('libchrome.so link', (int(r[1])-int(r[0]))/1000, '秒')
           P
           prof=$(ls chrome/build/pgo_profiles/*.profdata | head -1); echo "profile: $prof"
-          pd=third_party/llvm-build/Release+Asserts/bin/llvm-profdata; ls -l "$pd"; echo "llvm-profdata: $pd"; nm=$(dirname "$pd")/llvm-nm
+          pd=third_party/llvm-build/Release+Asserts/bin/llvm-profdata
+          if [ ! -x "$pd" ]; then python3 tools/clang/scripts/update.py --package coverage_tools || true; fi
+          pd=$(find third_party/llvm-build -name llvm-profdata -type f | head -1); echo "pd=$pd"; ls -l "$pd"; echo "llvm-profdata: $pd"; nm=$(dirname "$pd")/llvm-nm
           "$pd" show --all-functions "$prof" > /tmp/prof.txt 2>/dev/null || "$pd" show "$prof" > /tmp/prof.txt
           head -5 /tmp/prof.txt
           python3 - "$nm" <<'P'
