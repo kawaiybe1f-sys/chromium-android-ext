@@ -1,18 +1,22 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Muse <noreply@muse.dev>
 Date: Fri, 1 Jan 2027 01:00:00 +0900
-Subject: [PATCH] Read RecentTaskInfo.id below API 29
+Subject: [PATCH] Read RecentTaskInfo.persistentId below API 29
 
 TaskInfo.taskId (inherited by ActivityManager.RecentTaskInfo) was
 added in API 29, so reading it on Android 7.1 throws NoSuchFieldError.
 TabWebContentsDelegateAndroidImpl.activateContents reaches it through
 bringActivityToForeground -> MultiWindowUtils.launchIntentInInstance
 -> AndroidTaskUtils.getAppTaskFromId whenever the tab is not already
-user-interactable, which ordinary tab activation (for example
-chrome.tabs) can trigger. Route every RecentTaskInfo task id read in
-AndroidTaskUtils and MultiWindowUtils through one helper that uses
-RecentTaskInfo.id below API 29, the same identifier for a running
-task. MultiInstanceManagerApi31 is API 31-only and is left alone.
+user-interactable, for example when WebContents activation is
+triggered by DevTools Target.activateTarget or window.focus. On
+Android 7.1 onTopResumedActivityChanged is never called, so this is
+reached even while the app is in the foreground. Route every
+RecentTaskInfo task id read in AndroidTaskUtils and MultiWindowUtils
+through one helper that uses RecentTaskInfo.persistentId below API 29;
+in the Android 10 sources persistentId is set to the task id, unlike
+id, which is -1 for a task that is not running.
+MultiInstanceManagerApi31 is API 31-only and is left alone.
 ---
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/multiwindow/MultiWindowUtils.java b/chrome/android/java/src/org/chromium/chrome/browser/multiwindow/MultiWindowUtils.java
 index 8646f99..7dd339a 100644
@@ -68,10 +72,10 @@ index 1ffdc2f..6faabce 100644
  
 +    /**
 +     * Returns the task id of a RecentTaskInfo. TaskInfo.taskId was added in API 29; below
-+     * that, RecentTaskInfo.id holds the same identifier for a running task (-1 otherwise).
++     * that, RecentTaskInfo.persistentId holds the same identifier.
 +     */
 +    public static int getTaskId(RecentTaskInfo info) {
-+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? info.taskId : info.id;
++        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? info.taskId : info.persistentId;
 +    }
 +
      public static void setAppTaskForTesting(@Nullable AppTask task) {
