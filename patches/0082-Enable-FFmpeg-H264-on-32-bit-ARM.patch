@@ -30,7 +30,7 @@ diff --git a/third_party/ffmpeg/chromium/config/Chrome/android/arm-neon/config_c
 diff --git a/third_party/ffmpeg/ffmpeg_generated.gni b/third_party/ffmpeg/ffmpeg_generated.gni
 --- a/third_party/ffmpeg/ffmpeg_generated.gni
 +++ b/third_party/ffmpeg/ffmpeg_generated.gni
-@@ -276,7 +276,8 @@
+@@ -276,6 +276,7 @@
  if (((current_cpu == "arm64" || current_cpu == "arm64e") &&
       ffmpeg_branding == "Chrome") ||
      (current_cpu == "x64" && ffmpeg_branding == "Chrome") ||
