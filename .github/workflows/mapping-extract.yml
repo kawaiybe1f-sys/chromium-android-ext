@@ -31,6 +31,7 @@ jobs:
           third_party/ninja/ninja -C out/Stock -t commands chrome_public_apk 2>/dev/null | grep '\-fprofile-use=' | shuf -n 5 | cut -c1-300
           echo "== リンクの時間（.ninja_log）"
           grep -E 'libchrome\.so$' out/Stock/.ninja_log | tail -3
+          grep -a 'libchrome.so' out/Stock/siso_metrics.json | tail -2 | cut -c1-1000
           python3 - <<'P'
           rows=[l.split('\t') for l in open('out/Stock/.ninja_log') if l.rstrip().endswith('libchrome.so')]
           for r in rows[-3:]: print('libchrome.so link', (int(r[1])-int(r[0]))/1000, '秒')
