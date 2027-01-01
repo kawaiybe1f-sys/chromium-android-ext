@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 13:25:00 +0900
+Subject: [PATCH 64/65] Declare 40 numbered sandboxed services
+
+bindIsolatedService (same service name plus instanceName for
+separate processes) was added in API 29. Below that, numbered
+services are the only way to run multiple sandboxed processes, so
+declare 40 (the Chrome 119 value) and publish the count as
+meta-data, mirroring NUM_PRIVILEGED_SERVICES. NativeOnly services
+stay at 2. On API 29+ allocation still uses services 0/1 with
+instanceName; the extra declarations are never bound.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -1389,7 +1389,15 @@
+ 
+       <!-- NOTE: If you change the value of "android:process" for the below services,
+            you also need to update kHelperProcessExecutableName in chrome_constants.cc. -->
+-      {% for i in range(2) %}
++      {# Keep in sync with generate_sandboxed_service_srcjar in
++         content/public/android/BUILD.gn. 40 matches Chrome 119; below
++         API 29 numbered services are the only way to run multiple
++         sandboxed processes (bindIsolatedService is API 29+). #}
++      {% set num_sandboxed_services = 40 %}
++      <meta-data android:name="org.chromium.content.browser.NUM_SANDBOXED_SERVICES"
++          android:value="{{ num_sandboxed_services }}"/>
++
++      {% for i in range(num_sandboxed_services) %}
+       <service android:name="org.chromium.content.app.SandboxedProcessService{{ i }}"
+           android:process=":sandboxed_process{{ i }}"
+           android:permission="{{ manifest_package }}.permission.CHILD_SERVICE"
+diff --git a/content/public/android/BUILD.gn b/content/public/android/BUILD.gn
+--- a/content/public/android/BUILD.gn
++++ b/content/public/android/BUILD.gn
+@@ -53,8 +53,10 @@
+   _srcjar_path = "${target_gen_dir}/${target_name}.srcjar"
+   _rebased_srcjar_path = rebase_path(_srcjar_path, root_build_dir)
+ 
++  # Keep in sync with num_sandboxed_services in
++  # chrome/android/java/AndroidManifest.xml.
+   args = [
+-    "2",
++    "40",
+     _rebased_srcjar_path,
+   ]
+   outputs = [ _srcjar_path ]

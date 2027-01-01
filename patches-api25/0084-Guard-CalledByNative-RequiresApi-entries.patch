@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@muse.dev>
+Date: Thu, 31 Dec 2026 15:25:00 +0900
+Subject: [PATCH] Guard CalledByNative RequiresApi entries
+
+AutofillProvider, InMemoryDownloadFile and ScreenCapture
+entries had no SDK check.
+---
+diff --git a/components/download/internal/common/android/java/src/org/chromium/components/download/InMemoryDownloadFile.java b/components/download/internal/common/android/java/src/org/chromium/components/download/InMemoryDownloadFile.java
+--- a/components/download/internal/common/android/java/src/org/chromium/components/download/InMemoryDownloadFile.java
++++ b/components/download/internal/common/android/java/src/org/chromium/components/download/InMemoryDownloadFile.java
+@@ -35,6 +35,7 @@
+     @SuppressWarnings("NullAway") // NPE caught by broad catch handler.
+     private static @Nullable InMemoryDownloadFile createFile(
+             @JniType("std::string") String filename) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null;
+         try {
+             return new InMemoryDownloadFile(filename);
+         } catch (Exception e) {
+diff --git a/content/public/android/java/src/org/chromium/content_public/browser/media/capture/ScreenCapture.java b/content/public/android/java/src/org/chromium/content_public/browser/media/capture/ScreenCapture.java
+--- a/content/public/android/java/src/org/chromium/content_public/browser/media/capture/ScreenCapture.java
++++ b/content/public/android/java/src/org/chromium/content_public/browser/media/capture/ScreenCapture.java
+@@ -224,6 +224,7 @@
+     @RequiresApi(Build.VERSION_CODES.R)
+     @CalledByNative
+     boolean startCapture() {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false;
+         final PickState pickState = sNextPickState.getAndSet(null);
+         assert pickState != null;
+ 
+diff --git a/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java b/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java
+--- a/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java
++++ b/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java
+@@ -360,6 +360,7 @@
+             float width,
+             float height,
+             boolean hasServerPrediction) {
++        if (Build.VERSION.SDK_INT < VERSION_CODES.O) return;
+         Rect absBound = transformToWindowBounds(new RectF(x, y, x + width, y + height));
+         hideDatalistPopup();
+         if (mRequest != null) notifyViewExitBeforeDestroyRequest();
+@@ -424,6 +425,7 @@
+     @CalledByNative
+     @RequiresApi(VERSION_CODES.O)
+     public void onFormFieldDidChange(int index, float x, float y, float width, float height) {
++        if (Build.VERSION.SDK_INT < VERSION_CODES.O) return;
+         // Check index inside short value?
+         if (mRequest == null) return;
+ 
+@@ -463,6 +465,7 @@
+     @CalledByNative
+     @RequiresApi(VERSION_CODES.O)
+     private void onFormFieldVisibilitiesDidChange(int[] indices) {
++        if (Build.VERSION.SDK_INT < VERSION_CODES.O) return;
+         if (mRequest == null || indices.length == 0) return;
+ 
+         mAutofillUMA.onFieldChangedVisibility();
+@@ -548,6 +551,7 @@
+     @CalledByNative
+     @RequiresApi(VERSION_CODES.O)
+     public void onFormSubmitted(int submissionSource) {
++        if (Build.VERSION.SDK_INT < VERSION_CODES.O) return;
+         // The changes could be missing, like those made by Javascript, we'd better to notify
+         // AutofillManager current values. also see crbug.com/353001 and crbug.com/732856.
+         forceNotifyFormValues();
+@@ -570,6 +574,7 @@
+     @RequiresApi(VERSION_CODES.O)
+     public void onFocusChanged(
+             boolean focusOnForm, int focusField, float x, float y, float width, float height) {
++        if (Build.VERSION.SDK_INT < VERSION_CODES.O) return;
+         onFocusChangedImpl(
+                 focusOnForm, focusField, x, y, width, height, /* causedByValueChange= */ false);
+     }
+@@ -850,6 +855,7 @@
+     @CalledByNative
+     @RequiresApi(VERSION_CODES.O)
+     protected void onDidAutofillForm() {
++        if (Build.VERSION.SDK_INT < VERSION_CODES.O) return;
+         // The changes were caused by the autofill service autofill form,
+         // notified it about the result.
+         forceNotifyFormValues();
+@@ -858,6 +864,7 @@
+     @CalledByNative
+     @RequiresApi(VERSION_CODES.O)
+     private void onServerPredictionsAvailable() {
++        if (Build.VERSION.SDK_INT < VERSION_CODES.O) return;
+         if (mRequest == null) return;
+         mRequest.onServerPredictionsAvailable();
+         getAutofillManagerWrapper().onServerPredictionsAvailable();

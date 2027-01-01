@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 07:40:00 +0900
+Subject: [PATCH 59/59] UrlBarViewBinder: skip cursor tint below API 29
+
+getTextCursorDrawable and friends were added in API 29 and crash
+ChromeTabbedActivity creation on Android 7.1.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarViewBinder.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarViewBinder.java
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarViewBinder.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarViewBinder.java
+@@ -7,6 +7,7 @@
+ import static org.chromium.build.NullUtil.assumeNonNull;
+ 
+ import android.graphics.drawable.Drawable;
++import android.os.Build;
+ import android.text.TextUtils;
+ import android.view.ActionMode;
+ 
+@@ -166,6 +167,7 @@
+     }
+ 
+     private static void updateCursorAndSelectHandleColor(UrlBar view, boolean useIncognitoColors) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
+         // These get* methods may fail on some devices, so we're calling all of them before
+         // applying tint to any of the drawables. See https://crbug.com/40800314.
+         final Drawable textCursor = assumeNonNull(view.getTextCursorDrawable());

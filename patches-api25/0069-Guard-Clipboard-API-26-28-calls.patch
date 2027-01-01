@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 16:05:00 +0900
+Subject: [PATCH 69/69] Guard Clipboard API 26-28 calls
+
+ClipDescription.getTimestamp (API 26) crashed startup in
+ClipboardImpl.setNativePtr on Android 7.1. Route through a
+helper returning 0 below O; ImageDecoder/clearPrimaryClip
+(API 28) and ClipData.addItem (API 26) get fallbacks.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/ui/android/java/src/org/chromium/ui/base/ClipboardImpl.java b/ui/android/java/src/org/chromium/ui/base/ClipboardImpl.java
+--- a/ui/android/java/src/org/chromium/ui/base/ClipboardImpl.java
++++ b/ui/android/java/src/org/chromium/ui/base/ClipboardImpl.java
+@@ -112,14 +112,20 @@
+         mClipboardManager.addPrimaryClipChangedListener(this);
+     }
+ 
++    private static long getClipTimestamp(ClipDescription description) {
++        return android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
++                ? description.getTimestamp()
++                : 0;
++    }
++
+     @Override
+     void setNativePtr(long nativeClipboard) {
+         super.setNativePtr(nativeClipboard);
+         if (nativeClipboard != 0) {
+             ClipDescription clipDescription = getPrimaryClipDescriptionNoException();
+             mLastObservedClipTimestamp =
+-                    clipDescription != null && clipDescription.getTimestamp() > 0
+-                            ? clipDescription.getTimestamp()
++                    clipDescription != null && getClipTimestamp(clipDescription) > 0
++                            ? getClipTimestamp(clipDescription)
+                             : 0;
+         } else {
+             mLastObservedClipTimestamp = 0;
+@@ -371,14 +377,14 @@
+             return ClipboardUriMetadata.INVALID_TIMESTAMP;
+         }
+ 
+-        return description.getTimestamp();
++        return getClipTimestamp(description);
+     }
+ 
+     @Override
+     protected long getPrimaryClipTimestamp() {
+         ClipDescription description = getPrimaryClipDescriptionNoException();
+         return description != null
+-                ? description.getTimestamp()
++                ? getClipTimestamp(description)
+                 : ClipboardUriMetadata.INVALID_TIMESTAMP;
+     }
+ 
+@@ -497,6 +503,11 @@
+     }
+ 
+     private static Bitmap decodeBitmap(ContentResolver cr, Uri uri) throws IOException {
++        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
++            try (java.io.InputStream in = cr.openInputStream(uri)) {
++                return android.graphics.BitmapFactory.decodeStream(in);
++            }
++        }
+         return ImageDecoder.decodeBitmap(
+                 ImageDecoder.createSource(cr, uri),
+                 (decoder, info, source) -> decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE));
+@@ -522,7 +533,7 @@
+             return ClipboardUriMetadata.INVALID_TIMESTAMP;
+         }
+ 
+-        return description.getTimestamp();
++        return getClipTimestamp(description);
+     }
+ 
+     @Override
+@@ -808,7 +819,11 @@
+             if (clipData == null) {
+                 clipData = ClipData.newUri(cr, null, uri);
+             } else {
+-                clipData.addItem(cr, new ClipData.Item(uri));
++                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
++                    clipData.addItem(cr, new ClipData.Item(uri));
++                } else {
++                    clipData.addItem(new ClipData.Item(uri));
++                }
+             }
+         }
+         if (clipData != null) {
+@@ -821,7 +836,11 @@
+     @Override
+     protected void clear() {
+         try {
+-            mClipboardManager.clearPrimaryClip();
++            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
++                mClipboardManager.clearPrimaryClip();
++            } else {
++                setPrimaryClipNoException(ClipData.newPlainText(null, null));
++            }
+         } catch (Exception e) {
+             // Fall back to set an empty string to the clipboard.
+             setPrimaryClipNoException(ClipData.newPlainText(null, null));
+@@ -941,8 +960,8 @@
+             notifyPrimaryClipUnavailable(/* clipChanged= */ true);
+             return;
+         }
+-        if (clipDescription.getTimestamp() > 0) {
+-            long clipTimestamp = clipDescription.getTimestamp();
++        if (getClipTimestamp(clipDescription) > 0) {
++            long clipTimestamp = getClipTimestamp(clipDescription);
+             if (clipTimestamp <= mLastObservedClipTimestamp
+                     || clipTimestamp <= getLastModifiedTimeMs()) {
+                 return;
+@@ -1021,7 +1040,7 @@
+             return;
+         }
+ 
+-        long timestamp = clipDescription.getTimestamp();
++        long timestamp = getClipTimestamp(clipDescription);
+         if (timestamp > mLastObservedClipTimestamp) {
+             mLastObservedClipTimestamp = timestamp;
+         }

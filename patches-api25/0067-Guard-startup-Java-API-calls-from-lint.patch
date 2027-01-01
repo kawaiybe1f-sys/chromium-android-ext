@@ -1,0 +1,407 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 13:55:00 +0900
+Subject: [PATCH 67/67] Guard startup-path Java API 26-29 calls from lint
+
+Full lint at minSdk 25 reports 664 NewApi items; guard the ones
+on startup/page/extension paths first: Parcel writeBoolean/
+readBoolean (API 29) via writeInt/readInt with identical wire
+format, TransitionListenerAdapter (API 26) replaced by the
+TransitionListener interface, Insets.NONE (API 29) as 0, and
+Resources.getFloat (API 29) via TypedValue below Q.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/CustomButtonParamsImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/CustomButtonParamsImpl.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/CustomButtonParamsImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/CustomButtonParamsImpl.java
+@@ -85,8 +85,8 @@
+         mIcon = assumeNonNull(in.readTypedObject(Bitmap.CREATOR));
+         mDescription = assumeNonNull(in.readString());
+         mPendingIntent = in.readTypedObject(PendingIntent.CREATOR);
+-        mShouldTint = in.readBoolean();
+-        mIsOnToolbar = in.readBoolean();
++        mShouldTint = (in.readInt() != 0);
++        mIsOnToolbar = (in.readInt() != 0);
+         mType = in.readInt();
+     }
+ 
+@@ -96,8 +96,8 @@
+         dest.writeTypedObject(mIcon, flags);
+         dest.writeString(mDescription);
+         dest.writeTypedObject(mPendingIntent, flags);
+-        dest.writeBoolean(mShouldTint);
+-        dest.writeBoolean(mIsOnToolbar);
++        dest.writeInt((mShouldTint) ? 1 : 0);
++        dest.writeInt((mIsOnToolbar) ? 1 : 0);
+         dest.writeInt(mType);
+     }
+ 
+diff --git a/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/CustomTabIntentDataHolder.java b/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/CustomTabIntentDataHolder.java
+--- a/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/CustomTabIntentDataHolder.java
++++ b/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/CustomTabIntentDataHolder.java
+@@ -214,11 +214,11 @@
+         ClassLoader classLoader = getClass().getClassLoader();
+         mSessionHolder = in.readTypedObject(SessionHolder.CREATOR);
+         mClientPackageName = in.readString();
+-        mIsTrustedIntent = in.readBoolean();
++        mIsTrustedIntent = (in.readInt() != 0);
+         mAnimationBundle = in.readBundle(classLoader);
+         mKeepAliveServiceIntent = in.readTypedObject(Intent.CREATOR);
+         mNetwork = in.readTypedObject(Network.CREATOR);
+-        mIsOpenedByChrome = in.readBoolean();
++        mIsOpenedByChrome = (in.readInt() != 0);
+         mUiType = in.readInt();
+         mTitleVisibilityState = in.readInt();
+         mInitialActivityHeight = in.readInt();
+@@ -228,15 +228,15 @@
+         mActivityType = in.readInt();
+         mCustomTabMode = in.readInt();
+         mMediaViewerUrl = in.readString();
+-        mEnableEmbeddedMediaExperience = in.readBoolean();
+-        mIsFromMediaLauncherActivity = in.readBoolean();
+-        mDisableStar = in.readBoolean();
+-        mDisableDownload = in.readBoolean();
++        mEnableEmbeddedMediaExperience = (in.readInt() != 0);
++        mIsFromMediaLauncherActivity = (in.readInt() != 0);
++        mDisableStar = (in.readInt() != 0);
++        mDisableDownload = (in.readInt() != 0);
+         mTwaAdditionalOrigins = in.createStringArrayList();
+         mTwaDisplayMode = readTwaDisplayMode(in, classLoader);
+         mTwaDisplayOverrideMode = readTwaDisplayOverrideMode(in);
+-        mEnableUrlBarHiding = in.readBoolean();
+-        mIsCloseButtonEnabled = in.readBoolean();
++        mEnableUrlBarHiding = (in.readInt() != 0);
++        mIsCloseButtonEnabled = (in.readInt() != 0);
+         mCloseButtonIcon = in.readTypedObject(Bitmap.CREATOR);
+         mRemoteViews = in.readTypedObject(RemoteViews.CREATOR);
+         mSideSheetDecorationType = in.readInt();
+@@ -249,14 +249,14 @@
+         mAutoTranslateLanguage = in.readString();
+         mDefaultOrientation = in.readInt();
+         mGsaExperimentIds = in.createIntArray();
+-        mIsPartialCustomTabFixedHeight = in.readBoolean();
+-        mContentScrollMayResizeTab = in.readBoolean();
+-        mInteractWithBackground = in.readBoolean();
+-        mTabbedCctAllowedByEmbedder = in.readBoolean();
+-        mTabbedCctEnabledByEmbedder = in.readBoolean();
++        mIsPartialCustomTabFixedHeight = (in.readInt() != 0);
++        mContentScrollMayResizeTab = (in.readInt() != 0);
++        mInteractWithBackground = (in.readInt() != 0);
++        mTabbedCctAllowedByEmbedder = (in.readInt() != 0);
++        mTabbedCctEnabledByEmbedder = (in.readInt() != 0);
+         mTabbedCctAccountId = in.readString();
+-        mTabbedCctOpenTabSwitcher = in.readBoolean();
+-        mDisableAppTabRetention = in.readBoolean();
++        mTabbedCctOpenTabSwitcher = (in.readInt() != 0);
++        mDisableAppTabRetention = (in.readInt() != 0);
+         mAuthRedirectScheme = in.readString();
+         mAuthRedirectHost = in.readString();
+         mAuthRedirectPath = in.readString();
+@@ -269,15 +269,15 @@
+                 ParcelCompat.readParcelableList(
+                         in, new ArrayList<>(), classLoader, CustomButtonParams.class);
+         mShareState = in.readInt();
+-        mDefaultShareMenuItem = in.readBoolean();
+-        mOpenInBrowserButtonAllowed = in.readBoolean();
++        mDefaultShareMenuItem = (in.readInt() != 0);
++        mOpenInBrowserButtonAllowed = (in.readInt() != 0);
+         mMenuEntries = readMenuEntries(in);
+         mUrlToLoad = in.readString();
+         mTranslucentBackgroundColor = (Integer) in.readValue(classLoader);
+         mClientPackageNameIdentitySharing = in.readString();
+         mTwaDisclosureUi = in.readInt();
+         mCloseButtonPosition = in.readInt();
+-        mShowSideSheetMaximizeButton = in.readBoolean();
++        mShowSideSheetMaximizeButton = (in.readInt() != 0);
+         mSideSheetPosition = in.readInt();
+         mCustomContentActions = readCustomContentActions(in);
+         mAndroidBrowserHelperVersion = in.readInt();
+@@ -289,7 +289,7 @@
+         mTimeoutMinutes = readNullableInt(in);
+         mTimeoutPendingIntent = in.readTypedObject(PendingIntent.CREATOR);
+         mEmbedderTabId = in.readString();
+-        mRestoreTab = in.readBoolean();
++        mRestoreTab = (in.readInt() != 0);
+         mMaxResumptionTabs = readNullableInt(in);
+         mResumptionTabTtlMs = readNullableLong(in);
+         mFedCmId = readNullableInt(in);
+@@ -300,11 +300,11 @@
+     public void writeToParcel(Parcel dest, int flags) {
+         dest.writeTypedObject(mSessionHolder, flags);
+         dest.writeString(mClientPackageName);
+-        dest.writeBoolean(mIsTrustedIntent);
++        dest.writeInt((mIsTrustedIntent) ? 1 : 0);
+         dest.writeBundle(mAnimationBundle);
+         dest.writeTypedObject(mKeepAliveServiceIntent, flags);
+         dest.writeTypedObject(mNetwork, flags);
+-        dest.writeBoolean(mIsOpenedByChrome);
++        dest.writeInt((mIsOpenedByChrome) ? 1 : 0);
+         dest.writeInt(mUiType);
+         dest.writeInt(mTitleVisibilityState);
+         dest.writeInt(mInitialActivityHeight);
+@@ -314,10 +314,10 @@
+         dest.writeInt(mActivityType);
+         dest.writeInt(mCustomTabMode);
+         dest.writeString(mMediaViewerUrl);
+-        dest.writeBoolean(mEnableEmbeddedMediaExperience);
+-        dest.writeBoolean(mIsFromMediaLauncherActivity);
+-        dest.writeBoolean(mDisableStar);
+-        dest.writeBoolean(mDisableDownload);
++        dest.writeInt((mEnableEmbeddedMediaExperience) ? 1 : 0);
++        dest.writeInt((mIsFromMediaLauncherActivity) ? 1 : 0);
++        dest.writeInt((mDisableStar) ? 1 : 0);
++        dest.writeInt((mDisableDownload) ? 1 : 0);
+         dest.writeStringList(mTwaAdditionalOrigins);
+         dest.writeBundle(mTwaDisplayMode != null ? mTwaDisplayMode.toBundle() : null);
+         List<Bundle> twaDisplayOverrideBundles = new ArrayList<>(mTwaDisplayOverrideMode.size());
+@@ -325,8 +325,8 @@
+             twaDisplayOverrideBundles.add(mode.toBundle());
+         }
+         dest.writeTypedList(twaDisplayOverrideBundles);
+-        dest.writeBoolean(mEnableUrlBarHiding);
+-        dest.writeBoolean(mIsCloseButtonEnabled);
++        dest.writeInt((mEnableUrlBarHiding) ? 1 : 0);
++        dest.writeInt((mIsCloseButtonEnabled) ? 1 : 0);
+         dest.writeTypedObject(mCloseButtonIcon, flags);
+         dest.writeTypedObject(mRemoteViews, flags);
+         dest.writeInt(mSideSheetDecorationType);
+@@ -339,14 +339,14 @@
+         dest.writeString(mAutoTranslateLanguage);
+         dest.writeInt(mDefaultOrientation);
+         dest.writeIntArray(mGsaExperimentIds);
+-        dest.writeBoolean(mIsPartialCustomTabFixedHeight);
+-        dest.writeBoolean(mContentScrollMayResizeTab);
+-        dest.writeBoolean(mInteractWithBackground);
+-        dest.writeBoolean(mTabbedCctAllowedByEmbedder);
+-        dest.writeBoolean(mTabbedCctEnabledByEmbedder);
++        dest.writeInt((mIsPartialCustomTabFixedHeight) ? 1 : 0);
++        dest.writeInt((mContentScrollMayResizeTab) ? 1 : 0);
++        dest.writeInt((mInteractWithBackground) ? 1 : 0);
++        dest.writeInt((mTabbedCctAllowedByEmbedder) ? 1 : 0);
++        dest.writeInt((mTabbedCctEnabledByEmbedder) ? 1 : 0);
+         dest.writeString(mTabbedCctAccountId);
+-        dest.writeBoolean(mTabbedCctOpenTabSwitcher);
+-        dest.writeBoolean(mDisableAppTabRetention);
++        dest.writeInt((mTabbedCctOpenTabSwitcher) ? 1 : 0);
++        dest.writeInt((mDisableAppTabRetention) ? 1 : 0);
+         dest.writeString(mAuthRedirectScheme);
+         dest.writeString(mAuthRedirectHost);
+         dest.writeString(mAuthRedirectPath);
+@@ -357,15 +357,15 @@
+         dest.writeInt(mInitialBackgroundColor);
+         dest.writeParcelableList(mCustomButtonParams, flags);
+         dest.writeInt(mShareState);
+-        dest.writeBoolean(mDefaultShareMenuItem);
+-        dest.writeBoolean(mOpenInBrowserButtonAllowed);
++        dest.writeInt((mDefaultShareMenuItem) ? 1 : 0);
++        dest.writeInt((mOpenInBrowserButtonAllowed) ? 1 : 0);
+         writeMenuEntries(dest, mMenuEntries, flags);
+         dest.writeString(mUrlToLoad);
+         dest.writeValue(mTranslucentBackgroundColor);
+         dest.writeString(mClientPackageNameIdentitySharing);
+         dest.writeInt(mTwaDisclosureUi);
+         dest.writeInt(mCloseButtonPosition);
+-        dest.writeBoolean(mShowSideSheetMaximizeButton);
++        dest.writeInt((mShowSideSheetMaximizeButton) ? 1 : 0);
+         dest.writeInt(mSideSheetPosition);
+         writeCustomContentActions(dest, mCustomContentActions, flags);
+         dest.writeInt(mAndroidBrowserHelperVersion);
+@@ -376,7 +376,7 @@
+         writeNullableInt(dest, mTimeoutMinutes);
+         dest.writeTypedObject(mTimeoutPendingIntent, flags);
+         dest.writeString(mEmbedderTabId);
+-        dest.writeBoolean(mRestoreTab);
++        dest.writeInt((mRestoreTab) ? 1 : 0);
+         writeNullableInt(dest, mMaxResumptionTabs);
+         writeNullableLong(dest, mResumptionTabTtlMs);
+         writeNullableInt(dest, mFedCmId);
+@@ -585,29 +585,29 @@
+ 
+     private static void writeNullableInt(Parcel dest, @Nullable Integer value) {
+         if (value == null) {
+-            dest.writeBoolean(false);
++            dest.writeInt((false) ? 1 : 0);
+         } else {
+-            dest.writeBoolean(true);
++            dest.writeInt((true) ? 1 : 0);
+             dest.writeInt(value);
+         }
+     }
+ 
+     private static @Nullable Integer readNullableInt(Parcel in) {
+-        if (!in.readBoolean()) return null;
++        if (!(in.readInt() != 0)) return null;
+         return in.readInt();
+     }
+ 
+     private static void writeNullableLong(Parcel dest, @Nullable Long value) {
+         if (value == null) {
+-            dest.writeBoolean(false);
++            dest.writeInt((false) ? 1 : 0);
+         } else {
+-            dest.writeBoolean(true);
++            dest.writeInt((true) ? 1 : 0);
+             dest.writeLong(value);
+         }
+     }
+ 
+     private static @Nullable Long readNullableLong(Parcel in) {
+-        if (!in.readBoolean()) return null;
++        if (!(in.readInt() != 0)) return null;
+         return in.readLong();
+     }
+ 
+diff --git a/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/SessionHolder.java b/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/SessionHolder.java
+--- a/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/SessionHolder.java
++++ b/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/SessionHolder.java
+@@ -81,7 +81,7 @@
+                 public @Nullable SessionHolder createFromParcel(Parcel in) {
+                     // Reads the values written in `CustomTab#writeToParcel` and
+                     // `AuthTab#writeToParcel`.
+-                    boolean isAuthTab = in.readBoolean();
++                    boolean isAuthTab = (in.readInt() != 0);
+                     IBinder callbackBinder = in.readStrongBinder();
+                     PendingIntent sessionId = in.readTypedObject(PendingIntent.CREATOR);
+                     Bundle bundle = new Bundle();
+@@ -145,7 +145,7 @@
+         @Override
+         public void writeToParcel(Parcel dest, int flags) {
+             assert mCallbackBinder != null || mSessionId != null;
+-            dest.writeBoolean(false);
++            dest.writeInt((false) ? 1 : 0);
+             dest.writeStrongBinder(mCallbackBinder);
+             dest.writeTypedObject(mSessionId, flags);
+         }
+@@ -181,7 +181,7 @@
+ 
+         @Override
+         public void writeToParcel(Parcel dest, int flags) {
+-            dest.writeBoolean(true);
++            dest.writeInt((true) ? 1 : 0);
+             dest.writeStrongBinder(mToken.getCallbackBinder());
+             dest.writeTypedObject(mToken.getId(), flags);
+         }
+diff --git a/chrome/browser/fullscreen/android/java/src/org/chromium/chrome/browser/fullscreen/FullscreenOptions.java b/chrome/browser/fullscreen/android/java/src/org/chromium/chrome/browser/fullscreen/FullscreenOptions.java
+--- a/chrome/browser/fullscreen/android/java/src/org/chromium/chrome/browser/fullscreen/FullscreenOptions.java
++++ b/chrome/browser/fullscreen/android/java/src/org/chromium/chrome/browser/fullscreen/FullscreenOptions.java
+@@ -52,7 +52,7 @@
+     }
+ 
+     public FullscreenOptions(Parcel in) {
+-        this(in.readBoolean(), in.readBoolean(), in.readLong());
++        this((in.readInt() != 0), (in.readInt() != 0), in.readLong());
+     }
+ 
+     void setCanceled() {
+@@ -72,8 +72,8 @@
+     /** Implements {@link Parcelable} */
+     @Override
+     public void writeToParcel(Parcel out, int flags) {
+-        out.writeBoolean(showNavigationBar);
+-        out.writeBoolean(showStatusBar);
++        out.writeInt((showNavigationBar) ? 1 : 0);
++        out.writeInt((showStatusBar) ? 1 : 0);
+         out.writeLong(displayId);
+     }
+ 
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarCoordinator.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarCoordinator.java
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarCoordinator.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarCoordinator.java
+@@ -15,7 +15,6 @@
+ import android.transition.ChangeBounds;
+ import android.transition.Fade;
+ import android.transition.Transition;
+-import android.transition.TransitionListenerAdapter;
+ import android.transition.TransitionManager;
+ import android.transition.TransitionSet;
+ import android.view.ActionMode;
+@@ -1084,7 +1083,7 @@
+             transition = changeBounds;
+             mLocationBarEmbedder.setRequestFixedHeight(true);
+             changeBounds.addListener(
+-                    new TransitionListenerAdapter() {
++                    new Transition.TransitionListener() {
+                         @Override
+                         public void onTransitionCancel(Transition transition) {
+                             onTransitionEnd(transition);
+@@ -1094,6 +1093,15 @@
+                         public void onTransitionEnd(Transition transition) {
+                             mLocationBarEmbedder.setRequestFixedHeight(false);
+                         }
++
++                        @Override
++                        public void onTransitionStart(Transition transition) {}
++
++                        @Override
++                        public void onTransitionPause(Transition transition) {}
++
++                        @Override
++                        public void onTransitionResume(Transition transition) {}
+                     });
+         } else {
+             Fade fade = new Fade();
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListRecyclerView.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListRecyclerView.java
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListRecyclerView.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionListRecyclerView.java
+@@ -7,7 +7,6 @@
+ import android.content.Context;
+ import android.transition.ChangeBounds;
+ import android.transition.Transition;
+-import android.transition.TransitionListenerAdapter;
+ import android.transition.TransitionManager;
+ import android.util.AttributeSet;
+ import android.view.View;
+@@ -243,7 +242,7 @@
+                 matchRecyclerView.setInterpolator(mAccelerateDecelerateInterpolator);
+ 
+                 matchRecyclerView.addListener(
+-                        new TransitionListenerAdapter() {
++                        new Transition.TransitionListener() {
+                             @Override
+                             public void onTransitionEnd(Transition transition) {
+                                 onTransitionFinished(transition);
+@@ -261,6 +260,12 @@
+                                 mLastTransition = transition;
+                             }
+ 
++                            @Override
++                            public void onTransitionPause(Transition transition) {}
++
++                            @Override
++                            public void onTransitionResume(Transition transition) {}
++
+                             private void onTransitionFinished(Transition transition) {
+                                 transition.removeListener(this);
+                                 if (transition == mLastTransition) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/compositor/layouts/phone/NewTabAnimationLayout.java b/chrome/android/java/src/org/chromium/chrome/browser/compositor/layouts/phone/NewTabAnimationLayout.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/compositor/layouts/phone/NewTabAnimationLayout.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/compositor/layouts/phone/NewTabAnimationLayout.java
+@@ -134,7 +134,7 @@
+     // Whether an initial system top inset has been supplied by either EdgeToEdgeController or the
+     // legacy TopInsetProvider.
+     private boolean mTopInsetProviderAvailable;
+-    private @Px int mSystemTopInset = Insets.NONE.top;
++    private @Px int mSystemTopInset = 0;
+     private boolean mRunOnNextLayoutImmediatelyForTesting;
+ 
+     /**
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/styles/ResourceCache.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/styles/ResourceCache.java
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/styles/ResourceCache.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/styles/ResourceCache.java
+@@ -73,7 +73,13 @@
+         ThreadUtils.assertOnUiThread();
+         Float value = mFloats.get(resId);
+         if (value == null) {
+-            value = mContext.getResources().getFloat(resId);
++            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
++                value = mContext.getResources().getFloat(resId);
++            } else {
++                android.util.TypedValue typedValue = new android.util.TypedValue();
++                mContext.getResources().getValue(resId, typedValue, true);
++                value = typedValue.getFloat();
++            }
+             mFloats.put(resId, value);
+         }
+         return value;

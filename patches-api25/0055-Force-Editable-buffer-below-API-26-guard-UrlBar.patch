@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 01:45:00 +0900
+Subject: [PATCH 55/55] Force Editable buffer below API 26, guard UrlBar APIs
+
+On Android 7.1 an EditText inflated from XML still holds a plain
+String, so EditText.getText() throws ClassCastException. Force an
+Editable buffer in EditTextWithLeading below API 26. Also guard
+UrlBar setFontFeatureSettings/setTextClassifier (API 26).
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/ui/android/java/src/org/chromium/ui/widget/EditTextWithLeading.java b/ui/android/java/src/org/chromium/ui/widget/EditTextWithLeading.java
+--- a/ui/android/java/src/org/chromium/ui/widget/EditTextWithLeading.java
++++ b/ui/android/java/src/org/chromium/ui/widget/EditTextWithLeading.java
+@@ -7,7 +7,9 @@
+ import android.content.Context;
+ import android.util.AttributeSet;
+ 
++import android.os.Build;
+ import android.widget.EditText;
++import android.widget.TextView;
+ 
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+@@ -27,6 +29,11 @@
+      */
+     public EditTextWithLeading(Context context, @Nullable AttributeSet attrs) {
+         super(context, attrs);
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            // On Android 7.1 the initial text is a plain String, so
++            // EditText.getText() casts fail; force an Editable buffer.
++            setText("", TextView.BufferType.EDITABLE);
++        }
+         TextViewLeadingUtils.applySpacingAttributes(this, attrs, context);
+     }
+ }
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java
+@@ -334,7 +334,9 @@
+         // - calt=0 - disable contextual alternates (th, oo, tt, ...) - glyphs that may
+         //            look differently at the beginning / middle / end of a word
+         // - dlig=0 - disable decorative ligatures (sp, Th, ...)
+-        setFontFeatureSettings("liga=0, clig=0, calt=0, dlig=0");
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            setFontFeatureSettings("liga=0, clig=0, calt=0, dlig=0");
++        }
+ 
+         // Use a global draw instead of View#onDraw in case this View is not visible.
+         FirstDrawDetector.waitForFirstDraw(
+@@ -365,7 +367,9 @@
+         int endPadding = getResources().getDimensionPixelSize(R.dimen.url_bar_end_padding);
+         setPaddingRelative(0, verticalPadding, endPadding, verticalPadding);
+ 
+-        setTextClassifier(TextClassifier.NO_OP);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            setTextClassifier(TextClassifier.NO_OP);
++        }
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+             setIsHandwritingDelegate(true);
+             mDefaultHandwritingBoundsOffsetVertical = getHandwritingBoundsOffsetBottom();

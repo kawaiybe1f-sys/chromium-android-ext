@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@muse.dev>
+Date: Wed, 30 Dec 2026 22:20:00 +0900
+Subject: [PATCH] Guard notification channel entry in Finds Price Actor
+
+Same shape as 0076: lambda argument type NotificationChannel
+(API 26) crashes on Android 7.1 even when SDK_INT is checked
+inside the lambda. Cut at entry below API 26.
+---
+diff --git a/chrome/browser/finds/android/java/src/org/chromium/chrome/browser/finds/FindsUtils.java b/chrome/browser/finds/android/java/src/org/chromium/chrome/browser/finds/FindsUtils.java
+--- a/chrome/browser/finds/android/java/src/org/chromium/chrome/browser/finds/FindsUtils.java
++++ b/chrome/browser/finds/android/java/src/org/chromium/chrome/browser/finds/FindsUtils.java
+@@ -44,6 +44,10 @@
+      * @param callback Callback to return true if the channel exists, false otherwise.
+      */
+     public static void isFindsChannelCreated(Callback<Boolean> callback) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            callback.onResult(false);
++            return;
++        }
+         BaseNotificationManagerProxyFactory.create()
+                 .getNotificationChannel(
+                         ChannelId.CHROME_FINDS,
+@@ -62,6 +66,10 @@
+             callback.onResult(false);
+             return;
+         }
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            callback.onResult(true);
++            return;
++        }
+         BaseNotificationManagerProxyFactory.create()
+                 .getNotificationChannel(
+                         ChromeChannelDefinitions.ChannelId.CHROME_FINDS,
+diff --git a/chrome/browser/commerce/price_tracking/android/java/src/org/chromium/chrome/browser/price_tracking/PriceDropNotificationManagerImpl.java b/chrome/browser/commerce/price_tracking/android/java/src/org/chromium/chrome/browser/price_tracking/PriceDropNotificationManagerImpl.java
+--- a/chrome/browser/commerce/price_tracking/android/java/src/org/chromium/chrome/browser/price_tracking/PriceDropNotificationManagerImpl.java
++++ b/chrome/browser/commerce/price_tracking/android/java/src/org/chromium/chrome/browser/price_tracking/PriceDropNotificationManagerImpl.java
+@@ -220,6 +220,10 @@
+             callback.onResult(false);
+             return;
+         }
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            callback.onResult(true);
++            return;
++        }
+ 
+         getNotificationChannel(
+                 (channel) -> {
+@@ -245,6 +249,10 @@
+             callback.onResult(false);
+             return;
+         }
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            callback.onResult(true);
++            return;
++        }
+ 
+         getNotificationChannel(
+                 (channel) -> {
+@@ -475,6 +483,10 @@
+     @Override
+     @VisibleForTesting
+     public void getNotificationChannel(Callback<NotificationChannel> callback) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            callback.onResult(null);
++            return;
++        }
+         mNotificationManagerProxy.getNotificationChannel(
+                 ChromeChannelDefinitions.ChannelId.PRICE_DROP_DEFAULT, callback);
+     }
+diff --git a/chrome/browser/commerce/android/java/src/org/chromium/chrome/browser/commerce/PriceNotificationSettingsFragment.java b/chrome/browser/commerce/android/java/src/org/chromium/chrome/browser/commerce/PriceNotificationSettingsFragment.java
+--- a/chrome/browser/commerce/android/java/src/org/chromium/chrome/browser/commerce/PriceNotificationSettingsFragment.java
++++ b/chrome/browser/commerce/android/java/src/org/chromium/chrome/browser/commerce/PriceNotificationSettingsFragment.java
+@@ -180,6 +180,10 @@
+             callback.onResult(false);
+             return;
+         }
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            callback.onResult(true);
++            return;
++        }
+         BaseNotificationManagerProxyFactory.create()
+                 .getNotificationChannel(
+                         ChromeChannelDefinitions.ChannelId.PRICE_DROP_DEFAULT,
+diff --git a/chrome/browser/actor/android/java/src/org/chromium/chrome/browser/actor/ActorUtils.java b/chrome/browser/actor/android/java/src/org/chromium/chrome/browser/actor/ActorUtils.java
+--- a/chrome/browser/actor/android/java/src/org/chromium/chrome/browser/actor/ActorUtils.java
++++ b/chrome/browser/actor/android/java/src/org/chromium/chrome/browser/actor/ActorUtils.java
+@@ -132,6 +132,9 @@
+         if (!NotificationProxyUtils.areNotificationsEnabled()) {
+             return ActorMetrics.ActorNotificationPermissionState.OS_DISABLED;
+         }
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            return ActorMetrics.ActorNotificationPermissionState.ENABLED;
++        }
+         NotificationChannel channel =
+                 NotificationManagerProxyImpl.getInstance()
+                         .getNotificationChannel(ChromeChannelDefinitions.ChannelId.ACTOR);
+@@ -161,6 +164,8 @@
+                     @ActorMetrics.ActorNotificationPermissionState int state;
+                     if (!notificationsEnabled) {
+                         state = ActorMetrics.ActorNotificationPermissionState.OS_DISABLED;
++                    } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++                        state = ActorMetrics.ActorNotificationPermissionState.ENABLED;
+                     } else {
+                         NotificationChannel channel;
+                         try {

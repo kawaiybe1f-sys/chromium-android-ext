@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 01:00:00 +0900
+Subject: [PATCH 54/54] Use plain EditText instead of AppCompatEditText
+
+AppCompatEditText constructor calls setKeyListener assuming the
+TextView text is already Editable, which crashes on Android 7.1
+(String cannot be cast to Editable) inflating the omnibox. Use
+android.widget.EditText as the base class.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/ui/android/java/src/org/chromium/ui/widget/EditTextWithLeading.java b/ui/android/java/src/org/chromium/ui/widget/EditTextWithLeading.java
+--- a/ui/android/java/src/org/chromium/ui/widget/EditTextWithLeading.java
++++ b/ui/android/java/src/org/chromium/ui/widget/EditTextWithLeading.java
+@@ -7,7 +7,7 @@
+ import android.content.Context;
+ import android.util.AttributeSet;
+ 
+-import androidx.appcompat.widget.AppCompatEditText;
++import android.widget.EditText;
+ 
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+@@ -18,7 +18,7 @@
+  * lives in {@link TextViewLeadingUtils} for sharing with {@link TextViewWithLeading}
+  */
+ @NullMarked
+-public class EditTextWithLeading extends AppCompatEditText {
++public class EditTextWithLeading extends EditText {
+ 
+     /**
+      * If the {@link AttributeSet} is not provided, this will be functionally equivalent to a
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/search/ResizeAwareEditText.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/search/ResizeAwareEditText.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/settings/search/ResizeAwareEditText.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/search/ResizeAwareEditText.java
+@@ -8,7 +8,6 @@
+ import android.util.AttributeSet;
+ import android.widget.EditText;
+ 
+-import androidx.appcompat.widget.AppCompatEditText;
+ 
+ import org.chromium.build.annotations.NullMarked;
+ 
+@@ -24,7 +23,7 @@
+  * the offset for the old width: shifted sideways and clipped. See https://crbug.com/568207264.
+  */
+ @NullMarked
+-public class ResizeAwareEditText extends AppCompatEditText {
++public class ResizeAwareEditText extends EditText {
+     public ResizeAwareEditText(Context context, AttributeSet attrs) {
+         super(context, attrs);
+     }

@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@muse.dev>
+Date: Thu, 31 Dec 2026 00:30:00 +0900
+Subject: [PATCH] ChromePopupWindow listener field below API 28
+
+View.OnUnhandledKeyEventListener is API 28; the field initializer
+crashed on Android 7.1 when opening a popup menu. Hold as Object,
+create only on P+.
+---
+diff --git a/ui/android/java/src/org/chromium/ui/widget/ChromePopupWindow.java b/ui/android/java/src/org/chromium/ui/widget/ChromePopupWindow.java
+--- a/ui/android/java/src/org/chromium/ui/widget/ChromePopupWindow.java
++++ b/ui/android/java/src/org/chromium/ui/widget/ChromePopupWindow.java
+@@ -38,8 +38,12 @@
+             BuildConfig.IS_FOR_TEST ? new ArrayList<>() : null;
+ 
+     private final Context mContext;
+-    private final View.OnUnhandledKeyEventListener mUnhandledKeyListener =
+-            (_, event) -> handleUnhandledKeyEvent(event);
++    // Object because View.OnUnhandledKeyEventListener is API 28; created only on P+.
++    private final Object mUnhandledKeyListener =
++            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
++                    ? (View.OnUnhandledKeyEventListener)
++                            ((_, event) -> handleUnhandledKeyEvent(event))
++                    : null;
+     private boolean mAllowOverlapCaptionBar;
+ 
+     public ChromePopupWindow(Context context) {
+@@ -65,10 +69,10 @@
+             return;
+         }
+         if (previousContentView != null) {
+-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) previousContentView.removeOnUnhandledKeyEventListener(mUnhandledKeyListener);
++            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) previousContentView.removeOnUnhandledKeyEventListener((View.OnUnhandledKeyEventListener) mUnhandledKeyListener);
+         }
+         if (contentView != null) {
+-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) contentView.addOnUnhandledKeyEventListener(mUnhandledKeyListener);
++            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) contentView.addOnUnhandledKeyEventListener((View.OnUnhandledKeyEventListener) mUnhandledKeyListener);
+         }
+     }
+ 

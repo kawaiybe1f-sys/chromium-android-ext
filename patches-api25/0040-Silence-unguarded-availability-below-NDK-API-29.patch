@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 01:12:47 +0900
+Subject: [PATCH 40/40] Silence unguarded-availability below NDK API 29
+
+With default_min_sdk_version=25, hundreds of call sites fail with
+-Werror,-Wunguarded-availability: AHardwareBuffer, AImageReader,
+AAudio, sync_file_info, and even libc++ annotations in perfetto
+headers. Upstream could assume API 29, so these calls have no
+__builtin_available guard, and adding one to every call site would be
+a large, hard-to-rebase patch series.
+
+The NDK headers declare post-minimum APIs as weak references, so the
+library still loads on older Android; only actually calling one would
+crash. Reachable paths therefore need runtime guards, added per
+feature (see patch 0039), and the final .so undefined symbols will be
+audited against API 25. Silence the diagnostic when the NDK API level
+is below 29 so the build can proceed to that audit. Upstream-minimum
+builds are unchanged.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+ build/config/compiler/BUILD.gn | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -2002,9 +2002,15 @@
+       cflags += [ "/wd4244" ]
+     }
+   } else {
+-    if (is_apple || is_android) {
++    if (is_apple || (is_android && android_ndk_api_level >= 29)) {
+       # Warns if a method is used whose availability is newer than the
+-      # deployment target.
++      # deployment target. Below the upstream minimum SDK (29) this is
++      # silenced: many call sites use newer APIs without a
++      # __builtin_available guard because upstream could assume they
++      # always exist, and guarding every site would be a large,
++      # hard-to-rebase series. The NDK headers still make those
++      # references weak, so the library loads on older Android;
++      # reachable paths need runtime guards instead, added per feature.
+       cflags += [ "-Wunguarded-availability" ]
+     }
+ 

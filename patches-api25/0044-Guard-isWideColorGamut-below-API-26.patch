@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 16:39:21 +0900
+Subject: [PATCH 44/44] Guard isWideColorGamut below API 26
+
+Display.isWideColorGamut and Window.isWideColorGamut were added in
+Android 8.0 (API 26). On Android 7.1 (API 25) Chrome crashes on
+startup with NoSuchMethodError from PhysicalDisplayAndroid.
+
+Guard both call sites with SDK_INT >= O; wide color gamut is reported
+as unsupported below API 26.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+ .../org/chromium/ui/base/WindowAndroid.java   | 2 +-
+ .../ui/display/PhysicalDisplayAndroid.java    | 3 ++-
+ 2 files changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/ui/android/java/src/org/chromium/ui/base/WindowAndroid.java b/ui/android/java/src/org/chromium/ui/base/WindowAndroid.java
+--- a/ui/android/java/src/org/chromium/ui/base/WindowAndroid.java
++++ b/ui/android/java/src/org/chromium/ui/base/WindowAndroid.java
+@@ -1337,7 +1337,7 @@
+     private boolean getWindowIsWideColorGamut() {
+         Window window = getWindow();
+         if (window == null) return false;
+-        return window.isWideColorGamut();
++        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && window.isWideColorGamut();
+     }
+ 
+     /**
+diff --git a/ui/android/java/src/org/chromium/ui/display/PhysicalDisplayAndroid.java b/ui/android/java/src/org/chromium/ui/display/PhysicalDisplayAndroid.java
+--- a/ui/android/java/src/org/chromium/ui/display/PhysicalDisplayAndroid.java
++++ b/ui/android/java/src/org/chromium/ui/display/PhysicalDisplayAndroid.java
+@@ -402,7 +402,8 @@
+             float xdpi,
+             float ydpi,
+             Display display) {
+-        boolean isWideColorGamut = display.isWideColorGamut();
++        boolean isWideColorGamut =
++                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && display.isWideColorGamut();
+ 
+         int pixelFormatId = PixelFormat.RGBA_8888;
+ 

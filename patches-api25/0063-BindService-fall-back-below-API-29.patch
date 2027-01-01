@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 11:00:00 +0900
+Subject: [PATCH 63/63] BindService: fall back below API 29
+
+bindIsolatedService and updateServiceGroup were added in API 29;
+below that, child processes bind through the regular bindService
+path (services are declared isolatedProcess in the manifest).
+Also avoid creating BindServiceFlags (API 34) on old versions.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/base/android/java/src/org/chromium/base/process_launcher/BindService.java b/base/android/java/src/org/chromium/base/process_launcher/BindService.java
+--- a/base/android/java/src/org/chromium/base/process_launcher/BindService.java
++++ b/base/android/java/src/org/chromium/base/process_launcher/BindService.java
+@@ -87,7 +87,7 @@
+             Handler handler,
+             Executor executor,
+             @Nullable String instanceName) {
+-        if (instanceName != null) {
++        if (instanceName != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+             return context.bindIsolatedService(intent, flags, instanceName, executor, connection);
+         }
+ 
+@@ -158,6 +158,7 @@
+         if (sBinderCallCounter != null) {
+             sBinderCallCounter.mRebindServiceCount++;
+         }
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) return;
+         Context.BindServiceFlags bindServiceFlags =
+                 Context.BindServiceFlags.of(sanitizeFlagsForBindServiceFlags(flags));
+         if (context == ContextUtils.getApplicationContext()
+@@ -208,7 +209,9 @@
+         if (sBinderCallCounter != null) {
+             sBinderCallCounter.mUpdateServiceGroupCount++;
+         }
+-        context.updateServiceGroup(connection, group, importanceInGroup);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            context.updateServiceGroup(connection, group, importanceInGroup);
++        }
+     }
+ 
+     /**

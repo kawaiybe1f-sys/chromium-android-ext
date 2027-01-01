@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@muse.dev>
+Date: Thu, 31 Dec 2026 15:20:00 +0900
+Subject: [PATCH] Guard encoder profiles and tab close animation
+
+isAlias etc are API 29; return null below Q. Tab close
+AnimatorSet.end recurses on Android 7.1; clear field first.
+---
+diff --git a/media/base/android/java/src/org/chromium/media/VideoAcceleratorUtil.java b/media/base/android/java/src/org/chromium/media/VideoAcceleratorUtil.java
+--- a/media/base/android/java/src/org/chromium/media/VideoAcceleratorUtil.java
++++ b/media/base/android/java/src/org/chromium/media/VideoAcceleratorUtil.java
+@@ -238,6 +238,7 @@
+     @CalledByNative
+     @RequiresApi(Build.VERSION_CODES.Q)
+     private static SupportedProfileAdapter @Nullable [] getSupportedEncoderProfiles() {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
+         MediaCodecInfo[] codecList;
+         try {
+             codecList = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelper.java b/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelper.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelper.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelper.java
+@@ -4050,7 +4050,9 @@
+         // Force any outstanding animations to finish. Need to recurse as some animations (like the
+         // multi-step tab close animation) kick off another animation once the first ends.
+         while (mRunningAnimator != null && mRunningAnimator.isRunning()) {
+-            mRunningAnimator.end();
++            Animator animator = mRunningAnimator;
++            mRunningAnimator = null;
++            animator.end();
+         }
+         mRunningAnimator = null;
+         for (StripLayoutTab tab : mStripTabs) {

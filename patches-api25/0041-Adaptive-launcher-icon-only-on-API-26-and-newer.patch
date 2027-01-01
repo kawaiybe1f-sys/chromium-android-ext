@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 05:40:23 +0900
+Subject: [PATCH 41/41] Adaptive launcher icon only on API 26 and newer
+
+With default_min_sdk_version=25, resource linking fails:
+
+  drawable/ic_launcher.xml: error: <adaptive-icon> elements require
+  a sdk version of at least 26.
+
+Move the adaptive icons to drawable-v26/ and provide plain bitmap
+drawables as the default, so older Android shows the layered icon
+image and API 26+ keeps the adaptive icon. Resource selection is by
+device API level, so upstream-minimum builds look the same.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+ chrome/android/BUILD.gn                        |  4 +++-
+ .../res_base/drawable-v26/ic_launcher.xml      |  0
+ .../drawable-v26/ic_launcher_round.xml         |  0
+ .../java/res_base/drawable/ic_launcher.xml     | 12 ++++++------
+ .../res_base/drawable/ic_launcher_round.xml    | 12 ++++++------
+ 5 files changed, 15 insertions(+), 13 deletions(-)
+ copy chrome/android/java/res_base/{drawable => drawable-v26}/ic_launcher.xml (100%)
+ copy chrome/android/java/res_base/{drawable => drawable-v26}/ic_launcher_round.xml (100%)
+
+diff --git a/chrome/android/BUILD.gn b/chrome/android/BUILD.gn
+--- a/chrome/android/BUILD.gn
++++ b/chrome/android/BUILD.gn
+@@ -111,6 +111,8 @@
+       "java/res_base/anim/no_anim.xml",
+       "java/res_base/drawable/ic_launcher.xml",
+       "java/res_base/drawable/ic_launcher_round.xml",
++      "java/res_base/drawable-v26/ic_launcher.xml",
++      "java/res_base/drawable-v26/ic_launcher_round.xml",
+       "java/res_base/font/chrome_google_sans.xml",
+       "java/res_base/font/chrome_google_sans_bold.xml",
+       "java/res_base/font/chrome_google_sans_medium.xml",
+diff --git a/chrome/android/java/res_base/drawable/ic_launcher.xml b/chrome/android/java/res_base/drawable-v26/ic_launcher.xml
+similarity index 100%
+copy from chrome/android/java/res_base/drawable/ic_launcher.xml
+copy to chrome/android/java/res_base/drawable-v26/ic_launcher.xml
+diff --git a/chrome/android/java/res_base/drawable/ic_launcher_round.xml b/chrome/android/java/res_base/drawable-v26/ic_launcher_round.xml
+similarity index 100%
+copy from chrome/android/java/res_base/drawable/ic_launcher_round.xml
+copy to chrome/android/java/res_base/drawable-v26/ic_launcher_round.xml
+diff --git a/chrome/android/java/res_base/drawable/ic_launcher.xml b/chrome/android/java/res_base/drawable/ic_launcher.xml
+--- a/chrome/android/java/res_base/drawable/ic_launcher.xml
++++ b/chrome/android/java/res_base/drawable/ic_launcher.xml
+@@ -5,8 +5,7 @@
+ found in the LICENSE file.
+ -->
+ 
+-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android" >
+-    <background android:drawable="@android:color/white"/>
+-    <foreground android:drawable="@mipmap/layered_app_icon"/>
+-    <monochrome android:drawable="@drawable/themed_app_icon"/>
+-</adaptive-icon>
++<!-- Fallback for Android below 26, which has no adaptive icons. The
++     adaptive version lives in drawable-v26/. -->
++<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
++    android:src="@mipmap/app_icon" />
+diff --git a/chrome/android/java/res_base/drawable/ic_launcher_round.xml b/chrome/android/java/res_base/drawable/ic_launcher_round.xml
+--- a/chrome/android/java/res_base/drawable/ic_launcher_round.xml
++++ b/chrome/android/java/res_base/drawable/ic_launcher_round.xml
+@@ -5,8 +5,7 @@
+ found in the LICENSE file.
+ -->
+ 
+-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android" >
+-    <background android:drawable="@mipmap/layered_app_icon_background"/>
+-    <foreground android:drawable="@mipmap/layered_app_icon_foreground"/>
+-    <monochrome android:drawable="@drawable/themed_app_icon"/>
+-</adaptive-icon>
++<!-- Fallback for Android below 26, which has no adaptive icons. The
++     adaptive version lives in drawable-v26/. -->
++<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
++    android:src="@mipmap/app_icon" />

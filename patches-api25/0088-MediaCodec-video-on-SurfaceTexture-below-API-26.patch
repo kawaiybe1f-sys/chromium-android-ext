@@ -1,0 +1,1457 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 31 Dec 2026 13:20:00 +0000
+Subject: [PATCH] Decode video with MediaCodec through SurfaceTexture below API
+ 26
+
+Decoded frames reach the GPU through AImageReader and AHardwareBuffer, which
+Android has since API 26. Below that, 0081 made MediaCodecVideoDecoder fail for
+clear video, so FFmpeg, libvpx and dav1d decoded everything on the CPU.
+
+Up to Chromium 139, SurfaceTexture was the way for these versions. MediaCodec
+renders to it, and updateTexImage() makes a GL texture show the frame without a
+copy. Bring back SurfaceTextureGLOwner, VideoSurfaceTextureImageBacking and
+gl::SurfaceTexture, reduced to what is used and moved to the current classes:
+- AbstractTextureAndroid is gone. The owner holds the texture itself, and the
+  representations bind to its service id.
+- New frames are reported on a thread of their own. The GPU thread waits up to
+  5 ms for them, and it lives in the browser process on low-end devices, where
+  they would have to wait for the UI thread.
+- A failing updateTexImage() is passed on instead of being ignored.
+
+If MediaCodec has no hardware decoder for a video, or creating one fails, the
+software decoders are tried as before. Videos below 360 lines keep preferring
+software, as on every platform. Turn this off with
+--disable-features=MediaCodecVideoOnSurfaceTexture.
+
+Overlays (SurfaceView) for clear video stay off below API 26, since that path is
+untested there.
+
+API 26 and newer do not change: every new branch is behind
+TextureOwner::UseSurfaceTexture(), which is false there.
+---
+diff --git a/gpu/command_buffer/service/BUILD.gn b/gpu/command_buffer/service/BUILD.gn
+index b81a80be1..e04c7e1af 100644
+--- a/gpu/command_buffer/service/BUILD.gn
++++ b/gpu/command_buffer/service/BUILD.gn
+@@ -601,7 +601,11 @@ target(link_target_type, "gles2_sources") {
+       "shared_image/skia_vk_android_image_representation.h",
+       "shared_image/video_image_reader_image_backing.cc",
+       "shared_image/video_image_reader_image_backing.h",
++      "shared_image/video_surface_texture_image_backing.cc",
++      "shared_image/video_surface_texture_image_backing.h",
+       "stream_texture_shared_image_interface.h",
++      "surface_texture_gl_owner.cc",
++      "surface_texture_gl_owner.h",
+       "texture_owner.cc",
+       "texture_owner.h",
+     ]
+diff --git a/gpu/command_buffer/service/image_reader_gl_owner.cc b/gpu/command_buffer/service/image_reader_gl_owner.cc
+index 16c17e2f5..44bae0542 100644
+--- a/gpu/command_buffer/service/image_reader_gl_owner.cc
++++ b/gpu/command_buffer/service/image_reader_gl_owner.cc
+@@ -45,6 +45,8 @@ bool IsSurfaceControl(TextureOwner::Mode mode) {
+       return true;
+     case TextureOwner::Mode::kAImageReaderInsecure:
+       return false;
++    case TextureOwner::Mode::kSurfaceTextureInsecure:
++      NOTREACHED();
+   }
+   NOTREACHED();
+ }
+diff --git a/gpu/command_buffer/service/shared_image/android_video_image_backing.cc b/gpu/command_buffer/service/shared_image/android_video_image_backing.cc
+index 736113211..9ab6cf6c3 100644
+--- a/gpu/command_buffer/service/shared_image/android_video_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/android_video_image_backing.cc
+@@ -7,6 +7,7 @@
+ #include <dawn/webgpu.h>
+ 
+ #include "base/android/scoped_hardware_buffer_fence_sync.h"
++#include "base/check.h"
+ #include "components/viz/common/resources/shared_image_format.h"
+ #include "gpu/command_buffer/common/shared_image_info.h"
+ #include "gpu/command_buffer/common/shared_image_usage.h"
+@@ -14,6 +15,7 @@
+ #include "gpu/command_buffer/service/ref_counted_lock.h"
+ #include "gpu/command_buffer/service/shared_context_state.h"
+ #include "gpu/command_buffer/service/shared_image/video_image_reader_image_backing.h"
++#include "gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.h"
+ #include "gpu/command_buffer/service/texture_owner.h"
+ #include "gpu/command_buffer/service/vulkan_context_provider.h"
+ #include "gpu/vulkan/vulkan_device_queue.h"
+@@ -41,6 +43,13 @@ std::unique_ptr<AndroidVideoImageBacking> AndroidVideoImageBacking::Create(
+     scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii,
+     scoped_refptr<SharedContextState> context_state,
+     scoped_refptr<RefCountedLock> drdc_lock) {
++  if (TextureOwner::UseSurfaceTexture()) {
++    // DrDc needs API 28.
++    CHECK(!drdc_lock);
++    return std::make_unique<VideoSurfaceTextureImageBacking>(
++        mailbox, si_info, std::move(stream_texture_sii),
++        std::move(context_state));
++  }
+   return std::make_unique<VideoImageReaderImageBacking>(
+       mailbox, si_info, std::move(stream_texture_sii), std::move(context_state),
+       std::move(drdc_lock));
+diff --git a/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.cc b/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.cc
+new file mode 100644
+index 000000000..de6933906
+--- /dev/null
++++ b/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.cc
+@@ -0,0 +1,293 @@
++// Copyright 2021 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.h"
++
++#include <utility>
++
++#include "base/check.h"
++#include "base/check_op.h"
++#include "base/memory/raw_ptr.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/trace_event/trace_event.h"
++#include "gpu/command_buffer/common/shared_image_usage.h"
++#include "gpu/command_buffer/service/feature_info.h"
++#include "gpu/command_buffer/service/gl_utils.h"
++#include "gpu/command_buffer/service/memory_tracking.h"
++#include "gpu/command_buffer/service/shared_context_state.h"
++#include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
++#include "gpu/command_buffer/service/shared_image/skia_gl_image_representation.h"
++#include "gpu/command_buffer/service/texture_manager.h"
++#include "ui/gl/gl_bindings.h"
++#include "ui/gl/gl_context.h"
++#include "ui/gl/scoped_restore_texture.h"
++
++namespace gpu {
++namespace {
++
++// The texture objects below refer to the texture of the TextureOwner. This one
++// is only there to be deleted by them, since each deletes the texture it was
++// created with.
++GLuint CreatePlaceholderTexture() {
++  GLuint service_id = 0;
++  gl::g_current_gl_context->glGenTexturesFn(1, &service_id);
++  return service_id;
++}
++
++}  // namespace
++
++VideoSurfaceTextureImageBacking::VideoSurfaceTextureImageBacking(
++    const Mailbox& mailbox,
++    const SharedImageInfo& si_info,
++    scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii,
++    scoped_refptr<SharedContextState> context_state)
++    : AndroidVideoImageBacking(mailbox, si_info, /*is_thread_safe=*/false),
++      stream_texture_sii_(std::move(stream_texture_sii)),
++      context_state_(std::move(context_state)),
++      gpu_main_task_runner_(base::SingleThreadTaskRunner::GetCurrentDefault()) {
++  DCHECK(stream_texture_sii_);
++  DCHECK(context_state_);
++
++  context_state_->AddContextLostObserver(this);
++}
++
++VideoSurfaceTextureImageBacking::~VideoSurfaceTextureImageBacking() {
++  DCHECK(gpu_main_task_runner_->RunsTasksInCurrentSequence());
++
++  if (context_state_) {
++    context_state_->RemoveContextLostObserver(this);
++  }
++  context_state_.reset();
++  stream_texture_sii_->ReleaseResources();
++  stream_texture_sii_.reset();
++}
++
++void VideoSurfaceTextureImageBacking::OnContextLost() {
++  DCHECK(gpu_main_task_runner_->RunsTasksInCurrentSequence());
++
++  // We release codec buffers when shared image context is lost. This is
++  // because texture owner's texture was created on shared context. Once
++  // shared context is lost, no one should try to use that texture.
++  stream_texture_sii_->ReleaseResources();
++  context_state_->RemoveContextLostObserver(this);
++  context_state_ = nullptr;
++}
++
++bool VideoSurfaceTextureImageBacking::HasTexture() const {
++  // For (old) overlays, we don't have a texture owner, but overlay promotion
++  // might not happen for some reasons. In that case, it will try to draw
++  // which should result in no image.
++  return stream_texture_sii_->HasTextureOwner() &&
++         stream_texture_sii_->GetTextureOwnerTextureId() != 0;
++}
++
++// Representation of VideoSurfaceTextureImageBacking as a GL Texture.
++class VideoSurfaceTextureImageBacking::GLTextureVideoImageRepresentation
++    : public GLTextureImageRepresentation {
++ public:
++  GLTextureVideoImageRepresentation(
++      SharedImageManager* manager,
++      VideoSurfaceTextureImageBacking* backing,
++      MemoryTypeTracker* tracker,
++      scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii)
++      : GLTextureImageRepresentation(manager, backing, tracker),
++        stream_texture_sii_(std::move(stream_texture_sii)) {
++    texture_ = gles2::CreateGLES2TextureWithLightRef(CreatePlaceholderTexture(),
++                                                     GL_TEXTURE_EXTERNAL_OES);
++    gfx::Rect cleared_rect;
++    texture_->SetLevelInfo(GL_TEXTURE_EXTERNAL_OES, 0, GL_RGBA, size().width(),
++                           size().height(), 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
++                           cleared_rect);
++    texture_->SetImmutable(true, false);
++    texture_->BindToServiceId(stream_texture_sii_->GetTextureOwnerTextureId());
++    texture_->SetLevelCleared(GL_TEXTURE_EXTERNAL_OES, /*level=*/0,
++                              /*cleared=*/true);
++  }
++
++  ~GLTextureVideoImageRepresentation() override {
++    texture_.ExtractAsDangling()->RemoveLightweightRef(has_context());
++  }
++
++  // Disallow copy and assign.
++  GLTextureVideoImageRepresentation(const GLTextureVideoImageRepresentation&) =
++      delete;
++  GLTextureVideoImageRepresentation& operator=(
++      const GLTextureVideoImageRepresentation&) = delete;
++
++  gles2::Texture* GetTexture(size_t plane_index) override {
++    DCHECK_EQ(plane_index, 0u);
++    return texture_;
++  }
++
++  bool BeginAccess(GLenum mode) override {
++    // This representation should only be called for read.
++    DCHECK(mode == GL_SHARED_IMAGE_ACCESS_MODE_READ_CHROMIUM);
++    stream_texture_sii_->UpdateTextureOwnerTexture();
++    return true;
++  }
++
++  void EndAccess() override {}
++
++ private:
++  raw_ptr<gles2::Texture> texture_ = nullptr;
++  const scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii_;
++};
++
++// Representation of VideoSurfaceTextureImageBacking as a GL Texture.
++class VideoSurfaceTextureImageBacking::
++    GLTexturePassthroughVideoImageRepresentation
++    : public GLTexturePassthroughImageRepresentation {
++ public:
++  GLTexturePassthroughVideoImageRepresentation(
++      SharedImageManager* manager,
++      VideoSurfaceTextureImageBacking* backing,
++      MemoryTypeTracker* tracker,
++      scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii)
++      : GLTexturePassthroughImageRepresentation(manager, backing, tracker),
++        passthrough_texture_(base::MakeRefCounted<gles2::TexturePassthrough>(
++            CreatePlaceholderTexture(),
++            GL_TEXTURE_EXTERNAL_OES)),
++        stream_texture_sii_(std::move(stream_texture_sii)) {
++    passthrough_texture_->BindToServiceId(
++        stream_texture_sii_->GetTextureOwnerTextureId());
++
++    if (gl::g_current_gl_driver->ext.b_GL_ANGLE_texture_external_update) {
++      // Tell ANGLE the size of the texture, which it can't see.
++      gl::ScopedRestoreTexture scoped_restore(
++          gl::g_current_gl_context, GL_TEXTURE_EXTERNAL_OES,
++          passthrough_texture_->service_id());
++      glTexImage2DExternalANGLE(GL_TEXTURE_EXTERNAL_OES, /*level=*/0,
++                                /*internalformat=*/GL_RGBA, size().width(),
++                                size().height(), /*border=*/0,
++                                /*format=*/GL_RGBA, /*type=*/GL_UNSIGNED_BYTE);
++    }
++  }
++
++  ~GLTexturePassthroughVideoImageRepresentation() override {
++    if (!has_context()) {
++      passthrough_texture_->MarkContextLost();
++    }
++  }
++
++  // Disallow copy and assign.
++  GLTexturePassthroughVideoImageRepresentation(
++      const GLTexturePassthroughVideoImageRepresentation&) = delete;
++  GLTexturePassthroughVideoImageRepresentation& operator=(
++      const GLTexturePassthroughVideoImageRepresentation&) = delete;
++
++  const scoped_refptr<gles2::TexturePassthrough>& GetTexturePassthrough(
++      size_t plane_index) override {
++    DCHECK_EQ(plane_index, 0u);
++    return passthrough_texture_;
++  }
++
++  bool BeginAccess(GLenum mode) override {
++    // This representation should only be called for read.
++    DCHECK(mode == GL_SHARED_IMAGE_ACCESS_MODE_READ_CHROMIUM);
++    stream_texture_sii_->UpdateTextureOwnerTexture();
++    return true;
++  }
++
++  void EndAccess() override {}
++
++ private:
++  const scoped_refptr<gles2::TexturePassthrough> passthrough_texture_;
++  const scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii_;
++};
++
++std::unique_ptr<GLTextureImageRepresentation>
++VideoSurfaceTextureImageBacking::ProduceGLTexture(SharedImageManager* manager,
++                                                  MemoryTypeTracker* tracker) {
++  DCHECK(gpu_main_task_runner_->RunsTasksInCurrentSequence());
++
++  if (!HasTexture()) {
++    return nullptr;
++  }
++  return std::make_unique<GLTextureVideoImageRepresentation>(
++      manager, this, tracker, stream_texture_sii_);
++}
++
++std::unique_ptr<GLTexturePassthroughImageRepresentation>
++VideoSurfaceTextureImageBacking::ProduceGLTexturePassthrough(
++    SharedImageManager* manager,
++    MemoryTypeTracker* tracker) {
++  DCHECK(gpu_main_task_runner_->RunsTasksInCurrentSequence());
++
++  if (!HasTexture()) {
++    return nullptr;
++  }
++  return std::make_unique<GLTexturePassthroughVideoImageRepresentation>(
++      manager, this, tracker, stream_texture_sii_);
++}
++
++std::unique_ptr<SkiaGaneshImageRepresentation>
++VideoSurfaceTextureImageBacking::ProduceSkiaGanesh(
++    SharedImageManager* manager,
++    MemoryTypeTracker* tracker,
++    scoped_refptr<SharedContextState> context_state) {
++  DCHECK(gpu_main_task_runner_->RunsTasksInCurrentSequence());
++  DCHECK(context_state);
++
++  // Vulkan can't use the texture. It isn't used below API 26.
++  if (!HasTexture() || !context_state->GrContextIsGL()) {
++    return nullptr;
++  }
++
++  const gles2::FeatureInfo* feature_info = context_state->feature_info();
++  std::unique_ptr<GLTextureImageRepresentationBase> gl_representation;
++  if (feature_info && feature_info->is_passthrough_cmd_decoder()) {
++    gl_representation = ProduceGLTexturePassthrough(manager, tracker);
++  } else {
++    gl_representation = ProduceGLTexture(manager, tracker);
++  }
++  return SkiaGLImageRepresentation::Create(std::move(gl_representation),
++                                           std::move(context_state), manager,
++                                           this, tracker);
++}
++
++// Representation of VideoSurfaceTextureImageBacking as an overlay plane.
++class VideoSurfaceTextureImageBacking::OverlayVideoImageRepresentation
++    : public LegacyOverlayImageRepresentation {
++ public:
++  OverlayVideoImageRepresentation(
++      SharedImageManager* manager,
++      VideoSurfaceTextureImageBacking* backing,
++      MemoryTypeTracker* tracker,
++      scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii)
++      : LegacyOverlayImageRepresentation(manager, backing, tracker),
++        stream_texture_sii_(std::move(stream_texture_sii)) {}
++
++  // Disallow copy and assign.
++  OverlayVideoImageRepresentation(const OverlayVideoImageRepresentation&) =
++      delete;
++  OverlayVideoImageRepresentation& operator=(
++      const OverlayVideoImageRepresentation&) = delete;
++
++  void RenderToOverlay() override {
++    DCHECK(!stream_texture_sii_->HasTextureOwner())
++        << "CodecImage must be already in overlay";
++    TRACE_EVENT0("media", "OverlayVideoImageRepresentation::RenderToOverlay");
++    stream_texture_sii_->RenderToOverlay();
++  }
++
++  void NotifyOverlayPromotion(bool promotion,
++                              const gfx::Rect& bounds) override {
++    stream_texture_sii_->NotifyOverlayPromotion(promotion, bounds);
++  }
++
++ private:
++  const scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii_;
++};
++
++std::unique_ptr<LegacyOverlayImageRepresentation>
++VideoSurfaceTextureImageBacking::ProduceLegacyOverlay(
++    SharedImageManager* manager,
++    MemoryTypeTracker* tracker) {
++  DCHECK(gpu_main_task_runner_->RunsTasksInCurrentSequence());
++
++  return std::make_unique<OverlayVideoImageRepresentation>(
++      manager, this, tracker, stream_texture_sii_);
++}
++
++}  // namespace gpu
+diff --git a/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.h b/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.h
+new file mode 100644
+index 000000000..aa06fcb15
+--- /dev/null
++++ b/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.h
+@@ -0,0 +1,79 @@
++// Copyright 2021 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef GPU_COMMAND_BUFFER_SERVICE_SHARED_IMAGE_VIDEO_SURFACE_TEXTURE_IMAGE_BACKING_H_
++#define GPU_COMMAND_BUFFER_SERVICE_SHARED_IMAGE_VIDEO_SURFACE_TEXTURE_IMAGE_BACKING_H_
++
++#include <memory>
++
++#include "base/memory/scoped_refptr.h"
++#include "base/task/single_thread_task_runner.h"
++#include "gpu/command_buffer/service/shared_context_state.h"
++#include "gpu/command_buffer/service/shared_image/android_image_backing.h"
++#include "gpu/command_buffer/service/shared_image/android_video_image_backing.h"
++#include "gpu/command_buffer/service/stream_texture_shared_image_interface.h"
++#include "gpu/gpu_gles2_export.h"
++
++namespace gpu {
++struct Mailbox;
++
++// Implementation of SharedImageBacking that renders MediaCodec buffers to a
++// TextureOwner or overlay as needed in order to draw them. For a TextureOwner
++// that uses SurfaceTexture. All images of a video share the texture of the
++// TextureOwner, which shows the frame of the image that was read last.
++class GPU_GLES2_EXPORT VideoSurfaceTextureImageBacking
++    : public AndroidVideoImageBacking,
++      public SharedContextState::ContextLostObserver {
++ public:
++  VideoSurfaceTextureImageBacking(
++      const Mailbox& mailbox,
++      const SharedImageInfo& si_info,
++      scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii,
++      scoped_refptr<SharedContextState> shared_context_state);
++
++  ~VideoSurfaceTextureImageBacking() override;
++
++  // Disallow copy and assign.
++  VideoSurfaceTextureImageBacking(const VideoSurfaceTextureImageBacking&) =
++      delete;
++  VideoSurfaceTextureImageBacking& operator=(
++      const VideoSurfaceTextureImageBacking&) = delete;
++
++  // SharedContextState::ContextLostObserver implementation.
++  void OnContextLost() override;
++
++ protected:
++  std::unique_ptr<GLTextureImageRepresentation> ProduceGLTexture(
++      SharedImageManager* manager,
++      MemoryTypeTracker* tracker) override;
++
++  std::unique_ptr<GLTexturePassthroughImageRepresentation>
++  ProduceGLTexturePassthrough(SharedImageManager* manager,
++                              MemoryTypeTracker* tracker) override;
++
++  std::unique_ptr<SkiaGaneshImageRepresentation> ProduceSkiaGanesh(
++      SharedImageManager* manager,
++      MemoryTypeTracker* tracker,
++      scoped_refptr<SharedContextState> context_state) override;
++
++  std::unique_ptr<gpu::LegacyOverlayImageRepresentation> ProduceLegacyOverlay(
++      gpu::SharedImageManager* manager,
++      gpu::MemoryTypeTracker* tracker) override;
++
++ private:
++  class GLTextureVideoImageRepresentation;
++  class GLTexturePassthroughVideoImageRepresentation;
++  class OverlayVideoImageRepresentation;
++
++  // Whether there is a texture to read from.
++  bool HasTexture() const;
++
++  scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii_;
++  scoped_refptr<SharedContextState> context_state_;
++  scoped_refptr<base::SingleThreadTaskRunner> gpu_main_task_runner_;
++};
++
++}  // namespace gpu
++
++#endif  // GPU_COMMAND_BUFFER_SERVICE_SHARED_IMAGE_VIDEO_SURFACE_TEXTURE_IMAGE_BACKING_H_
+diff --git a/gpu/command_buffer/service/stream_texture_shared_image_interface.h b/gpu/command_buffer/service/stream_texture_shared_image_interface.h
+index d4389fe45..e8840296a 100644
+--- a/gpu/command_buffer/service/stream_texture_shared_image_interface.h
++++ b/gpu/command_buffer/service/stream_texture_shared_image_interface.h
+@@ -29,6 +29,15 @@ class GPU_GLES2_EXPORT StreamTextureSharedImageInterface
+ 
+   virtual bool HasTextureOwner() const = 0;
+ 
++  // The two methods below are only for a TextureOwner that updates a GL texture
++  // in place, which is the case below API 26.
++
++  // Updates the texture of the TextureOwner to the frame of this image.
++  virtual void UpdateTextureOwnerTexture() = 0;
++
++  // Returns TextureOwner::GetTextureId(), or 0 without a TextureOwner.
++  virtual GLuint GetTextureOwnerTextureId() const = 0;
++
+   // Notify the texture of overlay decision, When overlay promotion is true,
+   // this also sets the bounds of where the overlay is.
+   virtual void NotifyOverlayPromotion(bool promotion,
+diff --git a/gpu/command_buffer/service/surface_texture_gl_owner.cc b/gpu/command_buffer/service/surface_texture_gl_owner.cc
+new file mode 100644
+index 000000000..a04ee65d9
+--- /dev/null
++++ b/gpu/command_buffer/service/surface_texture_gl_owner.cc
+@@ -0,0 +1,340 @@
++// Copyright 2017 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "gpu/command_buffer/service/surface_texture_gl_owner.h"
++
++#include <array>
++#include <cmath>
++#include <utility>
++
++#include "base/android/scoped_hardware_buffer_fence_sync.h"
++#include "base/check.h"
++#include "base/functional/callback.h"
++#include "base/logging.h"
++#include "base/strings/stringprintf.h"
++#include "base/trace_event/memory_allocator_dump.h"
++#include "base/trace_event/process_memory_dump.h"
++#include "components/viz/common/resources/shared_image_format.h"
++#include "ui/gl/android/surface_texture.h"
++#include "ui/gl/gl_bindings.h"
++#include "ui/gl/gl_context.h"
++#include "ui/gl/gl_surface.h"
++#include "ui/gl/scoped_binders.h"
++#include "ui/gl/scoped_make_current.h"
++#include "ui/gl/scoped_restore_texture.h"
++
++namespace gpu {
++namespace {
++
++GLuint CreateTextureWithLinearFilter() {
++  const auto target = GL_TEXTURE_EXTERNAL_OES;
++  GLuint service_id = 0;
++  auto* api = gl::g_current_gl_context;
++  api->glGenTexturesFn(1, &service_id);
++  gl::ScopedTextureBinder binder(target, service_id);
++  api->glTexParameteriFn(target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++  api->glTexParameteriFn(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++  api->glTexParameteriFn(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++  api->glTexParameteriFn(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++  return service_id;
++}
++
++// Makes |context| current if it isn't already. Check IsContextCurrent() of the
++// result, if there is one.
++std::unique_ptr<ui::ScopedMakeCurrent> MakeCurrentIfNeeded(
++    gl::GLContext* context,
++    gl::GLSurface* surface) {
++  // Note: this works for virtual contexts too, because IsCurrent() returns true
++  // if their shared platform context is current, regardless of which virtual
++  // context is current.
++  if (context->IsCurrent(nullptr)) {
++    return nullptr;
++  }
++  return std::make_unique<ui::ScopedMakeCurrent>(context, surface);
++}
++
++}  // namespace
++
++SurfaceTextureGLOwner::SurfaceTextureGLOwner(
++    base::PassKey<TextureOwner>,
++    scoped_refptr<SharedContextState> context_state)
++    : TextureOwner(std::move(context_state)),
++      context_(gl::GLContext::GetCurrent()),
++      surface_(gl::GLSurface::GetCurrent()),
++      texture_id_(CreateTextureWithLinearFilter()),
++      surface_texture_(gl::SurfaceTexture::Create(texture_id_)) {
++  DCHECK(context_);
++  DCHECK(surface_);
++}
++
++SurfaceTextureGLOwner::~SurfaceTextureGLOwner() {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++
++  // Do ReleaseResources() if it hasn't already. This will do nothing if it
++  // has already been destroyed.
++  ReleaseResources();
++
++  if (texture_id_) {
++    auto scoped_make_current =
++        MakeCurrentIfNeeded(context_.get(), surface_.get());
++    if (!scoped_make_current || scoped_make_current->IsContextCurrent()) {
++      gl::g_current_gl_context->glDeleteTexturesFn(1, &texture_id_);
++    }
++  }
++}
++
++void SurfaceTextureGLOwner::ReleaseResources() {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++
++  // Make sure that the SurfaceTexture isn't using the GL objects.
++  surface_texture_.reset();
++  last_coded_size_for_memory_dumps_.reset();
++}
++
++void SurfaceTextureGLOwner::OnContextLost() {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++
++  // The texture is gone together with its context.
++  texture_id_ = 0;
++  TextureOwner::OnContextLost();
++}
++
++unsigned int SurfaceTextureGLOwner::GetTextureId() const {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  return texture_id_;
++}
++
++void SurfaceTextureGLOwner::SetFrameAvailableCallback(
++    const base::RepeatingClosure& frame_available_cb) {
++  DCHECK(!is_frame_available_callback_set_);
++
++  // Setting the callback to be run from any thread since |frame_available_cb|
++  // is thread safe.
++  is_frame_available_callback_set_ = true;
++  if (surface_texture_) {
++    surface_texture_->SetFrameAvailableCallbackOnAnyThread(frame_available_cb);
++  }
++}
++
++void SurfaceTextureGLOwner::RunWhenBufferIsAvailable(
++    base::OnceClosure callback) {
++  // SurfaceTexture can always render to front buffer.
++  std::move(callback).Run();
++}
++
++gl::ScopedJavaSurface SurfaceTextureGLOwner::CreateJavaSurface() const {
++  if (!surface_texture_) {
++    return nullptr;
++  }
++  return surface_texture_->CreateSurface();
++}
++
++bool SurfaceTextureGLOwner::UpdateTexImage(bool discard) {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  if (!surface_texture_) {
++    return false;
++  }
++  // UpdateTexImage bounds texture to the SurfaceTexture context, so make it
++  // current.
++  auto scoped_make_current =
++      MakeCurrentIfNeeded(context_.get(), surface_.get());
++  if (scoped_make_current && !scoped_make_current->IsContextCurrent()) {
++    LOG(ERROR) << "Failed to make the context of the SurfaceTexture current.";
++    return false;
++  }
++
++  // UpdateTexImage might change gl binding and we never should alter gl
++  // binding without updating state tracking, which we can't do here, so
++  // restore previous after we done.
++  gl::ScopedRestoreTexture scoped_restore_texture(gl::g_current_gl_context,
++                                                  GL_TEXTURE_EXTERNAL_OES);
++  return surface_texture_->UpdateTexImage();
++}
++
++void SurfaceTextureGLOwner::ReleaseBackBuffers() {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  if (surface_texture_) {
++    surface_texture_->ReleaseBackBuffers();
++  }
++  last_coded_size_for_memory_dumps_.reset();
++}
++
++std::unique_ptr<base::android::ScopedHardwareBufferFenceSync>
++SurfaceTextureGLOwner::GetAHardwareBuffer() {
++  // There are none below API 26. Callers handle null.
++  return nullptr;
++}
++
++bool SurfaceTextureGLOwner::GetCodedSizeAndVisibleRect(
++    gfx::Size rotated_visible_size,
++    gfx::Size* coded_size,
++    gfx::Rect* visible_rect) {
++  DCHECK(coded_size);
++  DCHECK(visible_rect);
++
++  if (!surface_texture_) {
++    *visible_rect = gfx::Rect();
++    *coded_size = gfx::Size();
++    return false;
++  }
++
++  std::array<float, 16> mtx = {};
++  surface_texture_->GetTransformMatrix(mtx);
++
++  bool result =
++      DecomposeTransform(mtx, rotated_visible_size, coded_size, visible_rect);
++
++  constexpr gfx::Rect kMaxRect(16536, 16536);
++  gfx::Rect coded_rect(*coded_size);
++
++  if (!result || !coded_rect.Contains(*visible_rect) ||
++      !kMaxRect.Contains(coded_rect)) {
++    LOG(ERROR) << "Wrong matrix decomposition: coded: "
++               << coded_size->ToString()
++               << ", visible: " << visible_rect->ToString()
++               << ", matrix: " << mtx[0] << ", " << mtx[1] << ", " << mtx[4]
++               << ", " << mtx[5] << ", " << mtx[12] << ", " << mtx[13];
++
++    // Sanitize returning values to avoid crashes.
++    *coded_size = rotated_visible_size;
++    *visible_rect = gfx::Rect(rotated_visible_size);
++  }
++
++  last_coded_size_for_memory_dumps_ = *coded_size;
++
++  return true;
++}
++
++// static
++bool SurfaceTextureGLOwner::DecomposeTransform(base::span<const float, 16> mtx,
++                                               gfx::Size rotated_visible_size,
++                                               gfx::Size* coded_size,
++                                               gfx::Rect* visible_rect) {
++  DCHECK(coded_size);
++  DCHECK(visible_rect);
++
++  // Due to shrinking of visible rect by 1 pixels from each side matrix can be
++  // zero for visible sizes less then 4x4.
++  if (rotated_visible_size.width() < 4 || rotated_visible_size.height() < 4) {
++    *coded_size = rotated_visible_size;
++    *visible_rect = gfx::Rect(rotated_visible_size);
++
++    // Note as this is expected case we return true, to avoid crash dump above.
++    return true;
++  }
++
++  float sx, sy;
++  *visible_rect = gfx::Rect();
++  // The matrix is in column order and contains transform of (0, 0)x(1, 1)
++  // textur coordinates rect into visible portion of the buffer.
++
++  if (mtx[0]) {
++    // If mtx[0] is non zero, mtx[5] must be non-zero while mtx[1] and mtx[4]
++    // must be zero if this is 0/180 rotation + scale/translate.
++    LOG_IF(DFATAL, mtx[1] || mtx[4] || !mtx[5])
++        << "Invalid matrix: " << mtx[0] << ", " << mtx[1] << ", " << mtx[4]
++        << ", " << mtx[5];
++
++    // Scale is on diagonal, drop any flips or rotations.
++    sx = mtx[0];
++    sy = mtx[5];
++
++    // 0/180 degrees doesn't swap width/height
++    visible_rect->set_size(rotated_visible_size);
++  } else {
++    // If mtx[0] is zero, mtx[5] must be zero while mtx[1] and mtx[4] must be
++    // non-zero if this is rotation 90/270 rotation + scale/translate.
++    LOG_IF(DFATAL, !mtx[1] || !mtx[4] || mtx[5])
++        << "Invalid matrix: " << mtx[0] << ", " << mtx[1] << ", " << mtx[4]
++        << ", " << mtx[5];
++
++    // Scale is on reverse diagonal for inner 2x2 matrix
++    sx = mtx[4];
++    sy = mtx[1];
++
++    // Frame is rotated, we need to swap width/height
++    visible_rect->set_width(rotated_visible_size.height());
++    visible_rect->set_height(rotated_visible_size.width());
++  }
++
++  // Read translate and flip them if scale is negative.
++  float tx = sx > 0 ? mtx[12] : (sx + mtx[12]);
++  float ty = sy > 0 ? mtx[13] : (sy + mtx[13]);
++
++  // Drop scale signs from rotation/flip as it's handled above already
++  sx = std::abs(sx);
++  sy = std::abs(sy);
++
++  // We got zero matrix, so we can't decompose anything.
++  if (!sx || !sy) {
++    return false;
++  }
++
++  *coded_size = visible_rect->size();
++
++  // Note: Below calculation is reverse operation of computing matrix in
++  // SurfaceTexture::computeCurrentTransformMatrix() -
++  // https://android.googlesource.com/platform/frameworks/native/+/5c1139f/libs/gui/SurfaceTexture.cpp#516.
++  // We are assuming here that bilinear filtering is always enabled for
++  // sampling the texture.
++
++  // In order to prevent bilinear sampling beyond the edge of the
++  // crop rectangle might have been shrunk by up to 2 texels in each dimension
++  // depending on format and if the filtering was enabled. We will try with
++  // worst case of YUV as most common and work down.
++
++  for (float shrink_amount : {1.0f, 0.5f, 0.0f}) {
++    if (sx < 1.0f) {
++      coded_size->set_width(
++          std::round((visible_rect->width() - 2.0f * shrink_amount) / sx));
++      visible_rect->set_x(std::round(tx * coded_size->width() - shrink_amount));
++    }
++    if (sy < 1.0f) {
++      coded_size->set_height(
++          std::round((visible_rect->height() - 2.0f * shrink_amount) / sy));
++      visible_rect->set_y(
++          std::round(ty * coded_size->height() - shrink_amount));
++    }
++
++    // If origin of visible_rect is negative we likely trying too big
++    // |shrink_amount| so we need to check for next value. Otherwise break the
++    // loop.
++    if (visible_rect->x() >= 0 && visible_rect->y() >= 0) {
++      break;
++    }
++  }
++  return true;
++}
++
++bool SurfaceTextureGLOwner::OnMemoryDump(
++    const base::trace_event::MemoryDumpArgs& args,
++    base::trace_event::ProcessMemoryDump* pmd) {
++  auto dump_name = base::StringPrintf(kMemoryDumpPrefix, tracing_id());
++
++  // We don't know the exact format of the image so we use NV12 as approximation
++  // as the most popular format.
++  constexpr auto format = viz::MultiPlaneFormat::kNV12;
++  size_t total_size = 0;
++
++  if (last_coded_size_for_memory_dumps_) {
++    total_size =
++        format.EstimatedSizeInBytes(last_coded_size_for_memory_dumps_.value());
++  }
++
++  base::trace_event::MemoryAllocatorDump* dump =
++      pmd->CreateAllocatorDump(dump_name);
++  dump->AddScalar(base::trace_event::MemoryAllocatorDump::kNameSize,
++                  base::trace_event::MemoryAllocatorDump::kUnitsBytes,
++                  total_size);
++
++  if (args.level_of_detail !=
++      base::trace_event::MemoryDumpLevelOfDetail::kBackground) {
++    dump->AddString(
++        "dimensions", "",
++        last_coded_size_for_memory_dumps_.value_or(gfx::Size()).ToString());
++  }
++  return true;
++}
++
++}  // namespace gpu
+diff --git a/gpu/command_buffer/service/surface_texture_gl_owner.h b/gpu/command_buffer/service/surface_texture_gl_owner.h
+new file mode 100644
+index 000000000..d6d2cdbea
+--- /dev/null
++++ b/gpu/command_buffer/service/surface_texture_gl_owner.h
+@@ -0,0 +1,96 @@
++// Copyright 2017 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef GPU_COMMAND_BUFFER_SERVICE_SURFACE_TEXTURE_GL_OWNER_H_
++#define GPU_COMMAND_BUFFER_SERVICE_SURFACE_TEXTURE_GL_OWNER_H_
++
++#include <memory>
++#include <optional>
++
++#include "base/containers/span.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/threading/thread_checker.h"
++#include "base/types/pass_key.h"
++#include "gpu/command_buffer/service/texture_owner.h"
++#include "gpu/gpu_gles2_export.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/size.h"
++
++namespace gl {
++class GLContext;
++class GLSurface;
++class SurfaceTexture;
++}  // namespace gl
++
++namespace gpu {
++
++// This class wraps SurfaceTexture, for versions of Android that have no
++// AImageReader. It creates a surface texture attached to a new texture of the
++// current GL context. The surface of the SurfaceTexture receives the decoded
++// media frames, and UpdateTexImage() makes the texture show the latest of them,
++// without a copy.
++class GPU_GLES2_EXPORT SurfaceTextureGLOwner : public TextureOwner {
++ public:
++  SurfaceTextureGLOwner(base::PassKey<TextureOwner>,
++                        scoped_refptr<SharedContextState> context_state);
++
++  SurfaceTextureGLOwner(const SurfaceTextureGLOwner&) = delete;
++  SurfaceTextureGLOwner& operator=(const SurfaceTextureGLOwner&) = delete;
++
++  // TextureOwner:
++  unsigned int GetTextureId() const override;
++  void SetFrameAvailableCallback(
++      const base::RepeatingClosure& frame_available_cb) override;
++  gl::ScopedJavaSurface CreateJavaSurface() const override;
++  bool UpdateTexImage(bool discard) override;
++  void ReleaseBackBuffers() override;
++  std::unique_ptr<base::android::ScopedHardwareBufferFenceSync>
++  GetAHardwareBuffer() override;
++  bool GetCodedSizeAndVisibleRect(gfx::Size rotated_visible_size,
++                                  gfx::Size* coded_size,
++                                  gfx::Rect* visible_rect) override;
++  void RunWhenBufferIsAvailable(base::OnceClosure callback) override;
++
++  // SharedContextState::ContextLostObserver:
++  void OnContextLost() override;
++
++  // MemoryDumpProvider:
++  bool OnMemoryDump(const base::trace_event::MemoryDumpArgs& args,
++                    base::trace_event::ProcessMemoryDump* pmd) override;
++
++ protected:
++  void ReleaseResources() override;
++
++ private:
++  ~SurfaceTextureGLOwner() override;
++
++  // Works out the size of the buffer and the part of it that is visible from
++  // the texture coordinate transform of the SurfaceTexture.
++  static bool DecomposeTransform(base::span<const float, 16> mtx,
++                                 gfx::Size rotated_visible_size,
++                                 gfx::Size* coded_size,
++                                 gfx::Rect* visible_rect);
++
++  // The context and surface that were used to create |surface_texture_|.
++  const scoped_refptr<gl::GLContext> context_;
++  const scoped_refptr<gl::GLSurface> surface_;
++
++  // The texture that |surface_texture_| updates, or 0 after the context is
++  // lost.
++  unsigned int texture_id_ = 0;
++
++  std::unique_ptr<gl::SurfaceTexture> surface_texture_;
++
++  // To ensure that SetFrameAvailableCallback() is called only once.
++  bool is_frame_available_callback_set_ = false;
++
++  // This is not precise, but good estimation for memory dumps.
++  std::optional<gfx::Size> last_coded_size_for_memory_dumps_;
++
++  THREAD_CHECKER(thread_checker_);
++};
++
++}  // namespace gpu
++
++#endif  // GPU_COMMAND_BUFFER_SERVICE_SURFACE_TEXTURE_GL_OWNER_H_
+diff --git a/gpu/command_buffer/service/texture_owner.cc b/gpu/command_buffer/service/texture_owner.cc
+index 26448b7c3..07b64b761 100644
+--- a/gpu/command_buffer/service/texture_owner.cc
++++ b/gpu/command_buffer/service/texture_owner.cc
+@@ -6,7 +6,9 @@
+ 
+ #include <memory>
+ 
++#include "base/android/android_info.h"
+ #include "base/atomic_sequence_num.h"
++#include "base/check.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -14,6 +16,7 @@
+ #include "base/trace_event/memory_dump_manager.h"
+ #include "base/types/pass_key.h"
+ #include "gpu/command_buffer/service/image_reader_gl_owner.h"
++#include "gpu/command_buffer/service/surface_texture_gl_owner.h"
+ #include "ui/gl/scoped_binders.h"
+ #include "ui/gl/scoped_make_current.h"
+ 
+@@ -71,11 +74,27 @@ scoped_refptr<TextureOwner> TextureOwner::Create(
+     scoped_refptr<SharedContextState> context_state,
+     scoped_refptr<RefCountedLock> drdc_lock,
+     TextureOwnerCodecType type_for_metrics) {
++  if (mode == Mode::kSurfaceTextureInsecure) {
++    // DrDc needs API 28.
++    CHECK(!drdc_lock);
++    return base::MakeRefCounted<SurfaceTextureGLOwner>(
++        base::PassKey<TextureOwner>(), std::move(context_state));
++  }
+   return base::MakeRefCounted<ImageReaderGLOwner>(
+       base::PassKey<TextureOwner>(), mode, std::move(context_state),
+       std::move(drdc_lock), type_for_metrics);
+ }
+ 
++// static
++bool TextureOwner::UseSurfaceTexture() {
++  return base::android::android_info::sdk_int() <
++         base::android::android_info::SDK_VERSION_OREO;
++}
++
++unsigned int TextureOwner::GetTextureId() const {
++  return 0;
++}
++
+ void TextureOwner::OnContextLost() {
+   ReleaseResources();
+   context_state_->RemoveContextLostObserver(this);
+diff --git a/gpu/command_buffer/service/texture_owner.h b/gpu/command_buffer/service/texture_owner.h
+index 011afda95..845cd7b93 100644
+--- a/gpu/command_buffer/service/texture_owner.h
++++ b/gpu/command_buffer/service/texture_owner.h
+@@ -58,9 +58,15 @@ class GPU_GLES2_EXPORT TextureOwner
+   enum class Mode {
+     kAImageReaderInsecure,
+     kAImageReaderInsecureSurfaceControl,
+-    kAImageReaderSecureSurfaceControl
++    kAImageReaderSecureSurfaceControl,
++    // Below API 26 only. See UseSurfaceTexture().
++    kSurfaceTextureInsecure
+   };
+ 
++  // Whether frames have to go through SurfaceTexture, because this version of
++  // Android has no AImageReader that gives out AHardwareBuffers.
++  static bool UseSurfaceTexture();
++
+   static scoped_refptr<TextureOwner> Create(
+       Mode mode,
+       scoped_refptr<SharedContextState> context_state,
+@@ -74,6 +80,10 @@ class GPU_GLES2_EXPORT TextureOwner
+     return task_runner_;
+   }
+ 
++  // Returns the GL texture that UpdateTexImage() updates in place, or 0 if the
++  // image is only available through GetAHardwareBuffer().
++  virtual unsigned int GetTextureId() const;
++
+   // Create a java surface for the TextureOwner.
+   virtual gl::ScopedJavaSurface CreateJavaSurface() const = 0;
+ 
+diff --git a/media/gpu/android/codec_image.cc b/media/gpu/android/codec_image.cc
+index 617213baa..3846b7e05 100644
+--- a/media/gpu/android/codec_image.cc
++++ b/media/gpu/android/codec_image.cc
+@@ -93,6 +93,16 @@ bool CodecImage::HasTextureOwner() const {
+   return !!texture_owner();
+ }
+ 
++void CodecImage::UpdateTextureOwnerTexture() {
++  AssertAcquiredDrDcLock();
++  RenderToTextureOwnerFrontBuffer();
++}
++
++GLuint CodecImage::GetTextureOwnerTextureId() const {
++  const scoped_refptr<gpu::TextureOwner> owner = texture_owner();
++  return owner ? owner->GetTextureId() : 0;
++}
++
+ bool CodecImage::RenderToFrontBuffer() {
+   DCHECK_CALLED_ON_VALID_THREAD(gpu_main_thread_checker_);
+   AssertAcquiredDrDcLock();
+diff --git a/media/gpu/android/codec_image.h b/media/gpu/android/codec_image.h
+index 824181de3..d1e26fd92 100644
+--- a/media/gpu/android/codec_image.h
++++ b/media/gpu/android/codec_image.h
+@@ -75,6 +75,8 @@ class MEDIA_GPU_EXPORT CodecImage
+   // gpu::StreamTextureSharedImageInterface implementation.
+   void ReleaseResources() override;
+   bool HasTextureOwner() const override;
++  void UpdateTextureOwnerTexture() override;
++  GLuint GetTextureOwnerTextureId() const override;
+   void NotifyOverlayPromotion(bool promotion, const gfx::Rect& bounds) override;
+   // Renders this image to the overlay. Returns true if the buffer is in the
+   // overlay front buffer. Returns false if the buffer was invalidated.
+diff --git a/media/gpu/android/media_codec_video_decoder.cc b/media/gpu/android/media_codec_video_decoder.cc
+index 027b907cf..fd372c1a3 100644
+--- a/media/gpu/android/media_codec_video_decoder.cc
++++ b/media/gpu/android/media_codec_video_decoder.cc
+@@ -13,6 +13,7 @@
+ #include "base/android/android_info.h"
+ #include "base/android/device_info.h"
+ #include "base/command_line.h"
++#include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/functional/callback_helpers.h"
+@@ -29,6 +30,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "base/trace_event/trace_event.h"
++#include "gpu/command_buffer/service/texture_owner.h"
+ #include "media/base/android/media_codec_bridge_impl.h"
+ #include "media/base/android/media_codec_util.h"
+ #include "media/base/async_destroy_video_decoder.h"
+@@ -57,6 +59,11 @@
+ namespace media {
+ namespace {
+ 
++// Decodes clear video with MediaCodec below API 26, where frames have to go
++// through SurfaceTexture. Has no effect on newer versions.
++BASE_FEATURE(kMediaCodecVideoOnSurfaceTexture,
++             base::FEATURE_ENABLED_BY_DEFAULT);
++
+ void OutputBufferReleased(base::RepeatingClosure pump_cb, bool has_work) {
+   // The asynchronous API doesn't need pumping upon calls to ReleaseOutputBuffer
+   // unless we're draining or drained.
+@@ -253,7 +260,10 @@ MediaCodecVideoDecoder::MediaCodecVideoDecoder(
+           std::move(surface_chooser),
+           base::CommandLine::ForCurrentProcess()->HasSwitch(
+               switches::kForceVideoOverlays),
+-          base::FeatureList::IsEnabled(media::kUseAndroidOverlayForSecureOnly),
++          // Overlays for clear content are untested below API 26.
++          base::FeatureList::IsEnabled(
++              media::kUseAndroidOverlayForSecureOnly) ||
++              gpu::TextureOwner::UseSurfaceTexture(),
+           is_surface_control_enabled_),
+       video_frame_factory_(std::move(video_frame_factory)),
+       overlay_factory_cb_(std::move(overlay_factory_cb)),
+@@ -363,11 +373,10 @@ void MediaCodecVideoDecoder::Initialize(const VideoDecoderConfig& config,
+            << " MCVD with config: " << config.AsHumanReadableString()
+            << ", cdm_context = " << cdm_context;
+ 
+-  // Below API 26 there is no ImageReader surface; fail so the software
+-  // decoder is tried instead of decoding into an empty surface.
+-  if (base::android::android_info::sdk_int() <
+-          base::android::android_info::SDK_VERSION_OREO &&
+-      !config.is_encrypted()) {
++  // Below API 26 frames go through SurfaceTexture. When that is turned off, fail
++  // so the software decoder is tried.
++  if (gpu::TextureOwner::UseSurfaceTexture() && !config.is_encrypted() &&
++      !base::FeatureList::IsEnabled(kMediaCodecVideoOnSurfaceTexture)) {
+     base::BindPostTaskToCurrentDefault(std::move(init_cb))
+         .Run(DecoderStatus::Codes::kUnsupportedConfig);
+     return;
+diff --git a/media/gpu/android/video_frame_factory_impl.cc b/media/gpu/android/video_frame_factory_impl.cc
+index d833a3454..a2d7822cd 100644
+--- a/media/gpu/android/video_frame_factory_impl.cc
++++ b/media/gpu/android/video_frame_factory_impl.cc
+@@ -35,7 +35,9 @@ gpu::TextureOwner::Mode GetTextureOwnerMode(
+   switch (overlay_mode) {
+     case VideoFrameFactory::OverlayMode::kDontRequestPromotionHints:
+     case VideoFrameFactory::OverlayMode::kRequestPromotionHints:
+-      return gpu::TextureOwner::Mode::kAImageReaderInsecure;
++      return gpu::TextureOwner::UseSurfaceTexture()
++                 ? gpu::TextureOwner::Mode::kSurfaceTextureInsecure
++                 : gpu::TextureOwner::Mode::kAImageReaderInsecure;
+     case VideoFrameFactory::OverlayMode::kSurfaceControlSecure:
+       return gpu::TextureOwner::Mode::kAImageReaderSecureSurfaceControl;
+     case VideoFrameFactory::OverlayMode::kSurfaceControlInsecure:
+diff --git a/ui/android/java/src/org/chromium/ui/gl/ChromeSurfaceTexture.java b/ui/android/java/src/org/chromium/ui/gl/ChromeSurfaceTexture.java
+index f0ae66973..79ae53842 100644
+--- a/ui/android/java/src/org/chromium/ui/gl/ChromeSurfaceTexture.java
++++ b/ui/android/java/src/org/chromium/ui/gl/ChromeSurfaceTexture.java
+@@ -5,23 +5,106 @@
+ package org.chromium.ui.gl;
+ 
+ import android.graphics.SurfaceTexture;
++import android.os.Handler;
++import android.os.HandlerThread;
++import android.view.Surface;
+ 
+ import org.jni_zero.CalledByNative;
+ import org.jni_zero.JNINamespace;
++import org.jni_zero.NativeMethods;
+ 
++import org.chromium.base.Log;
+ import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
+ 
+ /** Exposes SurfaceTexture APIs to native. */
+ @JNINamespace("gl")
+ @NullMarked
+-class ChromeSurfaceTexture extends SurfaceTexture {
++class ChromeSurfaceTexture extends SurfaceTexture
++        implements SurfaceTexture.OnFrameAvailableListener {
++    private static final String TAG = "SurfaceTexture";
++
++    // The GPU thread waits a few milliseconds for each frame. It has no Looper of its own, and the
++    // main thread may be busy, since the GPU thread can live in the browser process. So all
++    // instances share one thread that does nothing but report new frames.
++    private static @Nullable Handler sFrameHandler;
++
++    private final Object mListenerLock = new Object();
++
++    // The native SurfaceTextureListener, or 0. Guarded by mListenerLock, since frames are reported
++    // on another thread than the one that destroys this.
++    private long mNativeSurfaceTextureListener;
++
+     @CalledByNative
+     ChromeSurfaceTexture(int textureId) {
+         super(textureId);
+     }
+ 
++    private static synchronized Handler getFrameHandler() {
++        if (sFrameHandler == null) {
++            HandlerThread thread = new HandlerThread("SurfaceTexture");
++            thread.start();
++            sFrameHandler = new Handler(thread.getLooper());
++        }
++        return sFrameHandler;
++    }
++
++    @Override
++    public void onFrameAvailable(SurfaceTexture surfaceTexture) {
++        synchronized (mListenerLock) {
++            if (mNativeSurfaceTextureListener == 0) return;
++            ChromeSurfaceTextureJni.get().frameAvailable(mNativeSurfaceTextureListener);
++        }
++    }
++
+     @CalledByNative
+     public void destroy() {
++        synchronized (mListenerLock) {
++            if (mNativeSurfaceTextureListener != 0) {
++                ChromeSurfaceTextureJni.get().destroy(mNativeSurfaceTextureListener);
++                mNativeSurfaceTextureListener = 0;
++            }
++        }
+         release();
+     }
++
++    @CalledByNative
++    void setNativeListener(long nativeSurfaceTextureListener) {
++        synchronized (mListenerLock) {
++            assert mNativeSurfaceTextureListener == 0;
++            mNativeSurfaceTextureListener = nativeSurfaceTextureListener;
++        }
++        setOnFrameAvailableListener(this, getFrameHandler());
++    }
++
++    @CalledByNative
++    Surface createSurface() {
++        return new Surface(this);
++    }
++
++    /** Like updateTexImage(), but returns false where that throws. */
++    @CalledByNative
++    boolean tryUpdateTexImage() {
++        try {
++            updateTexImage();
++            return true;
++        } catch (RuntimeException e) {
++            Log.e(TAG, "Error calling updateTexImage", e);
++            return false;
++        }
++    }
++
++    @CalledByNative
++    @Override
++    public void getTransformMatrix(float[] matrix) {
++        super.getTransformMatrix(matrix);
++    }
++
++    @NativeMethods
++    interface Natives {
++        // These are methods on SurfaceTextureListener.
++        void frameAvailable(long nativeSurfaceTextureListener);
++
++        void destroy(long nativeSurfaceTextureListener);
++    }
+ }
+diff --git a/ui/gl/BUILD.gn b/ui/gl/BUILD.gn
+index 3b1f319d4..751fa9ed2 100644
+--- a/ui/gl/BUILD.gn
++++ b/ui/gl/BUILD.gn
+@@ -411,6 +411,8 @@ component("gl") {
+       "android/scoped_java_surface.h",
+       "android/scoped_java_surface_control.cc",
+       "android/scoped_java_surface_control.h",
++      "android/surface_texture.cc",
++      "android/surface_texture.h",
+       "gl_surface_egl_surface_control.cc",
+       "gl_surface_egl_surface_control.h",
+     ]
+diff --git a/ui/gl/android/surface_texture.cc b/ui/gl/android/surface_texture.cc
+new file mode 100644
+index 000000000..f5ca1987e
+--- /dev/null
++++ b/ui/gl/android/surface_texture.cc
+@@ -0,0 +1,116 @@
++// Copyright 2013 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/gl/android/surface_texture.h"
++
++#include <utility>
++
++#include "base/android/jni_android.h"
++#include "base/functional/callback.h"
++#include "base/memory/ptr_util.h"
++#include "ui/gl/gl_bindings.h"
++
++// Must come after all headers that specialize FromJniType() / ToJniType().
++#include "ui/gl/gl_jni_headers/ChromeSurfaceTexture_jni.h"
++
++#ifndef GL_TEXTURE_NATIVE_ID_ANGLE
++#define GL_TEXTURE_NATIVE_ID_ANGLE 0x3481
++#endif
++
++namespace gl {
++
++// Passes frames on from Java, which owns this and never runs both methods at
++// the same time.
++class SurfaceTextureListener {
++ public:
++  explicit SurfaceTextureListener(base::RepeatingClosure callback)
++      : callback_(std::move(callback)) {}
++
++  SurfaceTextureListener(const SurfaceTextureListener&) = delete;
++  SurfaceTextureListener& operator=(const SurfaceTextureListener&) = delete;
++
++  void Destroy(JNIEnv* env) { delete this; }
++
++  void FrameAvailable(JNIEnv* env) { callback_.Run(); }
++
++ private:
++  ~SurfaceTextureListener() = default;
++
++  const base::RepeatingClosure callback_;
++};
++
++// static
++std::unique_ptr<SurfaceTexture> SurfaceTexture::Create(
++    unsigned int texture_id) {
++  GLint native_id = static_cast<GLint>(texture_id);
++
++  // ANGLE emulates texture IDs, so query the native ID of the texture.
++  if (texture_id != 0 &&
++      g_current_gl_driver->ext.b_GL_ANGLE_texture_external_update) {
++    GLint prev_texture = 0;
++    glGetIntegerv(GL_TEXTURE_BINDING_EXTERNAL_OES, &prev_texture);
++    glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture_id);
++    glGetTexParameteriv(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_NATIVE_ID_ANGLE,
++                        &native_id);
++    glBindTexture(GL_TEXTURE_EXTERNAL_OES, prev_texture);
++  }
++
++  JNIEnv* env = base::android::AttachCurrentThread();
++  return base::WrapUnique(new SurfaceTexture(
++      Java_ChromeSurfaceTexture_Constructor(env, native_id)));
++}
++
++SurfaceTexture::SurfaceTexture(
++    const base::android::JavaRef<jobject>& j_surface_texture)
++    : j_surface_texture_(j_surface_texture) {}
++
++SurfaceTexture::~SurfaceTexture() {
++  ReleaseBackBuffers();
++}
++
++void SurfaceTexture::SetFrameAvailableCallbackOnAnyThread(
++    base::RepeatingClosure callback) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  Java_ChromeSurfaceTexture_setNativeListener(
++      env, j_surface_texture_,
++      reinterpret_cast<intptr_t>(
++          new SurfaceTextureListener(std::move(callback))));
++}
++
++bool SurfaceTexture::UpdateTexImage() {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  const bool updated =
++      Java_ChromeSurfaceTexture_tryUpdateTexImage(env, j_surface_texture_);
++
++  // Notify ANGLE that the external texture binding has changed.
++  if (g_current_gl_driver->ext.b_GL_ANGLE_texture_external_update) {
++    glInvalidateTextureANGLE(GL_TEXTURE_EXTERNAL_OES);
++  }
++  return updated;
++}
++
++void SurfaceTexture::GetTransformMatrix(base::span<float, 16> matrix) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  base::android::ScopedJavaLocalRef<jfloatArray> j_matrix =
++      jni_zero::AdoptRef(env, env->NewFloatArray(matrix.size()));
++  Java_ChromeSurfaceTexture_getTransformMatrix(env, j_surface_texture_,
++                                               j_matrix);
++  env->GetFloatArrayRegion(j_matrix.obj(), 0, matrix.size(), matrix.data());
++}
++
++ScopedJavaSurface SurfaceTexture::CreateSurface() const {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  return ScopedJavaSurface(
++      Java_ChromeSurfaceTexture_createSurface(env, j_surface_texture_),
++      /*auto_release=*/true);
++}
++
++void SurfaceTexture::ReleaseBackBuffers() {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  Java_ChromeSurfaceTexture_destroy(env, j_surface_texture_);
++}
++
++}  // namespace gl
++
++DEFINE_JNI(ChromeSurfaceTexture)
+diff --git a/ui/gl/android/surface_texture.h b/ui/gl/android/surface_texture.h
+new file mode 100644
+index 000000000..2908f1c4d
+--- /dev/null
++++ b/ui/gl/android/surface_texture.h
+@@ -0,0 +1,63 @@
++// Copyright 2013 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_GL_ANDROID_SURFACE_TEXTURE_H_
++#define UI_GL_ANDROID_SURFACE_TEXTURE_H_
++
++#include <jni.h>
++
++#include <memory>
++
++#include "base/android/scoped_java_ref.h"
++#include "base/containers/span.h"
++#include "base/functional/callback_forward.h"
++#include "ui/gl/android/scoped_java_surface.h"
++#include "ui/gl/gl_export.h"
++
++namespace gl {
++
++// Owns an Android SurfaceTexture. Used below API 26, where AImageReader and
++// AHardwareBuffer are missing.
++class GL_EXPORT SurfaceTexture {
++ public:
++  // Attaches a new SurfaceTexture to `texture_id`, a texture of the current GL
++  // context.
++  static std::unique_ptr<SurfaceTexture> Create(unsigned int texture_id);
++
++  SurfaceTexture(const SurfaceTexture&) = delete;
++  SurfaceTexture& operator=(const SurfaceTexture&) = delete;
++
++  ~SurfaceTexture();
++
++  // Sets the callback that is run for each new frame. It runs on another
++  // thread. It is not run any more once ReleaseBackBuffers() has returned.
++  // Call this only once.
++  void SetFrameAvailableCallbackOnAnyThread(base::RepeatingClosure callback);
++
++  // Updates the texture to the most recent frame. Changes the binding of
++  // GL_TEXTURE_EXTERNAL_OES. The GL context has to be the one that was current
++  // at the first call. Returns false on failure.
++  bool UpdateTexImage();
++
++  // Retrieves the 4x4 texture coordinate transform matrix of the frame that the
++  // last UpdateTexImage() set.
++  void GetTransformMatrix(base::span<float, 16> matrix);
++
++  // Creates a surface that produces frames for this.
++  ScopedJavaSurface CreateSurface() const;
++
++  // Releases the back buffers. The SurfaceTexture is no longer usable after
++  // calling this, but the front buffer is still valid.
++  void ReleaseBackBuffers();
++
++ private:
++  explicit SurfaceTexture(
++      const base::android::JavaRef<jobject>& j_surface_texture);
++
++  base::android::ScopedJavaGlobalRef<jobject> j_surface_texture_;
++};
++
++}  // namespace gl
++
++#endif  // UI_GL_ANDROID_SURFACE_TEXTURE_H_
+-- 
+2.43.0
+

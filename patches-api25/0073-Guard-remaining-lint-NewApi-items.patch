@@ -1,0 +1,1894 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 19:35:00 +0900
+Subject: [PATCH 73/73] Guard remaining lint NewApi items
+
+Second lint round (664 -> 234): entry guards and @RequiresApi for
+autofill, notification channels, HardwareDraw, selection; DateFieldView
+java.time replaced; ImageDecoder fallbacks; WebappsIconUtils returns
+padded bitmap below O instead of casting; MediaDrmBridge uses Handler
+listeners below Q. Remaining lint items are styles/themes unknown
+attributes and generated code, ignored on Android 7.1.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/base/android/java/src/org/chromium/base/BundleUtils.java b/base/android/java/src/org/chromium/base/BundleUtils.java
+--- a/base/android/java/src/org/chromium/base/BundleUtils.java
++++ b/base/android/java/src/org/chromium/base/BundleUtils.java
+@@ -79,7 +79,7 @@
+     }
+ 
+     public static String getInstalledSplitNamesForLogging() {
+-        if (!hasAnyInstalledSplits()) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !hasAnyInstalledSplits()) {
+             return "<none>";
+         }
+ 
+@@ -109,7 +109,7 @@
+      * below O, where isolated splits are not supported.
+      */
+     public static boolean isIsolatedSplitInstalled(String splitName) {
+-        if (!hasAnyInstalledSplits()) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !hasAnyInstalledSplits()) {
+             return false;
+         }
+         return getSplitApkPath(splitName) != null;
+@@ -123,7 +123,7 @@
+      * from the base context will be returned.
+      */
+     public static Context createIsolatedSplitContext(String splitName) {
+-        if (!isIsolatedSplitInstalled(splitName)) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isIsolatedSplitInstalled(splitName)) {
+             // APK build, or a bundle built with fused feature modules (system image apk).
+             return ContextUtils.getApplicationContext();
+         }
+@@ -156,7 +156,9 @@
+                         && appContext != null
+                         && !parent.equals(appContext.getClassLoader());
+         synchronized (sCachedClassLoaders) {
+-            if (shouldReplaceClassLoader && !sCachedClassLoaders.containsKey(splitName)) {
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
++                    && shouldReplaceClassLoader
++                    && !sCachedClassLoaders.containsKey(splitName)) {
+                 String apkPath = getSplitApkPath(splitName);
+                 // The librarySearchPath argument to PathClassLoader is not needed here
+                 // because the framework doesn't pass it either, see b/171269960.
+diff --git a/base/android/java/src/org/chromium/base/FileUtils.java b/base/android/java/src/org/chromium/base/FileUtils.java
+--- a/base/android/java/src/org/chromium/base/FileUtils.java
++++ b/base/android/java/src/org/chromium/base/FileUtils.java
+@@ -10,6 +10,7 @@
+ import android.graphics.Bitmap;
+ import android.graphics.BitmapFactory;
+ import android.net.Uri;
++import android.os.Build;
+ import android.os.Environment;
+ import android.os.ParcelFileDescriptor;
+ import android.provider.MediaStore.Downloads;
+@@ -208,6 +209,9 @@
+             copyFileToDownloadsCollection(
+                     @JniType("std::string") String sourceFilePath,
+                     @JniType("std::string") String mimeType) {
++        // The MediaStore Downloads collection requires API 29 and has no pre-29 equivalent
++        // that yields a content URI, so report failure below Q.
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
+         File sourceFile = new File(sourceFilePath);
+         if (!sourceFile.exists()) {
+             Log.e(TAG, "Source file does not exist: " + sourceFilePath);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeStrictMode.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeStrictMode.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeStrictMode.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeStrictMode.java
+@@ -101,7 +101,7 @@
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+             vmPolicy.detectContentUriWithoutPermission();
+         }
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+             vmPolicy.detectCredentialProtectedWhileLocked().detectImplicitDirectBoot();
+         }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatAppComponentFactory.java b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatAppComponentFactory.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatAppComponentFactory.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatAppComponentFactory.java
+@@ -42,6 +42,7 @@
+  * Context's ClassLoader. See b/172602571 for more details.
+  */
+ @NullMarked
++@RequiresApi(Build.VERSION_CODES.P)
+ public class SplitCompatAppComponentFactory extends AppComponentFactory {
+     private static final String TAG = "SplitCompat";
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/content_capture/ContentCaptureHistoryDeletionObserver.java b/chrome/android/java/src/org/chromium/chrome/browser/content_capture/ContentCaptureHistoryDeletionObserver.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/content_capture/ContentCaptureHistoryDeletionObserver.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/content_capture/ContentCaptureHistoryDeletionObserver.java
+@@ -4,6 +4,8 @@
+ 
+ package org.chromium.chrome.browser.content_capture;
+ 
++import android.os.Build;
++
+ import org.chromium.base.Log;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.chrome.browser.history.HistoryDeletionBridge;
+@@ -26,6 +28,8 @@
+     /** Observer method when a bit of history is deleted. */
+     @Override
+     public void onURLsDeleted(HistoryDeletionInfo historyDeletionInfo) {
++        // ContentCapture requires API 29.
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
+         PlatformContentCaptureController contentCaptureController =
+                 mContentCaptureControllerSupplier.get();
+         if (contentCaptureController == null) return;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/features/partialcustomtab/PartialCustomTabVersionCompat.java b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/features/partialcustomtab/PartialCustomTabVersionCompat.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/features/partialcustomtab/PartialCustomTabVersionCompat.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/features/partialcustomtab/PartialCustomTabVersionCompat.java
+@@ -318,7 +318,7 @@
+         }
+ 
+         private static int getDisplayCutoutRightInset(Display display) {
+-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return 0;
++            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0;
+             DisplayCutout cutout = display.getCutout();
+             return cutout != null ? cutout.getSafeInsetRight() : 0;
+         }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java b/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java
+@@ -587,12 +587,15 @@
+      */
+     @CallSuper
+     protected void handleProfileDependentPostNativeInitialization(Profile profile) {
+-        HistoryDeletionBridge.getForProfile(profile)
+-                .addObserver(
+-                        new ContentCaptureHistoryDeletionObserver(
+-                                () ->
+-                                        assumeNonNull(
+-                                                PlatformContentCaptureController.getInstance())));
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            HistoryDeletionBridge.getForProfile(profile)
++                    .addObserver(
++                            new ContentCaptureHistoryDeletionObserver(
++                                    () ->
++                                            assumeNonNull(
++                                                    PlatformContentCaptureController
++                                                            .getInstance())));
++        }
+         PageZoomUtils.recordFeatureUsage(profile);
+         RecordHistogram.recordBooleanHistogram(
+                 AccessibilitySettingsBridge.ACCESSIBILITY_CARET_BROWSING_ENABLED_HISTOGRAM,
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/media/PictureInPictureActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/media/PictureInPictureActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/media/PictureInPictureActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/media/PictureInPictureActivity.java
+@@ -930,6 +930,7 @@
+     }
+ 
+     public void triggerHideActionForTesting() {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+         try {
+             mMediaActionsButtonsManager.mHide.getActionIntent().send();
+         } catch (PendingIntent.CanceledException e) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/media/ui/ChromeMediaNotificationManager.java b/chrome/android/java/src/org/chromium/chrome/browser/media/ui/ChromeMediaNotificationManager.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/media/ui/ChromeMediaNotificationManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/media/ui/ChromeMediaNotificationManager.java
+@@ -5,6 +5,7 @@
+ package org.chromium.chrome.browser.media.ui;
+ 
+ import android.app.Notification;
++import android.os.Build;
+ 
+ import org.chromium.base.ResettersForTesting;
+ import org.chromium.build.annotations.NullMarked;
+@@ -52,6 +53,7 @@
+                     for (StatusBarNotificationProxy sbn : notifications) {
+                         Notification notification = sbn.getNotification();
+                         if (notification != null
++                                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                                 && ChromeChannelDefinitions.ChannelId.MEDIA_PLAYBACK.equals(
+                                         notification.getChannelId())
+                                 && MediaNotificationManager.getControllerByNotificationId(
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/notifications/NotificationPlatformBridge.java b/chrome/android/java/src/org/chromium/chrome/browser/notifications/NotificationPlatformBridge.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/notifications/NotificationPlatformBridge.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/notifications/NotificationPlatformBridge.java
+@@ -20,6 +20,7 @@
+ import android.graphics.Bitmap;
+ import android.graphics.Typeface;
+ import android.net.Uri;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.os.SystemClock;
+ import android.text.Spannable;
+@@ -1753,7 +1754,9 @@
+                     if (notificationBackup != null) {
+                         Notification.Builder builder =
+                                 Notification.Builder.recoverBuilder(context, notificationBackup);
+-                        builder.setTimeoutAfter(/* ms= */ 1000 * 3600 * 24 * 7);
++                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++                            builder.setTimeoutAfter(/* ms= */ 1000 * 3600 * 24 * 7);
++                        }
+ 
+                         displayNotificationSilently(builder, identifyingAttributes.notificationId);
+                     }
+@@ -1937,7 +1940,9 @@
+         // to configure that sound/vibration be only played for the group summary.
+         // This works because these notifications are put in groups by origin, but
+         // every one of them marked as group children (and there is no summary).
+-        notificationBuilder.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            notificationBuilder.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY);
++        }
+ 
+         notificationManager.notify(
+                 new NotificationWrapper(
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/notifications/NotificationServiceImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/notifications/NotificationServiceImpl.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/notifications/NotificationServiceImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/notifications/NotificationServiceImpl.java
+@@ -109,7 +109,9 @@
+                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                     jobBuilder.setExpedited(true);
+                 } else {
+-                    jobBuilder.setImportantWhileForeground(true);
++                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++                        jobBuilder.setImportantWhileForeground(true);
++                    }
+                     jobBuilder.setOverrideDeadline(0);
+                 }
+             } else {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/notifications/NotificationSuspender.java b/chrome/android/java/src/org/chromium/chrome/browser/notifications/NotificationSuspender.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/notifications/NotificationSuspender.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/notifications/NotificationSuspender.java
+@@ -11,8 +11,10 @@
+ import android.content.Context;
+ import android.graphics.Bitmap;
+ import android.graphics.drawable.BitmapDrawable;
++import android.graphics.drawable.Drawable;
+ import android.graphics.drawable.Icon;
+ import android.net.Uri;
++import android.os.Build;
+ import android.text.TextUtils;
+ 
+ import org.jni_zero.JniType;
+@@ -220,8 +222,17 @@
+     }
+ 
+     private @Nullable Bitmap getBitmapFromIcon(Icon icon) {
+-        if (icon == null || icon.getType() != Icon.TYPE_BITMAP) return null;
+-        return assumeNonNull(((BitmapDrawable) icon.loadDrawable(mContext))).getBitmap();
++        if (icon == null) return null;
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++            if (icon.getType() != Icon.TYPE_BITMAP) return null;
++            return assumeNonNull(((BitmapDrawable) icon.loadDrawable(mContext))).getBitmap();
++        }
++        // Icon.getType() requires API 28; below that, accept the icon only if it loads as a
++        // BitmapDrawable.
++        Drawable drawable = icon.loadDrawable(mContext);
++        return drawable instanceof BitmapDrawable bitmapDrawable
++                ? bitmapDrawable.getBitmap()
++                : null;
+     }
+ 
+     private @Nullable Bitmap getNotificationIcon(Notification notification) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/signin/SigninAndHistorySyncActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/signin/SigninAndHistorySyncActivity.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/signin/SigninAndHistorySyncActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/signin/SigninAndHistorySyncActivity.java
+@@ -12,6 +12,7 @@
+ import android.content.Intent;
+ import android.content.res.Configuration;
+ import android.graphics.Color;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.os.SystemClock;
+ import android.view.LayoutInflater;
+@@ -407,7 +408,9 @@
+             // Use dark navigation bar.
+             Window window = getWindow();
+             window.setNavigationBarColor(Color.BLACK);
+-            window.setNavigationBarDividerColor(Color.BLACK);
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++                window.setNavigationBarDividerColor(Color.BLACK);
++            }
+             UiUtils.setNavigationBarIconColor(window.getDecorView().getRootView(), false);
+         } else {
+             // Set the status bar color to the fullsceen sign-in background color.
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tab/AutofillSessionLifetimeController.java b/chrome/android/java/src/org/chromium/chrome/browser/tab/AutofillSessionLifetimeController.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tab/AutofillSessionLifetimeController.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tab/AutofillSessionLifetimeController.java
+@@ -5,6 +5,7 @@
+ package org.chromium.chrome.browser.tab;
+ 
+ import android.app.Activity;
++import android.os.Build;
+ import android.view.autofill.AutofillManager;
+ 
+ import org.chromium.build.annotations.NullMarked;
+@@ -79,6 +80,7 @@
+     }
+ 
+     private void cancel() {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+         // The AutofillManager has to be retrieved from an activity context.
+         // https://cs.android.com/android/platform/superproject/+/master:frameworks/base/core/java/android/app/Application.java;l=624;drc=5d123b67756dffcfdebdb936ab2de2b29c799321
+         AutofillManager afm = mActivity.getSystemService(AutofillManager.class);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tab/TabImpl.java b/chrome/android/java/src/org/chromium/chrome/browser/tab/TabImpl.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tab/TabImpl.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tab/TabImpl.java
+@@ -2816,6 +2816,8 @@
+         }
+         sLoggedAutofillProviderDoesntUseVirtualStructureMetric = true;
+ 
++        // AutofillManager requires API 26 and getAutofillServiceComponentName() API 28.
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return;
+         AutofillManager manager =
+                 ContextUtils.getApplicationContext().getSystemService(AutofillManager.class);
+         if (!AutofillManagerWrapper.isAutofillSupported(manager)) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tracing/TracingNotificationManager.java b/chrome/android/java/src/org/chromium/chrome/browser/tracing/TracingNotificationManager.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tracing/TracingNotificationManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tracing/TracingNotificationManager.java
+@@ -7,6 +7,7 @@
+ import android.app.Notification;
+ import android.app.NotificationManager;
+ import android.content.Context;
++import android.os.Build;
+ 
+ import org.chromium.base.Callback;
+ import org.chromium.base.ContextUtils;
+@@ -69,7 +70,7 @@
+                         (channel) -> {
+                             // Can't determine the state if the channel doesn't exist, assume
+                             // notifications are enabled.
+-                            if (channel == null) {
++                            if (channel == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                                 callback.onResult(true);
+                             } else {
+                                 callback.onResult(
+diff --git a/chrome/android/modules/xr/internal/java/src/org/chromium/chrome/browser/media/immersive_playback/components/ImmersiveVideoControlMediator.java b/chrome/android/modules/xr/internal/java/src/org/chromium/chrome/browser/media/immersive_playback/components/ImmersiveVideoControlMediator.java
+--- a/chrome/android/modules/xr/internal/java/src/org/chromium/chrome/browser/media/immersive_playback/components/ImmersiveVideoControlMediator.java
++++ b/chrome/android/modules/xr/internal/java/src/org/chromium/chrome/browser/media/immersive_playback/components/ImmersiveVideoControlMediator.java
+@@ -4,6 +4,7 @@
+ 
+ package org.chromium.chrome.browser.media.immersive_playback.components;
+ 
++import android.os.Build;
+ import android.os.Handler;
+ import android.os.Looper;
+ import android.os.SystemClock;
+@@ -39,14 +40,18 @@
+     private boolean mIsPlaying;
+     private boolean mIsSeeking;
+     private boolean mIsVisible;
++    // Tracks mUpdateSeekbarTask pending state for Handler.hasCallbacks (API 29+) fallback.
++    private boolean mSeekbarUpdatePending;
+ 
+     private final Runnable mUpdateSeekbarTask =
+             new Runnable() {
+                 @Override
+                 public void run() {
++                    mSeekbarUpdatePending = false;
+                     if (!shouldScheduleSeekbarUpdate()) return;
+ 
+                     updateDisplayedPosition();
++                    mSeekbarUpdatePending = true;
+                     mHandler.postDelayed(this, SEEKBAR_UPDATE_INTERVAL_MS);
+                 }
+             };
+@@ -149,6 +154,7 @@
+         mDestroyChecker.destroy();
+         mIsVisible = false;
+         mHandler.removeCallbacks(mUpdateSeekbarTask);
++        mSeekbarUpdatePending = false;
+     }
+ 
+     /**
+@@ -253,7 +259,9 @@
+ 
+     private void updateSeekbarTimer() {
+         mHandler.removeCallbacks(mUpdateSeekbarTask);
++        mSeekbarUpdatePending = false;
+         if (shouldScheduleSeekbarUpdate()) {
++            mSeekbarUpdatePending = true;
+             mHandler.post(mUpdateSeekbarTask);
+         }
+     }
+@@ -292,7 +300,9 @@
+ 
+     @VisibleForTesting
+     boolean hasPendingSeekbarUpdateForTesting() {
+-        return mHandler.hasCallbacks(mUpdateSeekbarTask);
++        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
++                ? mHandler.hasCallbacks(mUpdateSeekbarTask)
++                : mSeekbarUpdatePending;
+     }
+ 
+     private String formatTime(int seconds) {
+diff --git a/chrome/android/modules/xr/internal/java/src/org/chromium/chrome/browser/media/immersive_playback/components/ImmersiveVideoFormatView.java b/chrome/android/modules/xr/internal/java/src/org/chromium/chrome/browser/media/immersive_playback/components/ImmersiveVideoFormatView.java
+--- a/chrome/android/modules/xr/internal/java/src/org/chromium/chrome/browser/media/immersive_playback/components/ImmersiveVideoFormatView.java
++++ b/chrome/android/modules/xr/internal/java/src/org/chromium/chrome/browser/media/immersive_playback/components/ImmersiveVideoFormatView.java
+@@ -5,6 +5,7 @@
+ package org.chromium.chrome.browser.media.immersive_playback.components;
+ 
+ import android.content.Context;
++import android.os.Build;
+ import android.util.AttributeSet;
+ import android.view.LayoutInflater;
+ import android.view.ViewGroup;
+@@ -33,8 +34,10 @@
+                 new ViewGroup.LayoutParams(
+                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+         LayoutInflater.from(context).inflate(R.layout.immersive_video_format_view, this, true);
+-        setAccessibilityPaneTitle(
+-                context.getString(R.string.immersive_playback_confirmation_format_title));
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++            setAccessibilityPaneTitle(
++                    context.getString(R.string.immersive_playback_confirmation_format_title));
++        }
+     }
+ 
+     /** Exposes the internal radio button group for format selections. */
+diff --git a/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/CustomTabIntentDataHolder.java b/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/CustomTabIntentDataHolder.java
+--- a/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/CustomTabIntentDataHolder.java
++++ b/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/CustomTabIntentDataHolder.java
+@@ -9,6 +9,7 @@
+ import android.graphics.Bitmap;
+ import android.graphics.Color;
+ import android.net.Network;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Parcel;
+ import android.os.Parcelable;
+@@ -265,9 +266,7 @@
+         mLightAuthTabColorSchemeParams = readAuthTabColorSchemeParams(in, classLoader);
+         mDarkAuthTabColorSchemeParams = readAuthTabColorSchemeParams(in, classLoader);
+         mInitialBackgroundColor = in.readInt();
+-        mCustomButtonParams =
+-                ParcelCompat.readParcelableList(
+-                        in, new ArrayList<>(), classLoader, CustomButtonParams.class);
++        mCustomButtonParams = readCustomButtonParams(in, classLoader);
+         mShareState = in.readInt();
+         mDefaultShareMenuItem = (in.readInt() != 0);
+         mOpenInBrowserButtonAllowed = (in.readInt() != 0);
+@@ -355,7 +354,7 @@
+         writeAuthTabColorSchemeParams(dest, mLightAuthTabColorSchemeParams);
+         writeAuthTabColorSchemeParams(dest, mDarkAuthTabColorSchemeParams);
+         dest.writeInt(mInitialBackgroundColor);
+-        dest.writeParcelableList(mCustomButtonParams, flags);
++        writeCustomButtonParams(dest, mCustomButtonParams, flags);
+         dest.writeInt(mShareState);
+         dest.writeInt((mDefaultShareMenuItem) ? 1 : 0);
+         dest.writeInt((mOpenInBrowserButtonAllowed) ? 1 : 0);
+@@ -529,6 +528,36 @@
+         return builder.build();
+     }
+ 
++    // Parcel.writeParcelableList() and ParcelCompat.readParcelableList() require API 29.
++    // Below Q, write/read the identical format (element count, then each element via
++    // writeParcelable()/readParcelable()) so parcels stay interchangeable across versions.
++    private static void writeCustomButtonParams(
++            Parcel dest, List<CustomButtonParams> params, int flags) {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            dest.writeParcelableList(params, flags);
++            return;
++        }
++        dest.writeInt(params.size());
++        for (CustomButtonParams param : params) {
++            dest.writeParcelable(param, flags);
++        }
++    }
++
++    private static List<CustomButtonParams> readCustomButtonParams(
++            Parcel in, @Nullable ClassLoader classLoader) {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            return ParcelCompat.readParcelableList(
++                    in, new ArrayList<>(), classLoader, CustomButtonParams.class);
++        }
++        int size = in.readInt();
++        List<CustomButtonParams> params = new ArrayList<>();
++        for (int i = 0; i < size; i++) {
++            CustomButtonParams param = (CustomButtonParams) in.readParcelable(classLoader);
++            if (param != null) params.add(param);
++        }
++        return params;
++    }
++
+     private static void writeMenuEntries(
+             Parcel dest, List<Pair<String, PendingIntent>> entries, int flags) {
+         dest.writeInt(entries.size());
+diff --git a/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/editors/common/date_field/DateFieldView.java b/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/editors/common/date_field/DateFieldView.java
+--- a/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/editors/common/date_field/DateFieldView.java
++++ b/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/editors/common/date_field/DateFieldView.java
+@@ -43,18 +43,16 @@
+ import org.chromium.chrome.browser.autofill.editors.common.field.FieldView;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
+ import org.chromium.components.autofill.DropdownKeyValue;
+-import org.chromium.components.autofill.autofill_ai.AttributeInstance;
+ import org.chromium.ui.modelutil.PropertyModel;
+ import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
+ 
+-import java.time.LocalDate;
+-import java.time.Month;
+-import java.time.ZoneId;
+-import java.time.ZoneOffset;
+-import java.time.format.DateTimeFormatter;
++import java.text.SimpleDateFormat;
+ import java.util.ArrayList;
++import java.util.Calendar;
++import java.util.GregorianCalendar;
+ import java.util.List;
+ import java.util.Locale;
++import java.util.TimeZone;
+ 
+ /**
+  * A view that combines three dropdowns for date selection (month, day, year).
+@@ -128,21 +126,15 @@
+                         // registered before the date picker's open animation is finished.
+                         return;
+                     }
++                    // MaterialDatePicker selections/constraints are UTC midnights.
++                    Calendar utcCalendar = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
+                     long initialTime =
+-                            LocalDate.now(ZoneId.of("UTC"))
+-                                    .atStartOfDay(ZoneOffset.UTC)
+-                                    .toInstant()
+-                                    .toEpochMilli();
+-                    long minTime =
+-                            LocalDate.of(getMinYear(), Month.JANUARY, 1)
+-                                    .atStartOfDay(ZoneOffset.UTC)
+-                                    .toInstant()
+-                                    .toEpochMilli();
+-                    long maxTime =
+-                            LocalDate.of(getMaxYear(), Month.DECEMBER, 31)
+-                                    .atStartOfDay(ZoneOffset.UTC)
+-                                    .toInstant()
+-                                    .toEpochMilli();
++                            utcMidnightMillis(
++                                    utcCalendar.get(Calendar.YEAR),
++                                    utcCalendar.get(Calendar.MONTH) + 1,
++                                    utcCalendar.get(Calendar.DAY_OF_MONTH));
++                    long minTime = utcMidnightMillis(getMinYear(), /* month= */ 1, /* day= */ 1);
++                    long maxTime = utcMidnightMillis(getMaxYear(), /* month= */ 12, /* day= */ 31);
+ 
+                     CalendarConstraints constraints =
+                             new CalendarConstraints.Builder()
+@@ -189,8 +181,8 @@
+         mSpinnerGroup.setOrientation(LinearLayout.HORIZONTAL);
+ 
+         final String value = mPropertyModel.get(VALUE);
+-        @Nullable LocalDate date = new AttributeInstance.DateValue(value).getDate();
+-        final String monthValue = date == null ? "" : String.valueOf(date.getMonthValue());
++        @Nullable int[] date = parseIsoDate(value);
++        final String monthValue = date == null ? "" : String.valueOf(date[1]);
+         PropertyModel monthModel =
+                 new PropertyModel.Builder(DropdownFieldProperties.DROPDOWN_ALL_KEYS)
+                         .with(DROPDOWN_KEY_VALUE_LIST, getMonthDropdownValues())
+@@ -200,7 +192,7 @@
+                         .with(LABEL, "")
+                         .with(VALUE, monthValue)
+                         .build();
+-        final String dayValue = date == null ? "" : String.valueOf(date.getDayOfMonth());
++        final String dayValue = date == null ? "" : String.valueOf(date[2]);
+         PropertyModel dayModel =
+                 new PropertyModel.Builder(DropdownFieldProperties.DROPDOWN_ALL_KEYS)
+                         .with(DROPDOWN_KEY_VALUE_LIST, getDayDropdownValues())
+@@ -210,17 +202,17 @@
+                         .with(LABEL, "")
+                         .with(VALUE, dayValue)
+                         .build();
+-        // LocalDate always returns the day within the [1; 31] range and month within [1, 12]. The
+-        // year dropdown is a special case: it's values are always generated within the
++        // parseIsoDate always returns the day within the [1; 31] range and month within [1, 12].
++        // The year dropdown is a special case: it's values are always generated within the
+         // [X - 90; X + 15] range where X is the current year. The entity attribute's date value can
+         // exceed this range. In this case, the year value is used as a hint.
+         String yearValue = "";
+         String yearHint = getYearDropdownHint(context);
+         if (date != null) {
+-            if (yearWithinLimits(date.getYear())) {
+-                yearValue = String.valueOf(date.getYear());
++            if (yearWithinLimits(date[0])) {
++                yearValue = String.valueOf(date[0]);
+             } else {
+-                yearHint = String.valueOf(date.getYear());
++                yearHint = String.valueOf(date[0]);
+             }
+         }
+         PropertyModel yearModel =
+@@ -312,23 +304,22 @@
+             // TODO: crbug.com/487565242 - Set the date to the material date picker.
+             return;
+         }
+-        // VALUE of the date fields is implemented as a String instead of the LocalDate to keep
++        // VALUE of the date fields is implemented as a String instead of a date object to keep
+         // it consistent with the VALUE property for other fields. That's why the parsing still
+         // needs to happen.
+-        @Nullable LocalDate date = new AttributeInstance.DateValue(value).getDate();
++        @Nullable int[] date = parseIsoDate(value);
+         if (date == null) {
+             mMonthDropdown.getFieldModel().set(VALUE, "");
+             mDayDropdown.getFieldModel().set(VALUE, "");
+             mYearDropdown.getFieldModel().set(VALUE, "");
+         } else {
+-            mMonthDropdown.getFieldModel().set(VALUE, String.valueOf(date.getMonthValue()));
+-            mDayDropdown.getFieldModel().set(VALUE, String.valueOf(date.getDayOfMonth()));
++            mMonthDropdown.getFieldModel().set(VALUE, String.valueOf(date[1]));
++            mDayDropdown.getFieldModel().set(VALUE, String.valueOf(date[2]));
+             // Again, set the initial hint value if the year doesn't fall within the range. This
+             // scenario can't happen in the `EntityEditor`: the date fields are initialized with the
+             // initial attribute values. It's not possible to select a year which is outside the
+             // range afterwards.
+-            String yearValue =
+-                    yearWithinLimits(date.getYear()) ? String.valueOf(date.getYear()) : "";
++            String yearValue = yearWithinLimits(date[0]) ? String.valueOf(date[0]) : "";
+             mYearDropdown.getFieldModel().set(VALUE, yearValue);
+         }
+         // Update the `DATE_VALID` property.
+@@ -377,13 +368,13 @@
+             return;
+         }
+ 
+-        @Nullable LocalDate date = getSelectedDate();
++        @Nullable String date = getSelectedDate();
+         if (date != null) {
+             assert mPropertyModel.get(DATE_VALID) : "A non-null date is valid";
+             // Second case: the user has selected a valid date. Propagate it to the model. Partially
+             // valid dates are never propagated to the model.
+-            mPropertyModel.set(VALUE, date.toString());
+-            maybeRunValueChangedCallback(date.toString());
++            mPropertyModel.set(VALUE, date);
++            maybeRunValueChangedCallback(date);
+             return;
+         }
+         maybeRunValueChangedCallback(mPropertyModel.get(VALUE));
+@@ -425,7 +416,7 @@
+      * in the following cases: 1. A hint is selected in any of the dropdowns. 2. An invalid date
+      * combination (like February 31st) is selected.
+      */
+-    private @Nullable LocalDate getSelectedDate() {
++    private @Nullable String getSelectedDate() {
+         if (useMaterialDatePicker()) {
+             // TODO: crbug.com/487565242 - Get the selected date from the date picker.
+             return null;
+@@ -441,8 +432,20 @@
+             // `null` in that case.
+             yearValue = mYearDropdown.getFieldModel().get(DROPDOWN_HINT);
+         }
+-        // This call returns `null` if the date combination is invalid (like February 31st).
+-        return new AttributeInstance.DateValue(dayValue, monthValue, yearValue).getDate();
++        if (TextUtils.isEmpty(dayValue)
++                || TextUtils.isEmpty(monthValue)
++                || TextUtils.isEmpty(yearValue)) {
++            return null;
++        }
++        try {
++            int day = Integer.parseInt(dayValue);
++            int month = Integer.parseInt(monthValue);
++            int year = Integer.parseInt(yearValue);
++            // Return `null` if the date combination is invalid (like February 31st).
++            return isValidDate(year, month, day) ? formatIsoDate(year, month, day) : null;
++        } catch (NumberFormatException e) {
++            return null;
++        }
+     }
+ 
+     private List<DropdownKeyValue> getMonthDropdownValues() {
+@@ -460,7 +463,14 @@
+             return "";
+         }
+         Locale locale = context.getResources().getConfiguration().getLocales().get(0);
+-        return DateTimeFormatter.ofPattern("MMM", locale).format(getDateWithMonth(month));
++        Calendar calendar = new GregorianCalendar();
++        calendar.clear();
++        calendar.set(/* year= */ 2000, month - 1, /* dayOfMonth= */ 1);
++        SimpleDateFormat formatter = new SimpleDateFormat("MMM", locale);
++        // Use a Gregorian calendar so the month name matches the ISO month regardless of the
++        // locale's default calendar system.
++        formatter.setCalendar(calendar);
++        return formatter.format(calendar.getTime());
+     }
+ 
+     public void setErrorMessage(@Nullable String errorMessage) {
+@@ -505,15 +515,74 @@
+     }
+ 
+     private static int getCurrentYear() {
+-        return getCurrentDate().getYear();
++        // GregorianCalendar (rather than Calendar.getInstance()) so the year is the ISO year in
++        // the system default time zone regardless of the locale's default calendar system.
++        return new GregorianCalendar().get(Calendar.YEAR);
++    }
++
++    /** Returns the epoch millis of midnight UTC on the given date, as MaterialDatePicker uses. */
++    private static long utcMidnightMillis(int year, int month, int day) {
++        Calendar calendar = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
++        calendar.clear();
++        calendar.set(year, month - 1, day);
++        return calendar.getTimeInMillis();
++    }
++
++    /**
++     * Parses an ISO date string (yyyy-MM-dd, as produced by {@link #formatIsoDate}) without
++     * java.time, which is unavailable below API 26.
++     *
++     * @return {year, month (1-12), day}, or null if {@code value} is empty or not a valid date.
++     */
++    private static @Nullable int[] parseIsoDate(String value) {
++        if (TextUtils.isEmpty(value)) return null;
++        // Split from the right so a signed year (e.g. -0001-01-01) keeps its sign.
++        int daySeparator = value.lastIndexOf('-');
++        int monthSeparator = daySeparator > 0 ? value.lastIndexOf('-', daySeparator - 1) : -1;
++        if (monthSeparator <= 0) {
++            assert false : "Invalid date format: " + value;
++            return null;
++        }
++        String yearPart = value.substring(0, monthSeparator);
++        String monthPart = value.substring(monthSeparator + 1, daySeparator);
++        String dayPart = value.substring(daySeparator + 1);
++        try {
++            int year = Integer.parseInt(yearPart);
++            int month = Integer.parseInt(monthPart);
++            int day = Integer.parseInt(dayPart);
++            if (monthPart.length() != 2
++                    || dayPart.length() != 2
++                    || !isValidDate(year, month, day)) {
++                assert false : "Invalid date format: " + value;
++                return null;
++            }
++            return new int[] {year, month, day};
++        } catch (NumberFormatException e) {
++            assert false : "Invalid date format: " + value;
++            return null;
++        }
+     }
+ 
+-    private static LocalDate getDateWithMonth(int month) {
+-        return getCurrentDate().withMonth(month);
++    /**
++     * Proleptic Gregorian validity, matching java.time.LocalDate.of() (unavailable below API 26).
++     */
++    private static boolean isValidDate(int year, int month, int day) {
++        if (year < -999_999_999 || year > 999_999_999 || month < 1 || month > 12 || day < 1) {
++            return false;
++        }
++        boolean isLeapYear = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
++        int[] daysInMonth = {31, isLeapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
++        return day <= daysInMonth[month - 1];
+     }
+ 
+-    private static LocalDate getCurrentDate() {
+-        return LocalDate.now(ZoneId.systemDefault());
++    /** Formats as ISO yyyy-MM-dd, matching java.time.LocalDate.toString(). */
++    private static String formatIsoDate(int year, int month, int day) {
++        if (year >= 0 && year <= 9999) {
++            return String.format(Locale.US, "%04d-%02d-%02d", year, month, day);
++        }
++        // LocalDate.toString() signs years outside [0, 9999] and pads them to at least 4 digits.
++        return String.format(
++                Locale.US, "%c%04d-%02d-%02d", year < 0 ? '-' : '+', Math.abs(year), month, day);
+     }
+ 
+     @EnsuresNonNullIf(
+diff --git a/chrome/browser/commerce/android/java/src/org/chromium/chrome/browser/commerce/PriceNotificationSettingsFragment.java b/chrome/browser/commerce/android/java/src/org/chromium/chrome/browser/commerce/PriceNotificationSettingsFragment.java
+--- a/chrome/browser/commerce/android/java/src/org/chromium/chrome/browser/commerce/PriceNotificationSettingsFragment.java
++++ b/chrome/browser/commerce/android/java/src/org/chromium/chrome/browser/commerce/PriceNotificationSettingsFragment.java
+@@ -10,6 +10,7 @@
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.pm.PackageManager;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.provider.Settings;
+ 
+@@ -184,6 +185,7 @@
+                         ChromeChannelDefinitions.ChannelId.PRICE_DROP_DEFAULT,
+                         (channel) -> {
+                             if (channel != null
++                                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                                     && channel.getImportance()
+                                             != NotificationManager.IMPORTANCE_NONE) {
+                                 callback.onResult(true);
+diff --git a/chrome/browser/commerce/price_tracking/android/java/src/org/chromium/chrome/browser/price_tracking/PriceDropNotificationManagerImpl.java b/chrome/browser/commerce/price_tracking/android/java/src/org/chromium/chrome/browser/price_tracking/PriceDropNotificationManagerImpl.java
+--- a/chrome/browser/commerce/price_tracking/android/java/src/org/chromium/chrome/browser/price_tracking/PriceDropNotificationManagerImpl.java
++++ b/chrome/browser/commerce/price_tracking/android/java/src/org/chromium/chrome/browser/price_tracking/PriceDropNotificationManagerImpl.java
+@@ -11,6 +11,7 @@
+ import android.content.Context;
+ import android.content.Intent;
+ import android.net.Uri;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.provider.Browser;
+ import android.provider.Settings;
+@@ -224,6 +225,7 @@
+                 (channel) -> {
+                     callback.onResult(
+                             channel != null
++                                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                                     && channel.getImportance()
+                                             != NotificationManager.IMPORTANCE_NONE);
+                 });
+@@ -255,7 +257,9 @@
+                     }
+ 
+                     boolean isChannelBlocked =
+-                            channel.getImportance() == NotificationManager.IMPORTANCE_NONE;
++                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
++                                    && channel.getImportance()
++                                            == NotificationManager.IMPORTANCE_NONE;
+                     RecordHistogram.recordBooleanHistogram(
+                             "Commerce.PriceDrop.NotificationChannelBlocked", isChannelBlocked);
+                     callback.onResult(!isChannelBlocked);
+diff --git a/chrome/browser/finds/android/java/src/org/chromium/chrome/browser/finds/FindsUtils.java b/chrome/browser/finds/android/java/src/org/chromium/chrome/browser/finds/FindsUtils.java
+--- a/chrome/browser/finds/android/java/src/org/chromium/chrome/browser/finds/FindsUtils.java
++++ b/chrome/browser/finds/android/java/src/org/chromium/chrome/browser/finds/FindsUtils.java
+@@ -7,6 +7,7 @@
+ import android.app.NotificationManager;
+ import android.content.Context;
+ import android.content.Intent;
++import android.os.Build;
+ import android.provider.Settings;
+ 
+ import org.chromium.base.Callback;
+@@ -66,6 +67,7 @@
+                         ChromeChannelDefinitions.ChannelId.CHROME_FINDS,
+                         (channel) -> {
+                             if (channel != null
++                                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                                     && channel.getImportance()
+                                             != NotificationManager.IMPORTANCE_NONE) {
+                                 callback.onResult(true);
+diff --git a/chrome/browser/gesturenav/android/java/src/org/chromium/chrome/browser/gesturenav/HardwareDraw.java b/chrome/browser/gesturenav/android/java/src/org/chromium/chrome/browser/gesturenav/HardwareDraw.java
+--- a/chrome/browser/gesturenav/android/java/src/org/chromium/chrome/browser/gesturenav/HardwareDraw.java
++++ b/chrome/browser/gesturenav/android/java/src/org/chromium/chrome/browser/gesturenav/HardwareDraw.java
+@@ -21,6 +21,8 @@
+ import android.view.Surface;
+ import android.view.View;
+ 
++import androidx.annotation.RequiresApi;
++
+ import org.chromium.base.Callback;
+ import org.chromium.base.Log;
+ import org.chromium.base.ThreadUtils;
+@@ -55,6 +57,9 @@
+      * produce a frame, but the producer itself runs on a hidden Android render thread. The consumer
+      * part of the Renderer runs on a dedicated thread.
+      */
++    // HardwareRenderer and ImageReader.newInstance(..., usage) require API 29; the only
++    // entry point, startBitmapCapture(), returns false below Q.
++    @RequiresApi(Build.VERSION_CODES.Q)
+     private static class Renderer implements ImageReader.OnImageAvailableListener {
+         private final @CaptureResult.Destination int mResultDestination;
+ 
+diff --git a/chrome/browser/keyboard_accessory/android/internal/java/src/org/chromium/chrome/browser/keyboard_accessory/bar_component/KeyboardAccessoryView.java b/chrome/browser/keyboard_accessory/android/internal/java/src/org/chromium/chrome/browser/keyboard_accessory/bar_component/KeyboardAccessoryView.java
+--- a/chrome/browser/keyboard_accessory/android/internal/java/src/org/chromium/chrome/browser/keyboard_accessory/bar_component/KeyboardAccessoryView.java
++++ b/chrome/browser/keyboard_accessory/android/internal/java/src/org/chromium/chrome/browser/keyboard_accessory/bar_component/KeyboardAccessoryView.java
+@@ -27,6 +27,7 @@
+ import androidx.annotation.VisibleForTesting;
+ import androidx.coordinatorlayout.widget.CoordinatorLayout;
+ import androidx.core.view.ViewCompat;
++import androidx.core.view.ViewConfigurationCompat;
+ import androidx.recyclerview.widget.LinearLayoutManager;
+ import androidx.recyclerview.widget.RecyclerView;
+ 
+@@ -193,7 +194,9 @@
+         }
+         int rtlFactor = isLayoutRtl() ? -1 : 1;
+         float scrollAmount = hScroll == 0 ? vScroll : hScroll;
+-        float scrollStep = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O ? ViewConfiguration.get(getContext()).getScaledHorizontalScrollFactor() : ViewConfiguration.get(getContext()).getScaledVerticalScrollFactor();
++        float scrollStep =
++                ViewConfigurationCompat.getScaledVerticalScrollFactor(
++                        ViewConfiguration.get(getContext()), getContext());
+         int scrollPixels = Math.round(-scrollAmount * scrollStep * rtlFactor);
+         mBarItemsView.scrollBy(scrollPixels, 0);
+ 
+diff --git a/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationIntentInterceptor.java b/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationIntentInterceptor.java
+--- a/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationIntentInterceptor.java
++++ b/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationIntentInterceptor.java
+@@ -333,8 +333,10 @@
+         int originalRequestCode =
+                 pendingIntentProvider != null ? pendingIntentProvider.getRequestCode() : 0;
+         int requestCode = computeHashCode(metadata, intentType, actionType, originalRequestCode);
+-        intent.setIdentifier(
+-                computeIntentIdentifier(metadata, intentType, actionType, originalRequestCode));
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            intent.setIdentifier(
++                    computeIntentIdentifier(metadata, intentType, actionType, originalRequestCode));
++        }
+ 
+         return shouldUseBroadcast
+                 ? PendingIntent.getBroadcast(applicationContext, requestCode, intent, flags)
+diff --git a/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationSettingsBridge.java b/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationSettingsBridge.java
+--- a/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationSettingsBridge.java
++++ b/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationSettingsBridge.java
+@@ -6,6 +6,9 @@
+ 
+ import android.app.NotificationChannel;
+ import android.app.NotificationManager;
++import android.os.Build;
++
++import androidx.annotation.RequiresApi;
+ 
+ import org.jni_zero.CalledByNative;
+ import org.jni_zero.JniType;
+@@ -90,6 +93,7 @@
+             return mId;
+         }
+ 
++        @RequiresApi(Build.VERSION_CODES.O)
+         public NotificationChannel toChannel() {
+             int importance = NotificationManager.IMPORTANCE_DEFAULT;
+             if (mStatus == NotificationChannelStatus.BLOCKED) {
+diff --git a/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationUmaTracker.java b/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationUmaTracker.java
+--- a/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationUmaTracker.java
++++ b/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/NotificationUmaTracker.java
+@@ -7,9 +7,11 @@
+ import android.app.Notification;
+ import android.app.NotificationChannel;
+ import android.app.NotificationManager;
++import android.os.Build;
+ import android.text.format.DateUtils;
+ 
+ import androidx.annotation.IntDef;
++import androidx.annotation.RequiresApi;
+ 
+ import org.chromium.base.Callback;
+ import org.chromium.base.MathUtils;
+@@ -31,6 +33,7 @@
+ import java.lang.annotation.RetentionPolicy;
+ import java.util.HashMap;
+ import java.util.HashSet;
++import java.util.List;
+ import java.util.Map;
+ import java.util.Set;
+ 
+@@ -483,7 +486,12 @@
+             @SystemNotificationType int type, @Nullable Notification notification) {
+         if (type == SystemNotificationType.UNKNOWN || notification == null) return;
+ 
+-        logNotificationShown(type, notification.getChannelId());
++        // Notification.getChannelId() requires API 26; channels do not exist below it.
++        logNotificationShown(
++                type,
++                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
++                        ? notification.getChannelId()
++                        : null);
+     }
+ 
+     /**
+@@ -862,55 +870,56 @@
+                 "Mobile.SystemNotification.Startup.AppLevelEnabled",
+                 NotificationProxyUtils.areNotificationsEnabled());
+ 
+-        mNotificationManager.getNotificationChannels(
+-                (channels) -> {
+-                    Map<String, NotificationChannel> channelMap = new HashMap<>();
+-                    Set<String> allowedOrigins = new HashSet<>();
+-                    Set<String> disallowedOrigins = new HashSet<>();
+-                    if (channels != null) {
+-                        for (NotificationChannel channel : channels) {
+-                            String channelId = channel.getId();
+-                            if (SiteChannelsManager.isValidSiteChannelId(channelId)) {
+-                                String origin = SiteChannelsManager.toSiteOrigin(channelId);
+-                                if (channel.getImportance()
+-                                        == NotificationManager.IMPORTANCE_NONE) {
+-                                    disallowedOrigins.add(origin);
+-                                } else {
+-                                    allowedOrigins.add(origin);
+-                                }
+-                            } else {
+-                                channelMap.put(channelId, channel);
+-                            }
+-                        }
+-                    }
+-                    // If an origin has both an enabled and a blocked channel due to past
+-                    // migrations, consider it allowed and remove it from disallowed.
+-                    disallowedOrigins.removeAll(allowedOrigins);
+-
+-                    for (String channelId :
+-                            ChromeChannelDefinitions.getInstance().getAllChannelIds()) {
+-                        String suffix = notificationChannelIdToSuffix(channelId);
+-                        @Nullable NotificationChannel channel = channelMap.get(channelId);
+-                        @SystemNotificationChannelStatus int status;
+-                        if (channel == null) {
+-                            status = SystemNotificationChannelStatus.UNAVAILABLE;
+-                        } else if (channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+-                            status = SystemNotificationChannelStatus.BLOCKED;
+-                        } else {
+-                            status = SystemNotificationChannelStatus.ENABLED;
+-                        }
+-                        RecordHistogram.recordEnumeratedHistogram(
+-                                "Mobile.SystemNotification.Startup.ChannelStatus." + suffix,
+-                                status,
+-                                SystemNotificationChannelStatus.NUM_ENTRIES);
++        // Notification channels require API 26.
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
++        mNotificationManager.getNotificationChannels(this::recordChannelStartupMetrics);
++    }
++
++    @RequiresApi(Build.VERSION_CODES.O)
++    private void recordChannelStartupMetrics(List<NotificationChannel> channels) {
++        Map<String, NotificationChannel> channelMap = new HashMap<>();
++        Set<String> allowedOrigins = new HashSet<>();
++        Set<String> disallowedOrigins = new HashSet<>();
++        if (channels != null) {
++            for (NotificationChannel channel : channels) {
++                String channelId = channel.getId();
++                if (SiteChannelsManager.isValidSiteChannelId(channelId)) {
++                    String origin = SiteChannelsManager.toSiteOrigin(channelId);
++                    if (channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
++                        disallowedOrigins.add(origin);
++                    } else {
++                        allowedOrigins.add(origin);
+                     }
++                } else {
++                    channelMap.put(channelId, channel);
++                }
++            }
++        }
++        // If an origin has both an enabled and a blocked channel due to past
++        // migrations, consider it allowed and remove it from disallowed.
++        disallowedOrigins.removeAll(allowedOrigins);
++
++        for (String channelId : ChromeChannelDefinitions.getInstance().getAllChannelIds()) {
++            String suffix = notificationChannelIdToSuffix(channelId);
++            @Nullable NotificationChannel channel = channelMap.get(channelId);
++            @SystemNotificationChannelStatus int status;
++            if (channel == null) {
++                status = SystemNotificationChannelStatus.UNAVAILABLE;
++            } else if (channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
++                status = SystemNotificationChannelStatus.BLOCKED;
++            } else {
++                status = SystemNotificationChannelStatus.ENABLED;
++            }
++            RecordHistogram.recordEnumeratedHistogram(
++                    "Mobile.SystemNotification.Startup.ChannelStatus." + suffix,
++                    status,
++                    SystemNotificationChannelStatus.NUM_ENTRIES);
++        }
+ 
+-                    RecordHistogram.recordCount1000Histogram(
+-                            "Mobile.SystemNotification.Sites.AllowedCount", allowedOrigins.size());
+-                    RecordHistogram.recordCount1000Histogram(
+-                            "Mobile.SystemNotification.Sites.DisallowedCount",
+-                            disallowedOrigins.size());
+-                });
++        RecordHistogram.recordCount1000Histogram(
++                "Mobile.SystemNotification.Sites.AllowedCount", allowedOrigins.size());
++        RecordHistogram.recordCount1000Histogram(
++                "Mobile.SystemNotification.Sites.DisallowedCount", disallowedOrigins.size());
+     }
+ 
+     private void logNotificationShown(
+@@ -943,6 +952,16 @@
+ 
+     private void isChannelBlocked(
+             @ChromeChannelDefinitions.ChannelId String channelId, Callback<Boolean> callback) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            callback.onResult(false);
++            return;
++        }
++        isChannelBlockedO(channelId, callback);
++    }
++
++    @RequiresApi(Build.VERSION_CODES.O)
++    private void isChannelBlockedO(
++            @ChromeChannelDefinitions.ChannelId String channelId, Callback<Boolean> callback) {
+         mNotificationManager.getNotificationChannel(
+                 channelId,
+                 (channel) -> {
+diff --git a/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/channels/SiteChannelsManager.java b/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/channels/SiteChannelsManager.java
+--- a/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/channels/SiteChannelsManager.java
++++ b/chrome/browser/notifications/android/java/src/org/chromium/chrome/browser/notifications/channels/SiteChannelsManager.java
+@@ -9,8 +9,10 @@
+ import android.app.NotificationChannel;
+ import android.app.NotificationChannelGroup;
+ import android.app.NotificationManager;
++import android.os.Build;
+ 
+ import androidx.annotation.IntDef;
++import androidx.annotation.RequiresApi;
+ import androidx.annotation.VisibleForTesting;
+ 
+ import org.chromium.base.Callback;
+@@ -91,6 +93,17 @@
+      * @return The channel created for the given origin.
+      */
+     public SiteChannel createSiteChannel(String origin, long creationTime, boolean enabled) {
++        // Notification channels require API 26; return the would-be channel without
++        // registering it with the system.
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            return new SiteChannel(
++                    createChannelId(origin, creationTime),
++                    origin,
++                    creationTime,
++                    enabled
++                            ? NotificationChannelStatus.ENABLED
++                            : NotificationChannelStatus.BLOCKED);
++        }
+         // Channel group must be created before the channel.
+         NotificationChannelGroup channelGroup =
+                 assumeNonNull(
+@@ -147,6 +160,15 @@
+      *     or UNAVAILABLE (if the channel was never created or was deleted).
+      */
+     public void getChannelStatusAsync(String channelId, Callback<Integer> callback) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            callback.onResult(NotificationChannelStatus.UNAVAILABLE);
++            return;
++        }
++        getChannelStatusAsyncO(channelId, callback);
++    }
++
++    @RequiresApi(Build.VERSION_CODES.O)
++    private void getChannelStatusAsyncO(String channelId, Callback<Integer> callback) {
+         mNotificationManagerProxy.getNotificationChannel(
+                 channelId,
+                 (channel) -> {
+@@ -163,6 +185,15 @@
+      * manager). This includes enabled and blocked channels.
+      */
+     public void getSiteChannelsAsync(Callback<SiteChannel[]> callback) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            callback.onResult(new SiteChannel[0]);
++            return;
++        }
++        getSiteChannelsAsyncO(callback);
++    }
++
++    @RequiresApi(Build.VERSION_CODES.O)
++    private void getSiteChannelsAsyncO(Callback<SiteChannel[]> callback) {
+         mNotificationManagerProxy.getNotificationChannels(
+                 (channels) -> {
+                     List<SiteChannel> siteChannels = new ArrayList<>();
+@@ -175,6 +206,7 @@
+                 });
+     }
+ 
++    @RequiresApi(Build.VERSION_CODES.O)
+     private static SiteChannel toSiteChannel(NotificationChannel channel) {
+         String prefix =
+                 channel.getId().startsWith(CHANNEL_ID_PREFIX_SITES_HIGH)
+diff --git a/chrome/browser/share/android/java/src/org/chromium/chrome/browser/share/send_tab_to_self/OtherDevicesShortcutController.java b/chrome/browser/share/android/java/src/org/chromium/chrome/browser/share/send_tab_to_self/OtherDevicesShortcutController.java
+--- a/chrome/browser/share/android/java/src/org/chromium/chrome/browser/share/send_tab_to_self/OtherDevicesShortcutController.java
++++ b/chrome/browser/share/android/java/src/org/chromium/chrome/browser/share/send_tab_to_self/OtherDevicesShortcutController.java
+@@ -465,6 +465,7 @@
+                 });
+     }
+ 
++    @RequiresApi(Build.VERSION_CODES.O)
+     private Icon createAdaptiveIcon(RemoteDeviceInfo device) {
+         int iconRes =
+                 DeviceResourceProviderFactory.create()
+diff --git a/chrome/browser/tips/android/java/src/org/chromium/chrome/browser/tips/TipsUtils.java b/chrome/browser/tips/android/java/src/org/chromium/chrome/browser/tips/TipsUtils.java
+--- a/chrome/browser/tips/android/java/src/org/chromium/chrome/browser/tips/TipsUtils.java
++++ b/chrome/browser/tips/android/java/src/org/chromium/chrome/browser/tips/TipsUtils.java
+@@ -11,6 +11,7 @@
+ import android.content.Intent;
+ import android.content.res.Configuration;
+ import android.content.res.Resources;
++import android.os.Build;
+ import android.provider.Settings;
+ import android.view.View;
+ import android.view.ViewGroup;
+@@ -546,6 +547,7 @@
+                         ChromeChannelDefinitions.ChannelId.TIPS_V2,
+                         (channel) -> {
+                             if (channel != null
++                                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                                     && channel.getImportance()
+                                             != NotificationManager.IMPORTANCE_NONE) {
+                                 callback.onResult(true);
+diff --git a/chrome/browser/ui/android/bars_common/java/src/org/chromium/chrome/browser/ui/android/bars_common/TabSwitcherDrawable.java b/chrome/browser/ui/android/bars_common/java/src/org/chromium/chrome/browser/ui/android/bars_common/TabSwitcherDrawable.java
+--- a/chrome/browser/ui/android/bars_common/java/src/org/chromium/chrome/browser/ui/android/bars_common/TabSwitcherDrawable.java
++++ b/chrome/browser/ui/android/bars_common/java/src/org/chromium/chrome/browser/ui/android/bars_common/TabSwitcherDrawable.java
+@@ -18,6 +18,7 @@
+ import android.graphics.Rect;
+ import android.graphics.RectF;
+ import android.graphics.Typeface;
++import android.os.Build;
+ import android.text.TextPaint;
+ 
+ import androidx.annotation.IntDef;
+@@ -277,6 +278,8 @@
+ 
+         mTextPaint.getTextPath(
+                 textString, /* start= */ 0, textString.length(), /* x= */ 0f, /* y= */ 0f, path);
++        // Path.approximate() requires API 26; below that keep the bounding-box center.
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+         // Flattened outlines as [fraction, x, y] triples. The shoelace formula over each closed
+         // contour gives the filled area and its centroid, with holes subtracting.
+         float[] points = path.approximate(OUTLINE_TOLERANCE_PX);
+diff --git a/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoContainerView.java b/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoContainerView.java
+--- a/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoContainerView.java
++++ b/chrome/browser/ui/android/logo/java/src/org/chromium/chrome/browser/logo/LogoContainerView.java
+@@ -5,7 +5,6 @@
+ package org.chromium.chrome.browser.logo;
+ 
+ import android.content.Context;
+-import android.graphics.drawable.AnimatedImageDrawable;
+ import android.graphics.drawable.Drawable;
+ import android.util.AttributeSet;
+ import android.widget.FrameLayout;
+@@ -70,7 +69,7 @@
+         }
+     }
+ 
+-    void playAnimatedLogo(AnimatedImageDrawable animatedLogo) {
++    void playAnimatedLogo(Drawable animatedLogo) {
+         mLoadingView.hideLoadingUi();
+         mLogoView.playAnimatedLogo(animatedLogo);
+     }
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/OmniboxSuggestionsDropdownEmbedderImpl.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/OmniboxSuggestionsDropdownEmbedderImpl.java
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/OmniboxSuggestionsDropdownEmbedderImpl.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/OmniboxSuggestionsDropdownEmbedderImpl.java
+@@ -10,6 +10,7 @@
+ import android.content.Context;
+ import android.content.res.Configuration;
+ import android.graphics.Matrix;
++import android.os.Build;
+ import android.view.View;
+ import android.view.View.OnLayoutChangeListener;
+ import android.view.ViewTreeObserver.OnGlobalLayoutListener;
+@@ -276,7 +277,10 @@
+     public float getVerticalTranslationForAnimation() {
+         // With TOOLBAR_PHONE_ANIMATION_REFACTOR, the alignment view's translation may be handled by
+         // the animation matrix instead of directly through the view's translationY.
+-        Matrix matrix = mAlignmentView.getAnimationMatrix();
++        Matrix matrix =
++                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
++                        ? mAlignmentView.getAnimationMatrix()
++                        : null;
+         if (matrix != null) {
+             float[] values = new float[9];
+             matrix.getValues(values);
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/suggestions/omt_prefetch/SuggestionsOmtOverlayView.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/suggestions/omt_prefetch/SuggestionsOmtOverlayView.java
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/suggestions/omt_prefetch/SuggestionsOmtOverlayView.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/suggestions/omt_prefetch/SuggestionsOmtOverlayView.java
+@@ -430,6 +430,7 @@
+      *     unavailable.
+      * @param mainWindowToken Main window {@link InputTransferToken} to pair with the receiver.
+      */
++    @RequiresApi(Build.VERSION_CODES.Q)
+     void registerSurfaceInputReceiver(
+             @Nullable SurfaceControl surfaceControl, InputTransferToken mainWindowToken) {
+         if (surfaceControl == null || !surfaceControl.isValid()) {
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToolbarPhone.java
+@@ -31,7 +31,6 @@
+ import android.transition.Slide;
+ import android.transition.Transition;
+ import android.transition.Transition.TransitionListener;
+-import android.transition.TransitionListenerAdapter;
+ import android.transition.TransitionManager;
+ import android.transition.TransitionSet;
+ import android.transition.TransitionValues;
+@@ -2716,24 +2715,27 @@
+         if (embeddedTransition != null) transition.addTransition(embeddedTransition);
+ 
+         transition.addListener(
+-                new TransitionListenerAdapter() {
++                new TransitionListener() {
+                     @Override
+                     public void onTransitionStart(Transition transition) {
+-                        super.onTransitionStart(transition);
+                         onFocusTransitionStart();
+                     }
+ 
+                     @Override
+                     public void onTransitionCancel(Transition transition) {
+-                        super.onTransitionCancel(transition);
+                         mUrlFocusChangeInProgress = false;
+                     }
+ 
+                     @Override
+                     public void onTransitionEnd(Transition transition) {
+-                        super.onTransitionEnd(transition);
+                         onFocusTransitionEnd();
+                     }
++
++                    @Override
++                    public void onTransitionPause(Transition transition) {}
++
++                    @Override
++                    public void onTransitionResume(Transition transition) {}
+                 });
+ 
+         TransitionManager.beginDelayedTransition(getSceneRoot(), transition);
+diff --git a/chrome/browser/ui/browser_window/internal/android/java/src/org/chromium/chrome/browser/ui/browser_window/ChromeAndroidTaskTrackerImpl.java b/chrome/browser/ui/browser_window/internal/android/java/src/org/chromium/chrome/browser/ui/browser_window/ChromeAndroidTaskTrackerImpl.java
+--- a/chrome/browser/ui/browser_window/internal/android/java/src/org/chromium/chrome/browser/ui/browser_window/ChromeAndroidTaskTrackerImpl.java
++++ b/chrome/browser/ui/browser_window/internal/android/java/src/org/chromium/chrome/browser/ui/browser_window/ChromeAndroidTaskTrackerImpl.java
+@@ -455,7 +455,9 @@
+         }
+ 
+         ActivityOptions options = ActivityOptions.makeBasic();
+-        options.setLaunchDisplayId(display.getDisplayId());
++        if (VERSION.SDK_INT >= VERSION_CODES.O) {
++            options.setLaunchDisplayId(display.getDisplayId());
++        }
+         options.setLaunchBounds(launchBoundsInPx);
+         return options;
+     }
+diff --git a/chrome/browser/ui/side_ui/internal/android/java/src/org/chromium/chrome/browser/ui/side_ui/SideUiTransitionListener.java b/chrome/browser/ui/side_ui/internal/android/java/src/org/chromium/chrome/browser/ui/side_ui/SideUiTransitionListener.java
+--- a/chrome/browser/ui/side_ui/internal/android/java/src/org/chromium/chrome/browser/ui/side_ui/SideUiTransitionListener.java
++++ b/chrome/browser/ui/side_ui/internal/android/java/src/org/chromium/chrome/browser/ui/side_ui/SideUiTransitionListener.java
+@@ -5,7 +5,6 @@
+ package org.chromium.chrome.browser.ui.side_ui;
+ 
+ import android.transition.Transition;
+-import android.transition.TransitionListenerAdapter;
+ import android.transition.TransitionManager;
+ import android.view.ViewGroup;
+ 
+@@ -24,7 +23,7 @@
+ /** Tracks a {@link Transition} that updates the UI. */
+ @DoNotMock
+ @NullMarked
+-final class SideUiTransitionListener extends TransitionListenerAdapter {
++final class SideUiTransitionListener implements Transition.TransitionListener {
+ 
+     @IntDef({TransitionState.NOT_STARTED, TransitionState.STARTED, TransitionState.ENDED})
+     @Target(ElementType.TYPE_USE)
+@@ -49,6 +48,15 @@
+         onTransitionEndInternal();
+     }
+ 
++    @Override
++    public void onTransitionCancel(Transition transition) {}
++
++    @Override
++    public void onTransitionPause(Transition transition) {}
++
++    @Override
++    public void onTransitionResume(Transition transition) {}
++
+     /**
+      * Starts tracking the {@link Transition} that will apply the given {@link SideUiUpdateSpecs}.
+      *
+diff --git a/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillManagerWrapper.java b/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillManagerWrapper.java
+--- a/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillManagerWrapper.java
++++ b/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillManagerWrapper.java
+@@ -128,7 +128,9 @@
+         Activity activity = ContextUtils.activityFromContext(context);
+         mActivityRef = activity != null ? new WeakReference<>(activity) : null;
+         mAutofillManager = retrieveAutofillManager(context);
+-        if (mAutofillManager == null) {
++        // retrieveAutofillManager() already returns null below API 26; the explicit check lets
++        // lint see that AutofillInputUiMonitor/registerCallback below are API 26+.
++        if (mAutofillManager == null || Build.VERSION.SDK_INT < VERSION_CODES.O) {
+             if (isLoggable()) log("disabled");
+             return;
+         }
+@@ -420,7 +422,13 @@
+     /** Stops monitoring the autofill UI of the current AutofillManager. */
+     private void resetMonitoring() {
+         mIsAutofillInputUiShowing = false;
+-        if (mAutofillManager == null || mMonitor == null) return;
++        // mMonitor is only registered on API 26+ (see constructor); the explicit check lets lint
++        // see that unregisterCallback below is API 26+.
++        if (mAutofillManager == null
++                || mMonitor == null
++                || Build.VERSION.SDK_INT < VERSION_CODES.O) {
++            return;
++        }
+         try {
+             // The binder in the autofill service side might already be dropped,
+             // unregisterCallback() will cause various exceptions in this
+diff --git a/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java b/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java
+--- a/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java
++++ b/components/android_autofill/browser/java/src/org/chromium/components/autofill/AutofillProvider.java
+@@ -143,6 +143,8 @@
+ 
+     private void initializeFrameworkWrapper() {
+         if (mAutofillManager != null) return;
++        // Below API 26 there is no AutofillManager; the wrapper stays disabled
++        // (retrieveAutofillManager returns null) so callers need no null checks.
+         AutofillManagerWrapper wrapper =
+                 sAutofillManagerFactoryForTesting != null
+                         ? sAutofillManagerFactoryForTesting.create(getContext())
+@@ -213,6 +215,8 @@
+      * @param flags see View.onProvideAutofillVirtualStructure()
+      */
+     public void onProvideAutoFillVirtualStructure(ViewStructure structure, int flags) {
++        // The autofill framework (and AutofillRequest) only exists on API 26+.
++        if (Build.VERSION.SDK_INT < VERSION_CODES.O) return;
+         // This method could be called for the session started by the native
+         // control outside of the scope of autofill, e.g. the URL bar, in this case, we simply
+         // return.
+@@ -256,6 +260,7 @@
+      * @param values the array of autofill values, the key is virtual id of form field.
+      */
+     public void autofill(final SparseArray<AutofillValue> values) {
++        if (Build.VERSION.SDK_INT < VERSION_CODES.O) return;
+         if (mNativeAutofillProvider != 0 && mRequest != null && mRequest.autofill(values)) {
+             autofill(mNativeAutofillProvider);
+             if (AutofillManagerWrapper.isLoggable()) {
+@@ -269,7 +274,8 @@
+      * @return whether query autofill suggestion.
+      */
+     public boolean shouldQueryAutofillSuggestion() {
+-        return mRequest != null
++        return Build.VERSION.SDK_INT >= VERSION_CODES.O
++                && mRequest != null
+                 && mRequest.getFocusField() != null
+                 && !getAutofillManagerWrapper().isAutofillInputUiShowing();
+     }
+@@ -286,6 +292,7 @@
+     }
+ 
+     public void queryAutofillSuggestion() {
++        if (Build.VERSION.SDK_INT < VERSION_CODES.O) return;
+         if (shouldQueryAutofillSuggestion()) {
+             FocusField focusField = mRequest.getFocusField();
+             @Nullable Rect clampedBounds = clampToVisibleBounds(focusField.absBound);
+@@ -344,6 +351,7 @@
+      * @param hasServerPrediction whether the server prediction arrived.
+      */
+     @CalledByNative
++    @RequiresApi(VERSION_CODES.O)
+     public void startAutofillSession(
+             FormData formData,
+             int focus,
+@@ -414,6 +422,7 @@
+      * @param height the boundary of focus field.
+      */
+     @CalledByNative
++    @RequiresApi(VERSION_CODES.O)
+     public void onFormFieldDidChange(int index, float x, float y, float width, float height) {
+         // Check index inside short value?
+         if (mRequest == null) return;
+@@ -452,6 +461,7 @@
+      * @param indices the indices of the fields with visibility changes.
+      */
+     @CalledByNative
++    @RequiresApi(VERSION_CODES.O)
+     private void onFormFieldVisibilitiesDidChange(int[] indices) {
+         if (mRequest == null || indices.length == 0) return;
+ 
+@@ -468,6 +478,7 @@
+         AutofillProviderJni.get().init(this, webContents);
+     }
+ 
++    @RequiresApi(VERSION_CODES.O)
+     private boolean isDatalistField(int index) {
+         assert index <= Short.MAX_VALUE;
+         FormFieldData field = mRequest.getField((short) index);
+@@ -480,6 +491,7 @@
+     // Android Autofill UI (shown by Android).
+     // On submit and on autofill a `ValueChanged` event is still sent to the Android Autofill
+     // service.
++    @RequiresApi(VERSION_CODES.O)
+     private void notifyVirtualValueChanged(int index, boolean forceNotify) {
+         if (!forceNotify && isDatalistField(index)) return;
+         AutofillValue autofillValue = mRequest.getFieldNewValue(index);
+@@ -489,6 +501,7 @@
+                         mContainerView, mRequest.getFieldVirtualId((short) index), autofillValue);
+     }
+ 
++    @RequiresApi(VERSION_CODES.O)
+     private void notifyVirtualViewVisibilityChanged(int index, boolean isVisible) {
+         if (isDatalistField(index)) return;
+         getAutofillManagerWrapper()
+@@ -505,6 +518,7 @@
+                 .showAutofillDialog(parent, mRequest.getFieldVirtualId((short) index));
+     }
+ 
++    @RequiresApi(VERSION_CODES.O)
+     private void notifyVirtualViewEntered(View parent, int index, Rect absBounds) {
+         // Refer to notifyVirtualValueChanged() for the reason of the datalist's special handling.
+         if (isDatalistField(index)) return;
+@@ -517,6 +531,7 @@
+                         parent, mRequest.getFieldVirtualId((short) index), clampedBounds);
+     }
+ 
++    @RequiresApi(VERSION_CODES.O)
+     private void notifyVirtualViewExited(View parent, int index) {
+         // Refer to notifyVirtualValueChanged() for the reason of the datalist's special handling.
+         if (isDatalistField(index)) return;
+@@ -531,6 +546,7 @@
+      *     SubmissionSource.java
+      */
+     @CalledByNative
++    @RequiresApi(VERSION_CODES.O)
+     public void onFormSubmitted(int submissionSource) {
+         // The changes could be missing, like those made by Javascript, we'd better to notify
+         // AutofillManager current values. also see crbug.com/353001 and crbug.com/732856.
+@@ -551,6 +567,7 @@
+      * @param height the boundary of focus field.
+      */
+     @CalledByNative
++    @RequiresApi(VERSION_CODES.O)
+     public void onFocusChanged(
+             boolean focusOnForm, int focusField, float x, float y, float width, float height) {
+         onFocusChangedImpl(
+@@ -569,6 +586,7 @@
+         }
+     }
+ 
++    @RequiresApi(VERSION_CODES.O)
+     private void notifyViewExitBeforeDestroyRequest() {
+         if (mRequest == null) return;
+         FocusField focusField = mRequest.getFocusField();
+@@ -577,6 +595,7 @@
+         mRequest.setFocusField(null);
+     }
+ 
++    @RequiresApi(VERSION_CODES.O)
+     private void onFocusChangedImpl(
+             boolean focusOnForm,
+             int focusField,
+@@ -829,6 +848,7 @@
+     }
+ 
+     @CalledByNative
++    @RequiresApi(VERSION_CODES.O)
+     protected void onDidAutofillForm() {
+         // The changes were caused by the autofill service autofill form,
+         // notified it about the result.
+@@ -836,6 +856,7 @@
+     }
+ 
+     @CalledByNative
++    @RequiresApi(VERSION_CODES.O)
+     private void onServerPredictionsAvailable() {
+         if (mRequest == null) return;
+         mRequest.onServerPredictionsAvailable();
+@@ -843,6 +864,7 @@
+         mAutofillUMA.onServerTypeAvailable(mRequest.getForm(), /* afterSessionStarted= */ true);
+     }
+ 
++    @RequiresApi(VERSION_CODES.O)
+     private void forceNotifyFormValues() {
+         if (mRequest == null) return;
+         for (int i = 0; i < mRequest.getFieldCount(); ++i) {
+diff --git a/components/android_autofill/browser/java/src/org/chromium/components/autofill_public/ViewType.java b/components/android_autofill/browser/java/src/org/chromium/components/autofill_public/ViewType.java
+--- a/components/android_autofill/browser/java/src/org/chromium/components/autofill_public/ViewType.java
++++ b/components/android_autofill/browser/java/src/org/chromium/components/autofill_public/ViewType.java
+@@ -38,6 +38,7 @@
+     public static final Parcelable.Creator<ViewType> CREATOR =
+             new Parcelable.Creator<>() {
+                 @Override
++                @RequiresApi(android.os.Build.VERSION_CODES.O)
+                 public ViewType createFromParcel(Parcel in) {
+                     return new ViewType(in);
+                 }
+diff --git a/components/download/internal/common/android/java/src/org/chromium/components/download/DownloadCollectionBridge.java b/components/download/internal/common/android/java/src/org/chromium/components/download/DownloadCollectionBridge.java
+--- a/components/download/internal/common/android/java/src/org/chromium/components/download/DownloadCollectionBridge.java
++++ b/components/download/internal/common/android/java/src/org/chromium/components/download/DownloadCollectionBridge.java
+@@ -11,6 +11,7 @@
+ import android.content.ContentValues;
+ import android.database.Cursor;
+ import android.net.Uri;
++import android.os.Build;
+ import android.os.ParcelFileDescriptor;
+ import android.provider.BaseColumns;
+ import android.provider.MediaStore;
+@@ -19,6 +20,8 @@
+ import android.text.TextUtils;
+ import android.text.format.DateUtils;
+ 
++import androidx.annotation.RequiresApi;
++
+ import org.jni_zero.CalledByNative;
+ import org.jni_zero.JNINamespace;
+ import org.jni_zero.JniType;
+@@ -309,6 +312,7 @@
+      * @param referrer Referrer of the download.
+      * @return Uri created for the pending session, or null if failed.
+      */
++    @RequiresApi(Build.VERSION_CODES.Q)
+     private static @Nullable Uri createPendingSessionInternal(
+             final String fileName,
+             final String mimeType,
+@@ -334,6 +338,7 @@
+      * @param referrer Referrer of the download.
+      * @return PendingParams needed for creating the PendingSession.
+      */
++    @RequiresApi(Build.VERSION_CODES.Q)
+     private static PendingParams createPendingParams(
+             final String fileName,
+             final String mimeType,
+diff --git a/components/embedder_support/android/java/src/org/chromium/components/embedder_support/virtual_structure/PageContentProtoViewStructureBuilder.java b/components/embedder_support/android/java/src/org/chromium/components/embedder_support/virtual_structure/PageContentProtoViewStructureBuilder.java
+--- a/components/embedder_support/android/java/src/org/chromium/components/embedder_support/virtual_structure/PageContentProtoViewStructureBuilder.java
++++ b/components/embedder_support/android/java/src/org/chromium/components/embedder_support/virtual_structure/PageContentProtoViewStructureBuilder.java
+@@ -5,6 +5,7 @@
+ package org.chromium.components.embedder_support.virtual_structure;
+ 
+ import android.app.assist.AssistStructure.ViewNode;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.view.ViewStructure;
+ 
+@@ -178,8 +179,10 @@
+                 var attributeType = contentAttributes.getAttributeType();
+                 var className = getClassNameForAttributeType(attributeType);
+                 var tagName = getTagNameForAttributeType(attributeType);
+-                var htmlInfoBuilder = node.newHtmlInfoBuilder(tagName);
+-                node.setHtmlInfo(htmlInfoBuilder.build());
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++                    var htmlInfoBuilder = node.newHtmlInfoBuilder(tagName);
++                    node.setHtmlInfo(htmlInfoBuilder.build());
++                }
+                 node.setClassName(className);
+             }
+ 
+diff --git a/components/image_fetcher/android/java/src/org/chromium/components/image_fetcher/CachedImageFetcher.java b/components/image_fetcher/android/java/src/org/chromium/components/image_fetcher/CachedImageFetcher.java
+--- a/components/image_fetcher/android/java/src/org/chromium/components/image_fetcher/CachedImageFetcher.java
++++ b/components/image_fetcher/android/java/src/org/chromium/components/image_fetcher/CachedImageFetcher.java
+@@ -5,9 +5,12 @@
+ package org.chromium.components.image_fetcher;
+ 
+ import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
+ import android.graphics.ImageDecoder;
+ import android.graphics.ImageDecoder.OnHeaderDecodedListener;
++import android.os.Build;
+ 
++import androidx.annotation.RequiresApi;
+ import androidx.annotation.VisibleForTesting;
+ 
+ import org.chromium.base.Callback;
+@@ -29,6 +32,7 @@
+     private static final String TAG = "CachedImageFetcher";
+ 
+     static class ImageLoader {
++        @RequiresApi(Build.VERSION_CODES.P)
+         private static OnHeaderDecodedListener createResizeListener(
+                 int targetWidth, int targetHeight) {
+             return (decoder, info, source) ->
+@@ -50,9 +54,17 @@
+             File file = new File(filePath);
+             if (!file.exists()) return null;
+             try {
+-                return ImageDecoder.decodeBitmap(
+-                        ImageDecoder.createSource(file),
+-                        createResizeListener(targetWidth, targetHeight));
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++                    return ImageDecoder.decodeBitmap(
++                            ImageDecoder.createSource(file),
++                            createResizeListener(targetWidth, targetHeight));
++                }
++                // ImageDecoder requires API 28; fall back to BitmapFactory and the same
++                // resize rules configureDecoderForResize() mirrors.
++                Bitmap bitmap = BitmapFactory.decodeFile(filePath);
++                return bitmap == null
++                        ? null
++                        : ImageFetcher.resizeImage(bitmap, targetWidth, targetHeight);
+             } catch (IOException | OutOfMemoryError e) {
+                 Log.w(TAG, "Failed to decode: %s", filePath, e);
+                 return null;
+diff --git a/components/image_fetcher/android/java/src/org/chromium/components/image_fetcher/ImageFetcher.java b/components/image_fetcher/android/java/src/org/chromium/components/image_fetcher/ImageFetcher.java
+--- a/components/image_fetcher/android/java/src/org/chromium/components/image_fetcher/ImageFetcher.java
++++ b/components/image_fetcher/android/java/src/org/chromium/components/image_fetcher/ImageFetcher.java
+@@ -10,6 +10,7 @@
+ import android.media.ThumbnailUtils;
+ import android.util.Size;
+ 
++import androidx.annotation.RequiresApi;
+ import androidx.annotation.VisibleForTesting;
+ 
+ import org.chromium.base.Callback;
+@@ -471,6 +472,7 @@
+      * @param targetWidth The desired width in pixels, or {@code <= 0} to skip resizing.
+      * @param targetHeight The desired height in pixels, or {@code <= 0} to skip resizing.
+      */
++    @RequiresApi(android.os.Build.VERSION_CODES.P)
+     static void configureDecoderForResize(
+             ImageDecoder decoder, ImageDecoder.ImageInfo info, int targetWidth, int targetHeight) {
+         // Force software-backed bitmaps; hardware bitmaps fail on software Canvas draws and pixel
+diff --git a/components/webapps/browser/android/java/src/org/chromium/components/webapps/WebappsIconUtils.java b/components/webapps/browser/android/java/src/org/chromium/components/webapps/WebappsIconUtils.java
+--- a/components/webapps/browser/android/java/src/org/chromium/components/webapps/WebappsIconUtils.java
++++ b/components/webapps/browser/android/java/src/org/chromium/components/webapps/WebappsIconUtils.java
+@@ -74,7 +74,10 @@
+     @CalledByNative
+     public static Bitmap generateAdaptiveIconBitmap(Bitmap bitmap) {
+         Bitmap padded = createHomeScreenIconFromWebIcon(bitmap, true);
+-        Icon adaptiveIcon = (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O ? Icon.createWithAdaptiveBitmap(padded) : Icon.createWithBitmap(padded));
++        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) {
++            return padded;
++        }
++        Icon adaptiveIcon = Icon.createWithAdaptiveBitmap(padded);
+         AdaptiveIconDrawable adaptiveIconDrawable =
+                 (AdaptiveIconDrawable)
+                         adaptiveIcon.loadDrawable(ContextUtils.getApplicationContext());
+diff --git a/components/webapps/browser/android/java/src/org/chromium/components/webapps/WebappsUtils.java b/components/webapps/browser/android/java/src/org/chromium/components/webapps/WebappsUtils.java
+--- a/components/webapps/browser/android/java/src/org/chromium/components/webapps/WebappsUtils.java
++++ b/components/webapps/browser/android/java/src/org/chromium/components/webapps/WebappsUtils.java
+@@ -88,7 +88,7 @@
+      */
+     public static void addShortcutToHomescreen(
+             String id, String title, Bitmap icon, boolean isIconAdaptive, Intent shortcutIntent) {
+-        if (isRequestPinShortcutSupported()) {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isRequestPinShortcutSupported()) {
+             addShortcutWithShortcutManager(id, title, icon, isIconAdaptive, shortcutIntent);
+             return;
+         }
+diff --git a/content/public/android/java/src/org/chromium/content/browser/accessibility/WebContentsAccessibilityImpl.java b/content/public/android/java/src/org/chromium/content/browser/accessibility/WebContentsAccessibilityImpl.java
+--- a/content/public/android/java/src/org/chromium/content/browser/accessibility/WebContentsAccessibilityImpl.java
++++ b/content/public/android/java/src/org/chromium/content/browser/accessibility/WebContentsAccessibilityImpl.java
+@@ -369,6 +369,7 @@
+      * resume.
+      */
+     @VisibleForTesting
++    @RequiresApi(Build.VERSION_CODES.O)
+     static boolean hasEnabledAutofillServices(AutofillManager autofillManager) {
+         Application application = getApplication();
+         if (application == null || !ContentFeatureList.sClankStartupOptimizations.isEnabled()) {
+@@ -620,7 +621,7 @@
+         // If the AXTree is not provided, native is initialized lazily, when node provider is
+         // actually requested.
+ 
+-        if (!BuildConfig.IS_FOR_TEST) {
++        if (!BuildConfig.IS_FOR_TEST && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+             // The system service call for AutofillManager can timeout and throws an Exception.
+             // This is treated differently in each version of Android, so we must catch a
+             // generic Exception. (refer to crbug.com/1186406 or AutofillManagerWrapper ctor).
+diff --git a/content/public/android/java/src/org/chromium/content/browser/selection/SelectionPopupControllerImpl.java b/content/public/android/java/src/org/chromium/content/browser/selection/SelectionPopupControllerImpl.java
+--- a/content/public/android/java/src/org/chromium/content/browser/selection/SelectionPopupControllerImpl.java
++++ b/content/public/android/java/src/org/chromium/content/browser/selection/SelectionPopupControllerImpl.java
+@@ -619,7 +619,8 @@
+         if (hasSelection()) {
+             mRenderFrameHost = renderFrameHost;
+ 
+-            if (mSmartSelectionEventProcessor != null) {
++            if (mSmartSelectionEventProcessor != null
++                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                 switch (sourceType) {
+                     case MenuSourceType.ADJUST_SELECTION:
+                         mSmartSelectionEventProcessor.onSelectionModified(
+@@ -1376,6 +1377,7 @@
+         return true;
+     }
+ 
++    @RequiresApi(Build.VERSION_CODES.O)
+     private boolean handleRemoteAction(RemoteAction action) {
+         try {
+             ActivityOptions options = ActivityOptions.makeBasic();
+@@ -1931,7 +1933,8 @@
+     /* package */ void onSelectionChanged(String text) {
+         final boolean unSelected = TextUtils.isEmpty(text) && hasSelection();
+         if (unSelected || mIsProcessingSelectAll) {
+-            if (mSmartSelectionEventProcessor != null) {
++            if (mSmartSelectionEventProcessor != null
++                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                 mSmartSelectionEventProcessor.onSelectionAction(
+                         mLastSelectedText,
+                         mLastSelectionOffset,
+@@ -2150,7 +2153,8 @@
+             // We won't do expansion here, however, we want to 1) for starting a new logging
+             // session, log non selection expansion event to match the behavior of expansion case.
+             // 2) log selection handle dragging triggered selection change.
+-            if (mSmartSelectionEventProcessor != null) {
++            if (mSmartSelectionEventProcessor != null
++                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                 mSmartSelectionEventProcessor.onSelectionModified(
+                         mLastSelectedText, mLastSelectionOffset, mClassificationResult);
+             }
+diff --git a/content/public/android/java/src/org/chromium/content/browser/selection/SmartSelectionProvider.java b/content/public/android/java/src/org/chromium/content/browser/selection/SmartSelectionProvider.java
+--- a/content/public/android/java/src/org/chromium/content/browser/selection/SmartSelectionProvider.java
++++ b/content/public/android/java/src/org/chromium/content/browser/selection/SmartSelectionProvider.java
+@@ -183,7 +183,7 @@
+         if (context == null) {
+             return null;
+         }
+-        if (mSelectionEventProcessor == null) {
++        if (mSelectionEventProcessor == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+             return getTextClassifier();
+         }
+         TextClassifier textClassifierSession = mSelectionEventProcessor.getTextClassifierSession();
+diff --git a/content/public/android/java/src/org/chromium/content/common/SurfaceWrapper.java b/content/public/android/java/src/org/chromium/content/common/SurfaceWrapper.java
+--- a/content/public/android/java/src/org/chromium/content/common/SurfaceWrapper.java
++++ b/content/public/android/java/src/org/chromium/content/common/SurfaceWrapper.java
+@@ -117,7 +117,9 @@
+         } else {
+             // Ignore flags so that SurfaceControl won't call release().
+             assumeNonNull(mSurfaceControl);
+-            mSurfaceControl.writeToParcel(out, 0);
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                mSurfaceControl.writeToParcel(out, 0);
++            }
+         }
+     }
+ 
+diff --git a/media/base/android/java/src/org/chromium/media/MediaDrmBridge.java b/media/base/android/java/src/org/chromium/media/MediaDrmBridge.java
+--- a/media/base/android/java/src/org/chromium/media/MediaDrmBridge.java
++++ b/media/base/android/java/src/org/chromium/media/MediaDrmBridge.java
+@@ -11,6 +11,8 @@
+ import android.media.MediaDrm;
+ import android.os.Build;
+ 
++import androidx.annotation.RequiresApi;
++
+ import org.jni_zero.CalledByNative;
+ import org.jni_zero.CalledByNativeForTesting;
+ import org.jni_zero.JNINamespace;
+@@ -541,13 +543,24 @@
+     }
+ 
+     private void registerListeners() {
+-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return;
+         assert mMediaDrm != null;
+-        Executor listenerExecutor = this::postToTaskRunner;
+-        mMediaDrm.setOnEventListener(listenerExecutor, new EventListener());
+-        mMediaDrm.setOnExpirationUpdateListener(listenerExecutor, new ExpirationUpdateListener());
+-        mMediaDrm.setOnKeyStatusChangeListener(listenerExecutor, new KeyStatusChangeListener());
+-        mMediaDrm.setOnSessionLostStateListener(listenerExecutor, new SessionLostStateListener());
++        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
++            Executor listenerExecutor = this::postToTaskRunner;
++            mMediaDrm.setOnEventListener(listenerExecutor, new EventListener());
++            mMediaDrm.setOnExpirationUpdateListener(
++                    listenerExecutor, new ExpirationUpdateListener());
++            mMediaDrm.setOnKeyStatusChangeListener(
++                    listenerExecutor, new KeyStatusChangeListener());
++            mMediaDrm.setOnSessionLostStateListener(
++                    listenerExecutor, new SessionLostStateListener());
++        } else {
++            // Handler versions exist since API 23; session-lost has no pre-29 form.
++            android.os.Handler handler =
++                    new android.os.Handler(android.os.Looper.getMainLooper());
++            mMediaDrm.setOnEventListener(new EventListener(), handler);
++            mMediaDrm.setOnExpirationUpdateListener(new ExpirationUpdateListener(), handler);
++            mMediaDrm.setOnKeyStatusChangeListener(new KeyStatusChangeListener(), handler);
++        }
+     }
+ 
+     /**
+@@ -1806,6 +1819,7 @@
+     // TODO(b/263310318): Add tests using setPropertyStringForTesting("drmErrorTest", "lostState")
+     // which triggers this onSessionLostState for ClearKey. Android's ClearKey is not currently used
+     // as we use AesDecryptor, so implement tests once we make the switch to Android's ClearKey.
++    @RequiresApi(Build.VERSION_CODES.Q)
+     private class SessionLostStateListener implements MediaDrm.OnSessionLostStateListener {
+ 
+         @Override
+diff --git a/media/capture/video/android/java/src/org/chromium/media/VideoCaptureCamera2.java b/media/capture/video/android/java/src/org/chromium/media/VideoCaptureCamera2.java
+--- a/media/capture/video/android/java/src/org/chromium/media/VideoCaptureCamera2.java
++++ b/media/capture/video/android/java/src/org/chromium/media/VideoCaptureCamera2.java
+@@ -236,7 +236,8 @@
+                     dataSpace = image.getDataSpace();
+                 }
+ 
+-                if (mUseHardwareBuffers) {
++                // mUseHardwareBuffers is only set on API 29+; guard explicitly for lint.
++                if (mUseHardwareBuffers && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                     try (HardwareBuffer hardwareBuffer = image.getHardwareBuffer()) {
+                         if (hardwareBuffer == null) {
+                             onError(
+@@ -1203,7 +1204,7 @@
+                 TraceEvent.scoped("VideoCaptureCamera2.createPreviewObjectsAndStartPreview")) {
+             // Create an ImageReader and plug a thread looper into it to have
+             // readback take place on its own thread.
+-            if (mUseHardwareBuffers) {
++            if (mUseHardwareBuffers && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                 mImageReader =
+                         ImageReader.newInstance(
+                                 mCaptureFormat.getWidth(),
+diff --git a/ui/android/java/src/org/chromium/ui/base/ClipboardImpl.java b/ui/android/java/src/org/chromium/ui/base/ClipboardImpl.java
+--- a/ui/android/java/src/org/chromium/ui/base/ClipboardImpl.java
++++ b/ui/android/java/src/org/chromium/ui/base/ClipboardImpl.java
+@@ -25,6 +25,7 @@
+ import android.view.textclassifier.TextClassifier;
+ import android.view.textclassifier.TextLinks;
+ 
++import androidx.annotation.RequiresApi;
+ import androidx.annotation.StringRes;
+ import androidx.annotation.VisibleForTesting;
+ 
+@@ -503,11 +504,18 @@
+     }
+ 
+     private static Bitmap decodeBitmap(ContentResolver cr, Uri uri) throws IOException {
+-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
+-            try (java.io.InputStream in = cr.openInputStream(uri)) {
+-                return android.graphics.BitmapFactory.decodeStream(in);
+-            }
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++            return decodeBitmapWithImageDecoder(cr, uri);
++        }
++        // ImageDecoder requires API 28.
++        try (java.io.InputStream in = cr.openInputStream(uri)) {
++            return android.graphics.BitmapFactory.decodeStream(in);
+         }
++    }
++
++    @RequiresApi(Build.VERSION_CODES.P)
++    private static Bitmap decodeBitmapWithImageDecoder(ContentResolver cr, Uri uri)
++            throws IOException {
+         return ImageDecoder.decodeBitmap(
+                 ImageDecoder.createSource(cr, uri),
+                 (decoder, info, source) -> decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE));

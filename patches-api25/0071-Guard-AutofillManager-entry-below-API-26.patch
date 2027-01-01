@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 17:55:00 +0900
+Subject: [PATCH 71/71] Guard AutofillManager entry below API 26
+
+AutofillManager was added in API 26; querying availability
+crashed on Android 7.1. Report not-available below O.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/AutofillClientProviderUtils.java b/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/AutofillClientProviderUtils.java
+--- a/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/AutofillClientProviderUtils.java
++++ b/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/AutofillClientProviderUtils.java
+@@ -155,6 +155,10 @@
+     }
+ 
+     private static SystemAutofillAvailability querySystemAutofillAvailability() {
++        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) {
++            return new SystemAutofillAvailability(
++                    AndroidAutofillAvailabilityStatus.ANDROID_AUTOFILL_MANAGER_NOT_AVAILABLE, null);
++        }
+         AutofillManager manager =
+                 ContextUtils.getApplicationContext().getSystemService(AutofillManager.class);
+         if (manager == null) {
+@@ -201,6 +205,9 @@
+                                 Pref.AUTOFILL_THIRD_PARTY_PACKAGE_USED_FOR_PLATFORM_AUTOFILL));
+         assert currentlyUsesPlatformAutofill || hasUsedPlatformAutofillBefore
+                 : "With Chrome as Autofill provider, saving the Autofill service makes no sense!";
++        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) {
++            return;
++        }
+         final @Nullable String autofillServicePackage =
+                 getAutofillServicePackage(
+                         ContextUtils.getApplicationContext()

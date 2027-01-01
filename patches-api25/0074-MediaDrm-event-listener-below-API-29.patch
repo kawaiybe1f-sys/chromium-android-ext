@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 19:58:00 +0900
+Subject: [PATCH 74/74] MediaDrm event listener without Handler below API 29
+
+setOnEventListener(listener, handler) is API 29; the plain form is
+API 18. Expiration/key-status Handler forms are API 23.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/media/base/android/java/src/org/chromium/media/MediaDrmBridge.java b/media/base/android/java/src/org/chromium/media/MediaDrmBridge.java
+--- a/media/base/android/java/src/org/chromium/media/MediaDrmBridge.java
++++ b/media/base/android/java/src/org/chromium/media/MediaDrmBridge.java
+@@ -557,7 +557,7 @@
+             // Handler versions exist since API 23; session-lost has no pre-29 form.
+             android.os.Handler handler =
+                     new android.os.Handler(android.os.Looper.getMainLooper());
+-            mMediaDrm.setOnEventListener(new EventListener(), handler);
++            mMediaDrm.setOnEventListener(new EventListener());
+             mMediaDrm.setOnExpirationUpdateListener(new ExpirationUpdateListener(), handler);
+             mMediaDrm.setOnKeyStatusChangeListener(new KeyStatusChangeListener(), handler);
+         }

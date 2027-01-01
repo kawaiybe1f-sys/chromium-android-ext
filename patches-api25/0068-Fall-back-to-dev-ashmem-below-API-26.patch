@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 15:20:00 +0900
+Subject: [PATCH 68/68] Fall back to /dev/ashmem below API 26
+
+ASharedMemory_create was added in API 26. InitAshmemFuncs dlsym'd
+it unconditionally and SharedMemoryRegionCreate called the null
+pointer, crashing after first draw on Android 7.1 (identified
+from tombstone return address). Use /dev/ashmem ioctls below
+API 26; API 26+ unchanged.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/base/android/linker/ashmem.cc b/base/android/linker/ashmem.cc
+--- a/base/android/linker/ashmem.cc
++++ b/base/android/linker/ashmem.cc
+@@ -218,6 +218,27 @@
+   return prot;
+ }
+ 
++// Fallback for API < 26, where ASharedMemory_create does not exist.
++int AshmemCreateRegion(const char* name, size_t size) {
++  int fd = open(ASHMEM_DEVICE, O_RDWR | O_CLOEXEC);
++  if (fd < 0) {
++    return fd;
++  }
++  if (name && ioctl(fd, ASHMEM_SET_NAME, name) < 0) {
++    close(fd);
++    return -1;
++  }
++  if (ioctl(fd, ASHMEM_SET_SIZE, size) < 0) {
++    close(fd);
++    return -1;
++  }
++  return fd;
++}
++
++int AshmemSetProtRegion(int fd, int prot) {
++  return ioctl(fd, ASHMEM_SET_PROT_MASK, prot);
++}
++
+ void InitAshmemFuncs() {
+   ASharedMemoryFuncs* funcs = &s_ashmem_funcs;
+   /*
+@@ -233,13 +254,16 @@
+   if (VendorApiLevel() >= 202604) {
+     funcs->create = &MemfdCreateRegion;
+     funcs->setProt = &MemfdSetProtRegion;
+-  } else {
++  } else if (__builtin_available(android 26, *)) {
+     /* Leaked intentionally! */
+     void* lib = dlopen("libandroid.so", RTLD_NOW);
+     funcs->create = reinterpret_cast<ASharedMemory_createFunc>(
+         dlsym(lib, "ASharedMemory_create"));
+     funcs->setProt = reinterpret_cast<ASharedMemory_setProtFunc>(
+         dlsym(lib, "ASharedMemory_setProt"));
++  } else {
++    funcs->create = &AshmemCreateRegion;
++    funcs->setProt = &AshmemSetProtRegion;
+   }
+ }
+ 

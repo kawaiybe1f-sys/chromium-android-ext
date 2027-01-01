@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 00:40:00 +0900
+Subject: [PATCH] Turn off OomIntervention by default
+
+On low-end devices OomIntervention disposes of the V8 contexts of the visible
+page and pauses it once the private footprint of the renderer passes 14% of
+RAM (about 129 MB with 924 MB of RAM). Heavy pages can then stop for good
+without a crash. Devices above the low-end limit never ran it.
+
+Turn it on again with --enable-features=OomIntervention.
+---
+diff --git a/chrome/common/chrome_features.cc b/chrome/common/chrome_features.cc
+index 0b09e839b..46e14855a 100644
+--- a/chrome/common/chrome_features.cc
++++ b/chrome/common/chrome_features.cc
+@@ -1571,7 +1571,10 @@ BASE_FEATURE(kOnConnectNative, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ // Enables or disables the OOM intervention.
+-BASE_FEATURE(kOomIntervention, base::FEATURE_ENABLED_BY_DEFAULT);
++// Off by default in this build. On devices with 1 GB of RAM or less it disposes
++// of the V8 contexts of a page that is still in use, which stops the page for
++// good. Turn it on with --enable-features=OomIntervention.
++BASE_FEATURE(kOomIntervention, base::FEATURE_DISABLED_BY_DEFAULT);
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN)

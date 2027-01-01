@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@muse.dev>
+Date: Thu, 31 Dec 2026 15:34:00 +0900
+Subject: [PATCH] Use TextureView for extension popup below API 26
+
+SurfaceView inside PopupWindow cannot add its window on 7.1.
+---
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/extensions/ExtensionActionPopup.java
+@@ -132,9 +132,10 @@
+                     }
+                 };
+ 
+-        mThinWebView =
+-                ThinWebViewFactory.create(
+-                        activity, new ThinWebViewConstraints(), mPopupWindowAndroid);
++        ThinWebViewConstraints constraints = new ThinWebViewConstraints();
++        // Below API 26 a SurfaceView inside a PopupWindow cannot add its window.
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) constraints.supportsOpacity = true;
++        mThinWebView = ThinWebViewFactory.create(activity, constraints, mPopupWindowAndroid);
+ 
+         if (contextMenuPopulatorFactory != null) {
+             ThinWebViewContextMenuItemDelegate itemDelegate =

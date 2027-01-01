@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@muse.dev>
+Date: Thu, 31 Dec 2026 01:10:00 +0900
+Subject: [PATCH] Video and audio fallback below API 26
+
+AAudio is API 26; below that use OpenSLES. MediaCodec surface
+needs ImageReader (API 26); below that fail clear-content init
+so the software decoder is tried.
+---
+diff --git a/media/audio/android/audio_manager_android.cc b/media/audio/android/audio_manager_android.cc
+--- a/media/audio/android/audio_manager_android.cc
++++ b/media/audio/android/audio_manager_android.cc
+@@ -353,10 +353,16 @@
+ }
+ 
+ bool UseAAudioOutput() {
+-  return base::FeatureList::IsEnabled(features::kUseAAudioDriver);
++  return base::android::android_info::sdk_int() >=
++             base::android::android_info::SDK_VERSION_OREO &&
++         base::FeatureList::IsEnabled(features::kUseAAudioDriver);
+ }
+ 
+ bool UseAAudioInput() {
++  if (base::android::android_info::sdk_int() <
++      base::android::android_info::SDK_VERSION_OREO) {
++    return false;
++  }
+   if (!base::FeatureList::IsEnabled(features::kUseAAudioInput)) {
+     return false;
+   }
+                          channel_layout_config, sample_rate, frames_per_buffer,
+diff --git a/media/gpu/android/media_codec_video_decoder.cc b/media/gpu/android/media_codec_video_decoder.cc
+diff --git a/media/gpu/android/media_codec_video_decoder.cc b/media/gpu/android/media_codec_video_decoder.cc
+--- a/media/gpu/android/media_codec_video_decoder.cc
++++ b/media/gpu/android/media_codec_video_decoder.cc
+@@ -363,6 +363,16 @@
+            << " MCVD with config: " << config.AsHumanReadableString()
+            << ", cdm_context = " << cdm_context;
+ 
++  // Below API 26 there is no ImageReader surface; fail so the software
++  // decoder is tried instead of decoding into an empty surface.
++  if (base::android::android_info::sdk_int() <
++          base::android::android_info::SDK_VERSION_OREO &&
++      !config.is_encrypted()) {
++    base::BindPostTaskToCurrentDefault(std::move(init_cb))
++        .Run(DecoderStatus::Codes::kUnsupportedConfig);
++    return;
++  }
++
+   if (!config.IsValidConfig()) {
+     MEDIA_LOG(INFO, media_log_) << "Video configuration is not valid: "
+                                 << config.AsHumanReadableString();

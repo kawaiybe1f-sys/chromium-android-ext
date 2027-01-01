@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 19:55:00 +0900
+Subject: [PATCH 47/47] Guard more API 26-29 calls found by lint
+
+Second lint NewApi run at minSdk 25: NotificationChannel importance
+and RemoteAction and ListFormatter (API 26),
+View.setAccessibilityHeading (API 28), PopupWindow.setTouchModal
+(API 29), and java.time.Duration.toMillis without desugaring.
+Guard each with SDK_INT or compute the value directly.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/chrome/browser/actor/android/java/src/org/chromium/chrome/browser/actor/ActorUtils.java b/chrome/browser/actor/android/java/src/org/chromium/chrome/browser/actor/ActorUtils.java
+--- a/chrome/browser/actor/android/java/src/org/chromium/chrome/browser/actor/ActorUtils.java
++++ b/chrome/browser/actor/android/java/src/org/chromium/chrome/browser/actor/ActorUtils.java
+@@ -5,6 +5,7 @@
+ package org.chromium.chrome.browser.actor;
+ 
+ import android.app.Activity;
++import android.os.Build;
+ import android.app.NotificationChannel;
+ import android.app.NotificationManager;
+ import android.os.Build.VERSION;
+@@ -180,7 +181,9 @@
+             @Nullable NotificationChannel channel) {
+         // IMPORTANCE_NONE indicates the user specifically disabled the Actor notification channel
+         // in Chrome/Android notification settings even though app-wide notifications are enabled.
+-        if (channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
++                && channel != null
++                && channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+             return ActorMetrics.ActorNotificationPermissionState.CHANNEL_DISABLED;
+         }
+         return ActorMetrics.ActorNotificationPermissionState.ENABLED;
+diff --git a/chrome/browser/actor/android/java/src/org/chromium/chrome/browser/actor/pip/ActorPictureInPictureController.java b/chrome/browser/actor/android/java/src/org/chromium/chrome/browser/actor/pip/ActorPictureInPictureController.java
+--- a/chrome/browser/actor/android/java/src/org/chromium/chrome/browser/actor/pip/ActorPictureInPictureController.java
++++ b/chrome/browser/actor/android/java/src/org/chromium/chrome/browser/actor/pip/ActorPictureInPictureController.java
+@@ -6,6 +6,7 @@
+ import static org.chromium.build.NullUtil.assumeNonNull;
+ 
+ import android.app.PendingIntent;
++import android.os.Build;
+ import android.app.RemoteAction;
+ import android.content.Intent;
+ import android.content.res.Configuration;
+@@ -361,6 +362,7 @@
+                         intent,
+                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+ 
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null;
+         return new RemoteAction(
+                 Icon.createWithResource(mActivity, iconRes), text, text, pendingIntent);
+     }
+diff --git a/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/anchored_dialog/AnchoredDialogView.java b/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/anchored_dialog/AnchoredDialogView.java
+--- a/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/anchored_dialog/AnchoredDialogView.java
++++ b/chrome/browser/autofill/android/java/src/org/chromium/chrome/browser/autofill/anchored_dialog/AnchoredDialogView.java
+@@ -7,6 +7,7 @@
+ import static org.chromium.build.NullUtil.assertNonNull;
+ 
+ import android.content.Context;
++import android.os.Build;
+ import android.content.res.Resources;
+ import android.view.Gravity;
+ import android.view.LayoutInflater;
+@@ -43,7 +44,7 @@
+                 Resources resources = mContext.getResources();
+ 
+                 mPopup.setFocusable(true);
+-                mPopup.setTouchModal(false);
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) mPopup.setTouchModal(false);
+                 mPopup.setElevation(
+                         resources.getDimensionPixelSize(R.dimen.anchored_dialog_elevation));
+                 mPopup.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
+diff --git a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/account_menu/AccountMenuViewBinder.java b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/account_menu/AccountMenuViewBinder.java
+--- a/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/account_menu/AccountMenuViewBinder.java
++++ b/chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/account_menu/AccountMenuViewBinder.java
+@@ -5,6 +5,7 @@
+ package org.chromium.chrome.browser.toolbar.account_menu;
+ 
+ import android.content.Context;
++import android.os.Build;
+ import android.content.res.Resources;
+ import android.graphics.drawable.Drawable;
+ import android.text.TextUtils;
+@@ -215,7 +216,9 @@
+             String tierFullName) {
+         // TODO(crbug.com/576944682): Make the name a heading in the layouts after flag cleanup.
+         if (SigninFeatureMap.getInstance().isAiTierRingFollowupEnabled()) {
+-            nameView.setAccessibilityHeading(true);
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++                nameView.setAccessibilityHeading(true);
++            }
+         }
+         // Without the ring, the name reads its text.
+         nameView.setContentDescription(
+diff --git a/chrome/browser/ui/android/webid/internal/java/src/org/chromium/chrome/browser/ui/android/webid/AccountSelectionViewBinder.java b/chrome/browser/ui/android/webid/internal/java/src/org/chromium/chrome/browser/ui/android/webid/AccountSelectionViewBinder.java
+--- a/chrome/browser/ui/android/webid/internal/java/src/org/chromium/chrome/browser/ui/android/webid/AccountSelectionViewBinder.java
++++ b/chrome/browser/ui/android/webid/internal/java/src/org/chromium/chrome/browser/ui/android/webid/AccountSelectionViewBinder.java
+@@ -8,6 +8,7 @@
+ import static org.chromium.build.NullUtil.assumeNonNull;
+ 
+ import android.content.Context;
++import android.os.Build;
+ import android.content.res.ColorStateList;
+ import android.content.res.Resources;
+ import android.graphics.Bitmap;
+@@ -588,8 +589,13 @@
+                         break;
+                 }
+             }
+-            ListFormatter formatter = ListFormatter.getInstance(Locale.getDefault());
+-            String allFields = formatter.format(fieldStrings);
++            String allFields;
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++                allFields =
++                        ListFormatter.getInstance(Locale.getDefault()).format(fieldStrings);
++            } else {
++                allFields = String.join(", ", fieldStrings);
++            }
+ 
+             SpanApplier.SpanInfo privacyPolicySpan =
+                     createLink(
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/AccountManagedStatusFinder.java b/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/AccountManagedStatusFinder.java
+--- a/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/AccountManagedStatusFinder.java
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/AccountManagedStatusFinder.java
+@@ -58,7 +58,8 @@
+         mAsyncCallback = asyncCallback;
+ 
+         // Negative timeout is used as "no timeout" value.
+-        long timeoutForNative = timeout != null ? timeout.toMillis() : -1;
++        long timeoutForNative =
++                timeout != null ? timeout.getSeconds() * 1000 + timeout.getNano() / 1000000 : -1;
+         mNativeAccountManagedStatusFinder =
+                 AccountManagedStatusFinderJni.get()
+                         .createNativeObject(

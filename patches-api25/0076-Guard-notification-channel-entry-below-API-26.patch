@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Muse <noreply@muse.dev>
+Date: Wed, 30 Dec 2026 21:50:00 +0900
+Subject: [PATCH] Guard notification channel entry below API 26
+
+NotificationChannel is API 26; the lambda in TipsUtils crashed
+startup on Android 7.1. Cut at entry in TipsUtils and
+TracingNotificationManager.
+---
+diff --git a/chrome/browser/tips/android/java/src/org/chromium/chrome/browser/tips/TipsUtils.java b/chrome/browser/tips/android/java/src/org/chromium/chrome/browser/tips/TipsUtils.java
+--- a/chrome/browser/tips/android/java/src/org/chromium/chrome/browser/tips/TipsUtils.java
++++ b/chrome/browser/tips/android/java/src/org/chromium/chrome/browser/tips/TipsUtils.java
+@@ -542,6 +542,10 @@
+             callback.onResult(false);
+             return;
+         }
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            callback.onResult(true);
++            return;
++        }
+         BaseNotificationManagerProxyFactory.create()
+                 .getNotificationChannel(
+                         ChromeChannelDefinitions.ChannelId.TIPS_V2,
+@@ -563,6 +567,10 @@
+      * @param callback Callback to return true if the channel exists, false otherwise.
+      */
+     public static void isTipsChannelCreated(Callback<Boolean> callback) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            callback.onResult(false);
++            return;
++        }
+         BaseNotificationManagerProxyFactory.create()
+                 .getNotificationChannel(
+                         ChromeChannelDefinitions.ChannelId.TIPS_V2,
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tracing/TracingNotificationManager.java b/chrome/android/java/src/org/chromium/chrome/browser/tracing/TracingNotificationManager.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tracing/TracingNotificationManager.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tracing/TracingNotificationManager.java
+@@ -64,6 +64,10 @@
+     }
+ 
+     private static void notificationChannelEnabled(String channelId, Callback<Boolean> callback) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            callback.onResult(true);
++            return;
++        }
+         BaseNotificationManagerProxyFactory.create()
+                 .getNotificationChannel(
+                         channelId,
