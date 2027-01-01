@@ -1,0 +1,190 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 15:30:00 +0900
+Subject: [PATCH] Release SurfaceTexture video once when the context is lost
+
+On low-end devices Chromium drops all GPU contexts five seconds after it
+went to the background (CompositorDependenciesAndroid::
+DoLowEndBackgroundCleanup()). With a video frame of 0088 still alive, that
+crashed on the GPU thread, which lives in the browser process there.
+
+VideoSurfaceTextureImageBacking is a SharedImageBacking and an observer of
+SharedContextState. Both bases have OnContextLost(). Up to Chromium 139 the
+one of SharedImageBacking was not virtual, so the two were apart. Now it is,
+and the override that 0088 brought back serves both:
+1. SharedContextState::MarkContextLost() calls it as the observer. It
+   releases the codec buffer and sets context_state_ to null.
+2. ~SharedImageStub() calls SharedImageFactory::DestroyAllSharedImages(),
+   and that calls it again as the backing. It then uses the null
+   context_state_ to remove the observer once more.
+
+Observe the shared context in a helper object, as
+VideoImageReaderImageBacking does on newer versions, and leave
+SharedImageBacking::OnContextLost() alone. So the codec buffer is released
+once, and only when the shared context is lost, as in 139. Losing only the
+context of a client that reads the frame (WebGL, for example) doesn't release
+it any more.
+
+Nothing changes on API 26 and newer: this class is only made where
+TextureOwner::UseSurfaceTexture() is true, which is below API 26.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.cc b/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.cc
+index de6933906..b58b53db9 100644
+--- a/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.cc
+@@ -10,6 +10,7 @@
+ #include "base/check_op.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/threading/thread_checker.h"
+ #include "base/trace_event/trace_event.h"
+ #include "gpu/command_buffer/common/shared_image_usage.h"
+ #include "gpu/command_buffer/service/feature_info.h"
+@@ -37,43 +38,82 @@ GLuint CreatePlaceholderTexture() {
+ 
+ }  // namespace
+ 
++// Releases the codec buffer when the shared context is lost.
++//
++// This is not done by the backing, because SharedImageBacking has a virtual
++// OnContextLost() too. It is called once for each representation that loses its
++// context, which can be several times, and also when the context of a client is
++// lost while the shared context is not. One override would serve both.
++class VideoSurfaceTextureImageBacking::ContextLostObserverHelper
++    : public SharedContextState::ContextLostObserver {
++ public:
++  ContextLostObserverHelper(
++      scoped_refptr<SharedContextState> context_state,
++      scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii)
++      : context_state_(std::move(context_state)),
++        stream_texture_sii_(std::move(stream_texture_sii)) {
++    DCHECK(context_state_);
++    DCHECK(stream_texture_sii_);
++
++    context_state_->AddContextLostObserver(this);
++  }
++
++  ContextLostObserverHelper(const ContextLostObserverHelper&) = delete;
++  ContextLostObserverHelper& operator=(const ContextLostObserverHelper&) =
++      delete;
++
++  ~ContextLostObserverHelper() override {
++    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++
++    if (context_state_) {
++      context_state_->RemoveContextLostObserver(this);
++    }
++    context_state_.reset();
++    stream_texture_sii_->ReleaseResources();
++  }
++
++  // SharedContextState::ContextLostObserver implementation.
++  void OnContextLost() override {
++    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++
++    // We release codec buffers when shared image context is lost. This is
++    // because texture owner's texture was created on shared context. Once
++    // shared context is lost, no one should try to use that texture.
++    stream_texture_sii_->ReleaseResources();
++    context_state_->RemoveContextLostObserver(this);
++    context_state_.reset();
++  }
++
++ private:
++  // Null after the context is lost.
++  scoped_refptr<SharedContextState> context_state_;
++  const scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii_;
++
++  THREAD_CHECKER(thread_checker_);
++};
++
+ VideoSurfaceTextureImageBacking::VideoSurfaceTextureImageBacking(
+     const Mailbox& mailbox,
+     const SharedImageInfo& si_info,
+     scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii,
+     scoped_refptr<SharedContextState> context_state)
+     : AndroidVideoImageBacking(mailbox, si_info, /*is_thread_safe=*/false),
++      context_lost_helper_(
++          std::make_unique<ContextLostObserverHelper>(std::move(context_state),
++                                                      stream_texture_sii)),
+       stream_texture_sii_(std::move(stream_texture_sii)),
+-      context_state_(std::move(context_state)),
+       gpu_main_task_runner_(base::SingleThreadTaskRunner::GetCurrentDefault()) {
+   DCHECK(stream_texture_sii_);
+-  DCHECK(context_state_);
+-
+-  context_state_->AddContextLostObserver(this);
+ }
+ 
+ VideoSurfaceTextureImageBacking::~VideoSurfaceTextureImageBacking() {
+   DCHECK(gpu_main_task_runner_->RunsTasksInCurrentSequence());
+ 
+-  if (context_state_) {
+-    context_state_->RemoveContextLostObserver(this);
+-  }
+-  context_state_.reset();
+-  stream_texture_sii_->ReleaseResources();
++  // This releases the codec buffer.
++  context_lost_helper_.reset();
+   stream_texture_sii_.reset();
+ }
+ 
+-void VideoSurfaceTextureImageBacking::OnContextLost() {
+-  DCHECK(gpu_main_task_runner_->RunsTasksInCurrentSequence());
+-
+-  // We release codec buffers when shared image context is lost. This is
+-  // because texture owner's texture was created on shared context. Once
+-  // shared context is lost, no one should try to use that texture.
+-  stream_texture_sii_->ReleaseResources();
+-  context_state_->RemoveContextLostObserver(this);
+-  context_state_ = nullptr;
+-}
+-
+ bool VideoSurfaceTextureImageBacking::HasTexture() const {
+   // For (old) overlays, we don't have a texture owner, but overlay promotion
+   // might not happen for some reasons. In that case, it will try to draw
+diff --git a/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.h b/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.h
+index aa06fcb15..2f7c67a34 100644
+--- a/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.h
++++ b/gpu/command_buffer/service/shared_image/video_surface_texture_image_backing.h
+@@ -23,8 +23,7 @@ struct Mailbox;
+ // that uses SurfaceTexture. All images of a video share the texture of the
+ // TextureOwner, which shows the frame of the image that was read last.
+ class GPU_GLES2_EXPORT VideoSurfaceTextureImageBacking
+-    : public AndroidVideoImageBacking,
+-      public SharedContextState::ContextLostObserver {
++    : public AndroidVideoImageBacking {
+  public:
+   VideoSurfaceTextureImageBacking(
+       const Mailbox& mailbox,
+@@ -40,9 +39,6 @@ class GPU_GLES2_EXPORT VideoSurfaceTextureImageBacking
+   VideoSurfaceTextureImageBacking& operator=(
+       const VideoSurfaceTextureImageBacking&) = delete;
+ 
+-  // SharedContextState::ContextLostObserver implementation.
+-  void OnContextLost() override;
+-
+  protected:
+   std::unique_ptr<GLTextureImageRepresentation> ProduceGLTexture(
+       SharedImageManager* manager,
+@@ -62,6 +58,7 @@ class GPU_GLES2_EXPORT VideoSurfaceTextureImageBacking
+       gpu::MemoryTypeTracker* tracker) override;
+ 
+  private:
++  class ContextLostObserverHelper;
+   class GLTextureVideoImageRepresentation;
+   class GLTexturePassthroughVideoImageRepresentation;
+   class OverlayVideoImageRepresentation;
+@@ -69,8 +66,8 @@ class GPU_GLES2_EXPORT VideoSurfaceTextureImageBacking
+   // Whether there is a texture to read from.
+   bool HasTexture() const;
+ 
++  std::unique_ptr<ContextLostObserverHelper> context_lost_helper_;
+   scoped_refptr<StreamTextureSharedImageInterface> stream_texture_sii_;
+-  scoped_refptr<SharedContextState> context_state_;
+   scoped_refptr<base::SingleThreadTaskRunner> gpu_main_task_runner_;
+ };
+ 
