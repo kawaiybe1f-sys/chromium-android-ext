@@ -1,0 +1,58 @@
+# 0089と0090入りのAPKを圧縮して試験用の鍵で署名し、前の版に上書きできる形かを確かめる。コンパイルはしない。
+name: apk 0090
+on:
+  push:
+    branches: [api25-oom]
+    paths: [apk-0090.json]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  squeeze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: 新しいAPKと、比べる前のAPKを受け取る
+        run: |
+          python3 -I - <<'P' > runs.txt
+          import json, re
+          d = json.load(open("apk-0090.json"))
+          for k in ("new", "old"):
+              for r, a in d[k]:
+                  assert re.fullmatch(r"\d+", str(r)) and re.fullmatch(r"[\w.-]+", a)
+                  print(k, r, a)
+          P
+          while read -r k r a; do mkdir -p "$k/$a"; gh run download "$r" -R "$GITHUB_REPOSITORY" -n "$a" -D "$k/$a"; done < runs.txt; find new old -type f | xargs ls -l
+      - name: 圧縮して試験用の鍵で署名する
+        run: scripts/apk-squeeze.sh "$(find new -name '*.apk')" ChromePublic-unsigned-api25-0090.apk lib+dex test-key
+      - name: 確かめる
+        run: |
+          b=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1); f=ChromePublic-unsigned-api25-0090.apk
+          for x in "$f" $(find new old -name '*.apk'); do
+            echo "== $x"; stat -c '%s バイト' "$x"; sha256sum "$x" | cut -c1-64
+            "$b/apksigner" verify --min-sdk-version 25 --print-certs "$x" | grep -E 'SHA-256 digest|scheme|DOES NOT' | head -3
+            "$b/aapt2" dump badging "$x" | grep -E "^package|dkVersion|native-code" | cut -c1-200
+          done
+          echo "== 0088が入っているか"; mkdir x; unzip -q -o "$f" 'lib/*' '*.dex' -d x
+          for s in MediaCodecVideoOnSurfaceTexture tryUpdateTexImage; do grep -rlaF "$s" x || echo "$s は見つからない"; done
+          echo "== 0090が入っているか（dexの中の名前の数。新しい版、前の版の順）"
+          python3 -I - "$f" $(find old -name '*.apk') <<'P'
+          import sys, zipfile
+          for x in sys.argv[1:]:
+              z = zipfile.ZipFile(x)
+              print(x, {n.decode(): sum(z.read(i).count(b"\x0c" + n + b"\0") for i in z.namelist() if i.endswith(".dex")) for n in [b"persistentId"]})
+          P
+          echo "== 前の版との違い（中のファイル）"
+          python3 -I - "$f" $(find old -name '*.apk') <<'P'
+          import sys, zipfile
+          n, *olds = [zipfile.ZipFile(x) for x in sys.argv[1:]]
+          c = lambda z: {i.filename: i.CRC for i in z.infolist()}
+          for o in olds:
+              a, b = c(n), c(o)
+              print(o.filename, "違うファイル:", sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))[:40])
+          P
+      - uses: actions/upload-artifact@v7
+        with: { name: ChromePublic-unsigned-arm-api25-0090, path: ChromePublic-unsigned-api25-0090.apk, retention-days: 7, if-no-files-found: error }
