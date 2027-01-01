@@ -1,3 +1,4 @@
+# 【ビルド専用の枝 api25-0098-build の版。途中経過は保存せず、前の版との比較を足した。mainには入れない】
 # 小さな変更の作り直しを、1台だけで続きから作る。C/C++が多ければ作らずに、分散（apk dist）を使うように知らせる。
 name: apk one
 on:
@@ -11,9 +12,10 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: apk-one-${{ inputs.profile }}
+  group: apk-one-0098-${{ inputs.profile }}
   cancel-in-progress: false
 
 jobs:
@@ -51,14 +53,22 @@ jobs:
           codecs "作る前。上は新しい設定、下は前のビルドの値"
           python3 -I "$GITHUB_WORKSPACE/scripts/patch_in_apk.py" keep out/Stock /tmp/keep || true
           python3 -I "$GITHUB_WORKSPACE/scripts/marks_in_apk.py" keep out/Stock /tmp/keep /tmp/all-patches || true
-          t=$(date +%s); rc=0; timeout --signal=INT --kill-after=300 14400 env --default-signal=INT $s ninja -C out/Stock -offline chrome_public_apk > /tmp/b.log 2>&1 || rc=$?
+          o=$(find out/Stock/obj/components/viz/service -name surface.o | head -1); m=out/Stock/apks/ChromePublic.apk.mapping; look() { echo "0098の目印（$1）: $o $(sha256sum "$o" | cut -c1-16) GetStateIfOverridden $(grep -acF GetStateIfOverridden "$o" || true)行、mapping $(sha256sum $m | cut -c1-64)"; }; look 作る前
+          sha256sum out/Stock/apks/ChromePublic.apk || true; t=$(date +%s); rc=0; timeout --signal=INT --kill-after=300 14400 env --default-signal=INT $s ninja -C out/Stock -offline chrome_public_apk > /tmp/b.log 2>&1 || rc=$?
           echo "$(( $(date +%s) - t ))秒、終了コード $rc"; tr '\r' '\n' < /tmp/b.log | grep -aE -A15 'FAILED|error:' | head -80 | cut -c1-400; python3 -I "$GITHUB_WORKSPACE/scripts/dist.py" stats out/Stock/siso_metrics.json | head -8 || true
-          (( rc == 0 )) || exit $rc; ls -l out/Stock/apks/ChromePublic.apk
+          (( rc == 0 )) || exit $rc; ls -l out/Stock/apks/ChromePublic.apk; look 作った後
           v=third_party/ublock_origin/version.json; if [[ -f $v ]]; then python3 "$GITHUB_WORKSPACE/scripts/ublock-in-apk.py" out/Stock/apks/ChromePublic.apk $v; fi
           python3 -I "$GITHUB_WORKSPACE/scripts/patch_in_apk.py" check out/Stock /tmp/keep "$(ls -d third_party/android_sdk/public/build-tools/*/dexdump | tail -1)" /tmp/all-patches || true
           if [[ -f third_party/androidx/local_modifications/pdf/BUILD.gn ]]; then echo "PDFの部品の差し替え:"; python3 -I "$GITHUB_WORKSPACE/scripts/class_in_apk.py" out/Stock /tmp/keep "$(ls -d third_party/android_sdk/public/build-tools/*/dexdump | tail -1)" androidx.pdf.adapter.PdfRendererCompatAdapter 'Semaphore;.acquireUninterruptibly' isPdfTextSupported isPlatformSupported || true; fi
           codecs "作った後"
           echo "パッチごとの目印:"; python3 -I "$GITHUB_WORKSPACE/scripts/marks_in_apk.py" check out/Stock /tmp/keep /tmp/all-patches || true
+          echo "リンクの時間:"; python3 -I - out/Stock/siso_metrics.json <<'P' || true
+          import json, sys
+          for l in open(sys.argv[1]):
+              try: d = json.loads(l)
+              except ValueError: continue
+              if "libchrome.so" in str(d.get("output", "")): print({k: d.get(k) for k in ("output", "rule", "duration", "run_time", "action_start_time", "max_rss")})
+          P
           $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n2.log 2>&1 || true; echo "作った後に残る工程:"; python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | head -4
           mkdir -p /tmp/art; cp out/Stock/apks/ChromePublic.apk "/tmp/art/ChromePublic${LABEL:+-$LABEL}.apk"; sha256sum /tmp/art/*
           mkdir -p /tmp/map; gzip -c out/Stock/apks/ChromePublic.apk.mapping > /tmp/map/mapping.txt.gz || true
@@ -68,12 +78,7 @@ jobs:
         with: { name: "${{ startsWith(inputs.profile, 'release') && 'ChromePublic-raw' || 'ChromePublic-one' }}-${{ contains(inputs.profile, '-x64') && 'x64' || contains(inputs.profile, '-arm') && 'arm' || 'arm64' }}${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: /tmp/art/*.apk, retention-days: 3, if-no-files-found: error }
       - if: steps.b.outputs.done     # 難読化した名前を元に戻す対応表（落ちたときの調査用）
         uses: actions/upload-artifact@v7
-        with: { name: "mapping-${{ github.run_id }}", path: /tmp/map, retention-days: 3 }
-      - if: steps.b.outputs.done
-        run: scripts/stage.sh pack /cr/pack
-      - if: steps.b.outputs.done
-        uses: actions/cache/save@v5
-        with: { path: /cr/pack, key: "apk-one-state-${{ github.run_id }}-${{ github.run_attempt }}" }
+        with: { name: "mapping-${{ github.run_id }}", path: /tmp/map, retention-days: 14 }
 
   # 作る台は空きのためにAndroidの道具を消しているので、リリース用の圧縮は別の台で行う。署名はこの後に apk-sign.yml で行う。
   # Android 7.1向け（release-arm-api25）だけは、公開の試験用の鍵で署名し、成果物の名前を testkey にして区別する
@@ -89,5 +94,20 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { name: "ChromePublic-raw-${{ contains(inputs.profile, '-arm') && 'arm' || 'arm64' }}${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: apk }
       - run: scripts/apk-squeeze.sh "$(find apk -name '*.apk')" "ChromePublic-$KIND${LABEL:+-$LABEL}.apk" ${{ inputs.profile == 'release-arm-api25' && 'lib+dex test-key' || '' }}
+      - name: 今の端末の版（0097まで）と比べる
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 53125240023 -R "$GITHUB_REPOSITORY" -n ChromePublic-testkey-arm -D old
+          b=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1); f=$(ls ChromePublic-testkey*.apk); o=$(find old -name '*.apk')
+          for x in "$f" "$o"; do
+            echo "== $x"; stat -c '%s バイト' "$x"; sha256sum "$x" | cut -c1-64
+            "$b/apksigner" verify --min-sdk-version 25 --print-certs "$x" | grep -E 'SHA-256 digest|DOES NOT' | head -3
+            "$b/aapt2" dump badging "$x" | grep -E "^package|dkVersion:|native-code" | cut -c1-120
+          done
+          python3 -I - "$f" "$o" <<'P'
+          import sys, zipfile
+          a, b = [{i.filename: (i.CRC, i.file_size) for i in zipfile.ZipFile(x).infolist()} for x in sys.argv[1:]]
+          print("違うファイル:", {k: (a.get(k), b.get(k)) for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)})
+          P
       - uses: actions/upload-artifact@v7
-        with: { name: "${{ inputs.profile == 'release-arm-api25' && 'ChromePublic-testkey-arm' || 'ChromePublic-unsigned-arm64' }}${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: "ChromePublic-${{ env.KIND }}*.apk", retention-days: 3, if-no-files-found: error }
+        with: { name: "${{ inputs.profile == 'release-arm-api25' && 'ChromePublic-testkey-arm' || 'ChromePublic-unsigned-arm64' }}${{ inputs.label && format('-{0}', inputs.label) || '' }}", path: "ChromePublic-${{ env.KIND }}*.apk", retention-days: 7, if-no-files-found: error }

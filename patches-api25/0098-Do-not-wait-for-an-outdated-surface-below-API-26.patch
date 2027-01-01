@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 01:40:00 +0900
+Subject: [PATCH] Do not wait for an outdated surface below API 26
+
+A low-end device drops the page's surface 5 seconds after Chrome goes to
+the background. Once Chrome is back, its first frame embeds the page's
+new surface. If the page has moved on to a newer surface by then, Viz
+still waits for the first one, which never comes, until the deadline of
+5 seconds. Meanwhile all but the toolbar is black.
+
+Upstream has the feature BypassOutdatedSurfaceActivation against this,
+which is off by default. Turn it on below API 26. The command line
+switch --disable-features=BypassOutdatedSurfaceActivation still turns it
+off.
+
+On an Android 7.1 device, turning the feature on by command line took the
+black screen from 9 of 10 to 0 of 10 returns to a video.
+
+Nothing changes on API 26 and newer.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/components/viz/service/surfaces/surface.cc b/components/viz/service/surfaces/surface.cc
+index cb551b4..fd9b694 100644
+--- a/components/viz/service/surfaces/surface.cc
++++ b/components/viz/service/surfaces/surface.cc
+@@ -17,11 +17,13 @@
+ #include "base/debug/alias.h"
+ #include "base/debug/crash_logging.h"
+ #include "base/debug/dump_without_crashing.h"
++#include "base/feature_list.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/time/tick_clock.h"
+ #include "base/trace_event/trace_event.h"
+ #include "base/trace_event/traced_value.h"
++#include "build/build_config.h"
+ #include "components/viz/common/features.h"
+ #include "components/viz/common/quads/compositor_render_pass.h"
+ #include "components/viz/common/resources/returned_resource.h"
+@@ -37,6 +39,10 @@
+ #include "ui/gfx/presentation_feedback.h"
+ #include "ui/gfx/swap_result.h"
+ 
++#if BUILDFLAG(IS_ANDROID)
++#include "base/android/android_info.h"
++#endif
++
+ namespace viz {
+ 
+ namespace {
+@@ -903,6 +909,19 @@ void Surface::UpdateActivationDependencies(
+   std::vector<SurfaceId> new_activation_dependencies;
+   bool bypass_outdated_surface_activation =
+       base::FeatureList::IsEnabled(features::kBypassOutdatedSurfaceActivation);
++#if BUILDFLAG(IS_ANDROID)
++  // Below API 26, turn the feature on unless the command line says otherwise.
++  // Low-end devices drop the page's surface in the background. After coming
++  // back, all that Chrome's compositor draws, the tab strip too, is black while
++  // the first frame waits up to five seconds for an outdated surface.
++  if (base::android::android_info::sdk_int() <
++      base::android::android_info::SDK_VERSION_OREO) {
++    bypass_outdated_surface_activation =
++        base::FeatureList::GetStateIfOverridden(
++            features::kBypassOutdatedSurfaceActivation)
++            .value_or(true);
++  }
++#endif  // BUILDFLAG(IS_ANDROID)
+   for (const auto& [surface_id, deadline] :
+        current_frame.metadata.activation_dependencies) {
+     SurfaceAllocationGroup* group =
