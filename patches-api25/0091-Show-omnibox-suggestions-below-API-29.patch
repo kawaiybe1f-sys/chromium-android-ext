@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 13:00:00 +0900
+Subject: [PATCH] Show omnibox suggestions below API 29
+
+On Android 7.1 the omnibox never shows suggestions, not even the row
+for the typed text. AutocompleteMediator listens for the results only
+while mActivityWindowFocused is true. It starts out as
+Activity.hasWindowFocus(), which is false because the toolbar is made
+in onCreate(), and only Activity.onTopResumedActivityChanged(), added
+in API 29, sets it later. Below that the results have no listener.
+
+Upstream already has the same problem on Xiaomi and vivo devices,
+where that call is unreliable, and treats the window as focused there.
+Do the same below API 29. Until the flag's initial value was changed
+upstream it was simply true (as in 138, the last version for Android 8
+and 9), so this brings back what those versions did.
+
+Nothing changes on API 29 and newer.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/suggestions/AutocompleteMediator.java b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/suggestions/AutocompleteMediator.java
+index 4aed9f65..12a24da2 100644
+--- a/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/suggestions/AutocompleteMediator.java
++++ b/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/suggestions/AutocompleteMediator.java
+@@ -2693,10 +2693,12 @@ class AutocompleteMediator
+      * Returns whether the current device is known to have unreliable {@link
+      * Activity#onTopResumedActivityChanged(boolean)} signaling (Xiaomi and vivo devices), which can
+      * prevent the Omnibox suggestions list from showing up (https://crbug.com/553658291,
+-     * https://crbug.com/590200905).
++     * https://crbug.com/590200905). Below API 29 the framework never makes that call, so the window
++     * would stay "unfocused", as it is when the toolbar is created in onCreate(), for good.
+      */
+     private static boolean hasUnreliableTopResumedSignal() {
+-        return "xiaomi".equalsIgnoreCase(Build.MANUFACTURER)
++        return Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
++                || "xiaomi".equalsIgnoreCase(Build.MANUFACTURER)
+                 || "vivo".equalsIgnoreCase(Build.MANUFACTURER);
+     }
+ 
