@@ -1,0 +1,317 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 15:38:11 +0900
+Subject: [PATCH] Get a paused video's frame back after context loss
+
+VideoFrameCompositor::OnContextLost() replaces a frame that lives on the
+GPU with a black one. Low-end devices lose the GPU context each time
+Chrome stays in the background for five seconds, so a paused video is
+black after returning, until playback resumes.
+
+Have VideoFrameCompositor tell WebMediaPlayerImpl when such a frame is
+needed again, which is once both the page and the video are visible. A
+paused player then resumes its pipeline at the current position, or
+restarts it if it wasn't suspended, without starting playback. Two
+seconds after the new frame has arrived, or after 15 seconds without
+one, the usual rules for suspending idle players apply again.
+
+Encrypted video, streaming video that can't seek, and MediaSource video
+that has ended stay black, as before.
+
+The callback is only registered below API 26. Nothing changes on API 26
+and newer.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/third_party/blink/renderer/platform/media/video_frame_compositor.cc b/third_party/blink/renderer/platform/media/video_frame_compositor.cc
+index a0e4a3f10..fd574d011 100644
+--- a/third_party/blink/renderer/platform/media/video_frame_compositor.cc
++++ b/third_party/blink/renderer/platform/media/video_frame_compositor.cc
+@@ -72,6 +72,8 @@ void VideoFrameCompositor::SetIsSurfaceVisible(
+     base::WaitableEvent* done_event) {
+   DCHECK(task_runner_->BelongsToCurrentThread());
+   submitter_->SetIsSurfaceVisible(is_visible);
++  is_surface_visible_ = is_visible;
++  UpdateLostFrameNeeded();
+   if (done_event)
+     done_event->Signal();
+ }
+@@ -310,6 +312,30 @@ void VideoFrameCompositor::SetOnFramePresentedCallback(
+                           weak_ptr_factory_.GetWeakPtr()));
+ }
+ 
++void VideoFrameCompositor::SetOnLostFrameNeededCallback(
++    OnLostFrameNeededCB cb) {
++  DCHECK(task_runner_->BelongsToCurrentThread());
++  lost_frame_needed_cb_ = std::move(cb);
++}
++
++void VideoFrameCompositor::UpdateLostFrameNeeded() {
++  DCHECK(task_runner_->BelongsToCurrentThread());
++  if (!lost_frame_needed_cb_) {
++    return;
++  }
++
++  const uint32_t lost_frame_id =
++      is_frame_lost_ && is_surface_visible_ && is_page_visible_
++          ? lost_frame_count_
++          : 0u;
++  if (lost_frame_id == reported_lost_frame_id_) {
++    return;
++  }
++
++  reported_lost_frame_id_ = lost_frame_id;
++  lost_frame_needed_cb_.Run(lost_frame_id);
++}
++
+ void VideoFrameCompositor::StartForceBeginFrames() {
+   DCHECK(task_runner_->BelongsToCurrentThread());
+   if (!submitter_)
+@@ -399,6 +425,11 @@ bool VideoFrameCompositor::ProcessNewFrame(
+     std::move(frame_presented_cb).Run();
+   }
+ 
++  if (is_frame_lost_) {
++    is_frame_lost_ = false;
++    UpdateLostFrameNeeded();
++  }
++
+   return true;
+ }
+ 
+@@ -406,6 +437,8 @@ void VideoFrameCompositor::SetIsPageVisible(bool is_visible) {
+   DCHECK(task_runner_->BelongsToCurrentThread());
+   if (submitter_)
+     submitter_->SetIsPageVisible(is_visible);
++  is_page_visible_ = is_visible;
++  UpdateLostFrameNeeded();
+ }
+ 
+ void VideoFrameCompositor::SetForceSubmit(bool force_submit) {
+@@ -491,14 +524,20 @@ void VideoFrameCompositor::OnContextLost() {
+   // current_frame_'s resource in the context has been lost, so current_frame_
+   // is not valid any more. current_frame_ should be reset. Now the compositor
+   // has no concept of resetting current_frame_, so a black frame is set.
+-  base::AutoLock lock(current_frame_lock_);
+-  if (!current_frame_ || (!current_frame_->HasSharedImage() &&
+-                          !current_frame_->HasMappableSharedImage())) {
+-    return;
++  {
++    base::AutoLock lock(current_frame_lock_);
++    if (!current_frame_ || (!current_frame_->HasSharedImage() &&
++                            !current_frame_->HasMappableSharedImage())) {
++      return;
++    }
++    scoped_refptr<media::VideoFrame> black_frame =
++        media::VideoFrame::CreateBlackFrame(current_frame_->natural_size());
++    SetCurrentFrame_Locked(std::move(black_frame), tick_clock_->NowTicks());
+   }
+-  scoped_refptr<media::VideoFrame> black_frame =
+-      media::VideoFrame::CreateBlackFrame(current_frame_->natural_size());
+-  SetCurrentFrame_Locked(std::move(black_frame), tick_clock_->NowTicks());
++
++  is_frame_lost_ = true;
++  ++lost_frame_count_;
++  UpdateLostFrameNeeded();
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/media/video_frame_compositor.h b/third_party/blink/renderer/platform/media/video_frame_compositor.h
+index 8f474a152..2b6412b85 100644
+--- a/third_party/blink/renderer/platform/media/video_frame_compositor.h
++++ b/third_party/blink/renderer/platform/media/video_frame_compositor.h
+@@ -72,6 +72,10 @@ class PLATFORM_EXPORT VideoFrameCompositor : public media::VideoRendererSink,
+ 
+   using OnNewFramePresentedCB = base::OnceClosure;
+ 
++  // Used to report that the current frame was lost with the GPU context and is
++  // needed again. See SetOnLostFrameNeededCallback().
++  using OnLostFrameNeededCB = CrossThreadFunction<void(uint32_t lost_frame_id)>;
++
+   enum UpdateType {
+     kNormal,
+     kBypassClient,  // Disregards whether |client| is driving frame updates, and
+@@ -145,6 +149,13 @@ class PLATFORM_EXPORT VideoFrameCompositor : public media::VideoRendererSink,
+ 
+   virtual void SetOnFramePresentedCallback(OnNewFramePresentedCB present_cb);
+ 
++  // Sets the callback to be run when a frame that OnContextLost() replaced by a
++  // black one is needed, which is when both the page and the video are visible.
++  // `lost_frame_id` identifies the loss. It's 0 once the frame isn't needed any
++  // more, because there is a new one or because the video isn't visible.
++  // Must be called on the compositor thread.
++  void SetOnLostFrameNeededCallback(OnLostFrameNeededCB cb);
++
+   // Gets the metadata for the last frame that was presented to the compositor.
+   // Used to populate the VideoFrameCallbackMetadata of
+   // video.requestVideoFrameCallback callbacks. See
+@@ -181,6 +192,9 @@ class PLATFORM_EXPORT VideoFrameCompositor : public media::VideoRendererSink,
+   // video surface is visible within the view port.
+   void SetIsSurfaceVisible(bool is_visible, base::WaitableEvent* done_event);
+ 
++  // Runs |lost_frame_needed_cb_| if there is something new to report.
++  void UpdateLostFrameNeeded();
++
+   // Indicates whether the endpoint for the VideoFrame exists.
+   bool IsClientSinkAvailable();
+ 
+@@ -252,6 +266,16 @@ class PLATFORM_EXPORT VideoFrameCompositor : public media::VideoRendererSink,
+ 
+   base::TimeTicks last_background_render_;
+   OnNewProcessedFrameCB new_processed_frame_cb_;
++
++  // State for |lost_frame_needed_cb_|. |is_frame_lost_| is true from when
++  // OnContextLost() replaces a frame until there is a new one.
++  OnLostFrameNeededCB lost_frame_needed_cb_;
++  bool is_frame_lost_ = false;
++  bool is_surface_visible_ = false;
++  bool is_page_visible_ = true;
++  uint32_t lost_frame_count_ = 0u;
++  uint32_t reported_lost_frame_id_ = 0u;
++
+   cc::UpdateSubmissionStateCB update_submission_state_callback_;
+ 
+   // Callback used to satisfy video.rVFC requests.
+diff --git a/third_party/blink/renderer/platform/media/web_media_player_impl.cc b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
+index c71ea7961..2f853eb58 100644
+--- a/third_party/blink/renderer/platform/media/web_media_player_impl.cc
++++ b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
+@@ -3112,6 +3112,24 @@ void WebMediaPlayerImpl::StartPipeline() {
+               ConvertToBaseOnceCallback(CrossThreadBindOnce(
+                   &WebMediaPlayerImpl::OnFirstFrame, weak_this_))))));
+ 
++#if BUILDFLAG(IS_ANDROID)
++  // Low-end devices lose the GPU context each time Chrome stays in the
++  // background, which turns a paused video black. Get its frame back when the
++  // video is visible again. Limited to API levels that upstream doesn't
++  // support.
++  if (base::android::android_info::sdk_int() <
++      base::android::android_info::SDK_VERSION_OREO) {
++    PostCrossThreadTask(
++        *vfc_task_runner_, FROM_HERE,
++        CrossThreadBindOnce(
++            &VideoFrameCompositor::SetOnLostFrameNeededCallback,
++            CrossThreadUnretained(compositor_.get()),
++            CrossThreadBindRepeating(base::BindPostTaskToCurrentDefault(
++                ConvertToBaseRepeatingCallback(CrossThreadBindRepeating(
++                    &WebMediaPlayerImpl::OnLostFrameNeeded, weak_this_))))));
++  }
++#endif  // BUILDFLAG(IS_ANDROID)
++
+   // Unretained(this) is safe here, since `CreateDemuxer` calls the bound
+   // method directly and immediately.
+   auto create_demuxer_error = demuxer_manager_->CreateDemuxer(
+@@ -3358,14 +3376,16 @@ WebMediaPlayerImpl::UpdatePlayState_ComputePlayState(
+   // TODO(sandersd): Make the delegate suspend idle players immediately when
+   // hidden.
+   bool idle_suspended = can_auto_suspend && is_stale && paused_ && !seeking_ &&
+-                        !overlay_info_.is_fullscreen && !needs_first_frame_;
++                        !overlay_info_.is_fullscreen && !needs_first_frame_ &&
++                        !needs_lost_frame_;
+ 
+   // If we're already suspended, see if we can wait for user interaction. Prior
+   // to kReadyStateHaveMetadata, we require `is_stale` to remain suspended.
+   // `is_stale` will be cleared when we receive data which may take us to
+   // kReadyStateHaveMetadata.
+   bool can_stay_suspended = (is_stale || have_future_data) && is_suspended &&
+-                            paused_ && !seeking_ && !needs_first_frame_;
++                            paused_ && !seeking_ && !needs_first_frame_ &&
++                            !needs_lost_frame_;
+ 
+   // Combined suspend state.
+   result.is_suspended = must_suspend || idle_suspended ||
+@@ -4088,6 +4108,62 @@ void WebMediaPlayerImpl::OnFirstFrame(base::TimeTicks frame_time,
+   }
+ }
+ 
++void WebMediaPlayerImpl::OnLostFrameNeeded(uint32_t lost_frame_id) {
++  DVLOG(1) << __func__ << "(" << lost_frame_id << ")";
++  DCHECK(main_task_runner_->BelongsToCurrentThread());
++
++  // The decoder has to outlive the first time that its frame is drawn. Nothing
++  // tells us when that was, so keep the pipeline a little longer.
++  constexpr base::TimeDelta kDrawDelay = base::Seconds(2);
++  // How long to wait for a frame, e.g. because the network is slow.
++  constexpr base::TimeDelta kMaxWait = base::Seconds(15);
++
++  if (!lost_frame_id) {
++    if (needs_lost_frame_) {
++      lost_frame_timer_.Start(FROM_HERE, kDrawDelay, this,
++                              &WebMediaPlayerImpl::OnLostFrameTimeout);
++    }
++    return;
++  }
++
++  // A video that is playing or seeking gets a new frame anyway.
++  if (!paused_ || seeking_ || IsPageHidden() || !HasVideo() || is_flinging_ ||
++      IsNetworkStateError(network_state_)) {
++    return;
++  }
++
++  // Leave encrypted video alone, its surface may not be available yet.
++  if (pipeline_metadata_.video_decoder_config.is_encrypted()) {
++    return;
++  }
++
++  // Streaming video would start over from the beginning, and MediaSource has no
++  // frame to return when it's resumed at the very end.
++  if ((IsStreaming() && CurrentTime() != 0.0) ||
++      (ended_ && GetDemuxerType() == media::DemuxerType::kChunkDemuxer)) {
++    return;
++  }
++
++  needs_lost_frame_ = true;
++  lost_frame_timer_.Start(FROM_HERE, kMaxWait, this,
++                          &WebMediaPlayerImpl::OnLostFrameTimeout);
++
++  // If the pipeline isn't suspended, then its decoder was lost along with the
++  // frame. Replace it, but only once for each loss.
++  if (lost_frame_id != last_lost_frame_id_ &&
++      !pipeline_controller_->IsSuspended()) {
++    ScheduleRestart();
++  }
++  last_lost_frame_id_ = lost_frame_id;
++  UpdatePlayState();
++}
++
++void WebMediaPlayerImpl::OnLostFrameTimeout() {
++  DCHECK(main_task_runner_->BelongsToCurrentThread());
++  needs_lost_frame_ = false;
++  UpdatePlayState();
++}
++
+ void WebMediaPlayerImpl::RecordEncryptionScheme(
+     const std::string& stream_name,
+     media::EncryptionScheme encryption_scheme) {
+diff --git a/third_party/blink/renderer/platform/media/web_media_player_impl.h b/third_party/blink/renderer/platform/media/web_media_player_impl.h
+index 592ec9f4a..63b747944 100644
+--- a/third_party/blink/renderer/platform/media/web_media_player_impl.h
++++ b/third_party/blink/renderer/platform/media/web_media_player_impl.h
+@@ -703,6 +703,12 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
+   // Called by the compositor the very first time a frame is received.
+   void OnFirstFrame(base::TimeTicks frame_time, bool is_frame_readable);
+ 
++  // Called when |compositor_| lost its frame with the GPU context and needs it
++  // again. |lost_frame_id| is 0 once it's not needed any more. While paused,
++  // this resumes the pipeline for as long as it takes to paint a frame.
++  void OnLostFrameNeeded(uint32_t lost_frame_id);
++  void OnLostFrameTimeout();
++
+   // Records the encryption scheme used by the stream |stream_name|. This is
+   // only recorded when metadata is available.
+   void RecordEncryptionScheme(const std::string& stream_name,
+@@ -1095,6 +1101,13 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
+   // to false as soon as |has_first_frame_| is set to true.
+   bool needs_first_frame_ = false;
+ 
++  // True while the pipeline must not be suspended for being idle, because a
++  // paused video needs the frame that it lost with the GPU context. This always
++  // ends with |lost_frame_timer_|, even if no frame arrives.
++  bool needs_lost_frame_ = false;
++  uint32_t last_lost_frame_id_ = 0u;
++  base::OneShotTimer lost_frame_timer_;
++
+   // Whether the rendered frame is readable, e.g. can be converted to image.
+   bool is_frame_readable_ = false;
+ 
