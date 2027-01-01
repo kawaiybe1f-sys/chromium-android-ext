@@ -1,0 +1,53 @@
+# 0091入りのAPKを圧縮して試験用の鍵で署名し、前の版に上書きできる形かを確かめる。コンパイルはしない。
+name: apk 0091
+on:
+  push:
+    branches: [api25-0091-build]
+    paths: [apk-0091.json]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  squeeze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: 新しいAPKと、比べる前のAPKを受け取る
+        run: |
+          python3 -I - <<'P' > runs.txt
+          import json, re
+          d = json.load(open("apk-0091.json"))
+          for k in ("new", "old", "maps"):
+              for r, a in d[k]:
+                  assert re.fullmatch(r"\d+", str(r)) and re.fullmatch(r"[\w.-]+", a)
+                  print(k, r, a)
+          P
+          while read -r k r a; do mkdir -p "$k/$a"; gh run download "$r" -R "$GITHUB_REPOSITORY" -n "$a" -D "$k/$a"; done < runs.txt; find new old maps -type f | xargs ls -l
+      - name: 圧縮して試験用の鍵で署名する
+        run: scripts/apk-squeeze.sh "$(find new -name '*.apk')" ChromePublic-testkey-api25-0091.apk lib+dex test-key
+      - name: 確かめる
+        run: |
+          b=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1); f=ChromePublic-testkey-api25-0091.apk
+          for x in "$f" $(find new old -name '*.apk'); do
+            echo "== $x"; stat -c '%s バイト' "$x"; sha256sum "$x" | cut -c1-64
+            "$b/apksigner" verify --min-sdk-version 25 --print-certs "$x" | grep -E 'SHA-256 digest|scheme|DOES NOT' | head -3
+            "$b/aapt2" dump badging "$x" | grep -E "^package|dkVersion|native-code" | cut -c1-200
+          done
+          echo "== 0088が入っているか"; mkdir x; unzip -q -o "$f" 'lib/*' '*.dex' -d x
+          for s in MediaCodecVideoOnSurfaceTexture tryUpdateTexImage; do grep -rlaF "$s" x || echo "$s は見つからない"; done
+          echo "== 前の版との違い（Javaのクラスごと）"
+          python3 -I scripts/dex_diff.py "$b/dexdump" "$f" "$(find old -name '*.apk')" $(find maps -name '*.gz' -path '*53086913221*') $(find maps -name '*.gz' -path '*53072969380*') || echo "::warning::クラスの比較は失敗"
+          echo "== 前の版との違い（中のファイル）"
+          python3 -I - "$f" $(find old -name '*.apk') <<'P'
+          import sys, zipfile
+          n, *olds = [zipfile.ZipFile(x) for x in sys.argv[1:]]
+          c = lambda z: {i.filename: i.CRC for i in z.infolist()}
+          for o in olds:
+              a, b = c(n), c(o)
+              print(o.filename, "違うファイル:", sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))[:40])
+          P
+      - uses: actions/upload-artifact@v7
+        with: { name: ChromePublic-testkey-arm-api25-0091, path: ChromePublic-testkey-api25-0091.apk, retention-days: 7, if-no-files-found: error }
