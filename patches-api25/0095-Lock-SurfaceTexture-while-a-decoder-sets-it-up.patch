@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 15:50:00 +0900
+Subject: [PATCH] Lock SurfaceTexture while a decoder sets it up
+
+MediaCodecVideoDecoder runs on a thread of the media service, and its
+CodecSurfaceBundle calls SetFrameAvailableCallback() and CreateJavaSurface()
+there. Meanwhile the GPU thread may release the SurfaceTexture, when the
+context is lost. Between the check for null and the use, the decoder's thread
+could be left with a deleted object.
+
+ImageReaderGLOwner takes a lock for this in CreateJavaSurface().
+SurfaceTextureGLOwner had none in Chromium 139 either, and 0088 brought it
+back that way. The gap is very short, only while a decoder is starting, but
+the GPU thread lives in the browser process on low-end devices, so a crash
+there takes everything down.
+
+Nothing changes on API 26 and newer, where this class isn't used.
+
+Part of the Android 7.1 (API 25) compatibility series; see API25.md in
+the chromium-android-ext repository.
+---
+diff --git a/gpu/command_buffer/service/surface_texture_gl_owner.cc b/gpu/command_buffer/service/surface_texture_gl_owner.cc
+index ca5cca748..cdb635b10 100644
+--- a/gpu/command_buffer/service/surface_texture_gl_owner.cc
++++ b/gpu/command_buffer/service/surface_texture_gl_owner.cc
+@@ -87,8 +87,14 @@ SurfaceTextureGLOwner::~SurfaceTextureGLOwner() {
+ void SurfaceTextureGLOwner::ReleaseResources() {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+ 
+-  // Make sure that the SurfaceTexture isn't using the GL objects.
+-  surface_texture_.reset();
++  // Make sure that the SurfaceTexture isn't using the GL objects. A decoder may
++  // still be setting it up on another thread, so wait for that.
++  std::unique_ptr<gl::SurfaceTexture> surface_texture;
++  {
++    base::AutoLock auto_lock(surface_texture_lock_);
++    surface_texture = std::move(surface_texture_);
++  }
++  surface_texture.reset();
+   last_coded_size_for_memory_dumps_.reset();
+ }
+ 
+@@ -120,6 +126,7 @@ void SurfaceTextureGLOwner::SetFrameAvailableCallback(
+   // Setting the callback to be run from any thread since |frame_available_cb|
+   // is thread safe.
+   is_frame_available_callback_set_ = true;
++  base::AutoLock auto_lock(surface_texture_lock_);
+   if (surface_texture_) {
+     surface_texture_->SetFrameAvailableCallbackOnAnyThread(frame_available_cb);
+   }
+@@ -132,6 +139,7 @@ void SurfaceTextureGLOwner::RunWhenBufferIsAvailable(
+ }
+ 
+ gl::ScopedJavaSurface SurfaceTextureGLOwner::CreateJavaSurface() const {
++  base::AutoLock auto_lock(surface_texture_lock_);
+   if (!surface_texture_) {
+     return nullptr;
+   }
+diff --git a/gpu/command_buffer/service/surface_texture_gl_owner.h b/gpu/command_buffer/service/surface_texture_gl_owner.h
+index e98b3774a..e6f2cc6dd 100644
+--- a/gpu/command_buffer/service/surface_texture_gl_owner.h
++++ b/gpu/command_buffer/service/surface_texture_gl_owner.h
+@@ -11,6 +11,7 @@
+ 
+ #include "base/containers/span.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/synchronization/lock.h"
+ #include "base/threading/thread_checker.h"
+ #include "base/types/pass_key.h"
+ #include "gpu/command_buffer/service/texture_owner.h"
+@@ -78,6 +79,10 @@ class GPU_GLES2_EXPORT SurfaceTextureGLOwner : public TextureOwner {
+   const scoped_refptr<gl::GLContext> context_;
+   const scoped_refptr<gl::GLSurface> surface_;
+ 
++  // Held to change |surface_texture_|, which only happens on the GPU thread,
++  // and to use it on any other thread. The GPU thread can use it without.
++  mutable base::Lock surface_texture_lock_;
++
+   // The texture that |surface_texture_| updates, or 0 after the context is
+   // lost.
+   unsigned int texture_id_ = 0;
