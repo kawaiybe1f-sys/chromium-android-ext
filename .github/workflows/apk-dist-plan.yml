@@ -6,7 +6,7 @@ on:
       state_key: { description: 途中経過のキャッシュの名前, required: true }
       patches: { description: "patchesフォルダーのパッチを当てる", type: boolean, default: true }
       extra_args: { description: "GNに足す設定（; 区切り）", default: "" }
-      profile: { description: "設定の組（build-args）", type: choice, options: ["", debug, debug-arm, debug-x64, release], default: debug }
+      profile: { description: "設定の組（build-args）", type: choice, options: ["", debug, debug-arm, debug-x64, debug-api25, debug-arm-api25, debug-x64-api25, release, release-arm-api25], default: debug }
       codecs: { description: 動画の設定の確認だけをする（関係する対象だけコンパイル）, type: boolean, default: false }
 
 permissions:
@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: mkdir -p /tmp/all-patches; cp patches/*.patch build-patches/*.patch /tmp/all-patches/; ls -l /tmp/all-patches; scripts/stage.sh clean
+      - run: scripts/collect-patches.sh "$CR_PROFILE" /tmp/all-patches; ls -l /tmp/all-patches; scripts/stage.sh clean
       - uses: actions/cache/restore@v5
         with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
       - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack

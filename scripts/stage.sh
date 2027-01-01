@@ -176,13 +176,14 @@ G
 }
 
 # リリースの設定（PGO）で使うプロファイル。arm64の物は、依存部品と一緒に入っている。
-# DEPSの checkout_pgo_profiles と同じ取り方で、使う2つだけを取る: V8の組み込み関数用と、gn genが読むarm32用
+# DEPSの checkout_pgo_profiles と同じ取り方で、使う2つだけを取る: V8の組み込み関数用（arm64はx64、arm32はx86の物）と、gn genが読むarm32用
 pgo_profiles() {
-  [[ "${CR_PROFILE:-}" == release ]] || return 0
-  cd "$SRC"; local f
+  local f v8
+  case "${CR_PROFILE:-}" in release) v8=x64 ;; release-arm-api25) v8=x86 ;; *) return 0 ;; esac
+  cd "$SRC"
   python3 v8/tools/builtins-pgo/download_profiles.py download --depot-tools third_party/depot_tools --check-v8-revision --quiet
   python3 tools/update_pgo_profiles.py --target=android-arm32 update --gs-url-base=chromium-optimization-profiles/pgo_profiles
-  for f in chrome/android/orderfiles/arm64/pgo_profile.arm64.profdata v8/tools/builtins-pgo/profiles/x64.profile "chrome/build/pgo_profiles/$(cat chrome/build/android-arm32.pgo.txt)"; do
+  for f in chrome/android/orderfiles/arm64/pgo_profile.arm64.profdata v8/tools/builtins-pgo/profiles/$v8.profile "chrome/build/pgo_profiles/$(cat chrome/build/android-arm32.pgo.txt)"; do
     [[ -s "$f" ]] || { echo "プロファイルがない: $f" >&2; exit 1; }
     sha256sum "$f"
   done
