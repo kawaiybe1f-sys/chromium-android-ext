@@ -516,27 +516,92 @@ def test_restart(d):
         except Exception as e: check(f'{name}の後も、uBlockのページが答える', False, repr(e)[:200]); d = connect()
 
 
+def ublock_state(d):
+    """管理画面が受け取る、uBlockの今の状態。入っていなければNone。"""
+    return d.eval(manage_tab(d), f"chrome.developerPrivate.getExtensionsInfo({{includeDisabled: true}}).then(l => {{ const e = l.find(e => e.id === '{UBO}'); return e ? {{why: e.safetyCheckWarningReason, keep: e.mustRemainInstalled, state: e.state, incognito: e.incognitoAccess.isActive}} : null; }})")
+
+
+PREFS, FLAGS = f'/data/data/{P}/app_chrome/Default', '/data/local/tmp/chrome-command-line'
+
+
+def relaunch(flags, edit=None):
+    """設定を書き終えさせてから止め、起動オプションを書き、（あれば）止まっている間にeditを呼んで、起動し直す。"""
+    sh('input keyevent HOME'); time.sleep(15); sh(f'am force-stop {P}'); time.sleep(2); sh(f"echo '{flags}' > {FLAGS}")
+    if edit: edit()
+    view('about:blank'); time.sleep(30); adb('forward', '--remove-all'); return connect()
+
+
+def prefs(name='Preferences'):
+    try: return json.loads(sh(f"cat '{PREFS}/{name}'"))
+    except ValueError: return {}
+
+
+def ublock_record():
+    """プロフィールの記録から、uBlockが入っているか、一度入れた印、手で消した印を読む。"""
+    p = prefs()['extensions']; s = prefs('Secure Preferences').get('extensions', {}); rec = s.get('settings', {}).get(UBO) or p.get('settings', {}).get(UBO) or {}
+    return 'location' in rec, p.get('bundled_ublock_origin', {}).get('seen'), UBO in p.get('external_uninstalls', [])
+
+
+def lose_ublock(removed):
+    """アプリが止まっている間に、uBlockが消えた後の記録を作る。removedなら、前の版で手で消したときの印も付ける。"""
+    for name in ('Preferences', 'Secure Preferences'):
+        p = prefs(name)
+        if not p: continue
+        e = p.setdefault('extensions', {}); e.get('settings', {}).pop(UBO, None)
+        if name == 'Preferences':
+            e.setdefault('bundled_ublock_origin', {})['seen'] = True; e['external_uninstalls'] = [i for i in e.get('external_uninstalls', []) if i != UBO] + [UBO] * removed
+        f = f'{OUT}/{name.replace(" ", "-")}-{"removed" if removed else "lost"}.json'; json.dump(p, open(f, 'w')); adb('push', f, '/data/local/tmp/prefs'); sh(f"cat /data/local/tmp/prefs > '{PREFS}/{name}'")      # 持ち主と権限を変えないよう、中身だけ入れ替える
+    sh(f"rm -rf '{PREFS}/Extensions/{UBO}' '{PREFS}/Local Extension Settings/{UBO}'")
+
+
+def test_noapps(d):
+    """--disable-default-apps を付けて起動しても、uBlockと設定が残るか（パッチ0037）。"""
+    before = sh(f'cat {FLAGS}'); ubo(d, "await ask({what: 'userSettings', name: 'colorBlindFriendly', value: true}); return 1;"); a = ublock_state(d)
+    check('比べる物: 付ける前は入っている', a and a['state'] == 'ENABLED', a)
+    try:
+        d = relaunch(before + ' --disable-default-apps'); t = d.call('Target.createTarget', {'url': 'chrome://version'})['targetId']; time.sleep(4)
+        check('起動オプションが付いている', '--disable-default-apps' in d.eval(t, DEEP)['text'])
+        for i in (1, 2):
+            if i == 2: d = relaunch(before + ' --disable-default-apps')
+            b = ublock_state(d); check(f'--disable-default-apps を付けても、uBlockが残る {i}回目', b == a, b)
+    finally: d = relaunch(before)
+    c = ublock_state(d); check('外して起動し直しても、uBlockがある', c == a, (c, ublock_record()))
+    check('uBlockの設定も残っている', bool(c) and ubo(d, "return (await ask({what: 'userSettings'})).colorBlindFriendly;") is True)
+
+
+def test_lost(d):
+    """uBlockが消えて「一度入れた印」だけが残った状態から、次の起動で入り直すか。前の版で手で消した人には戻らないか（パッチ0037）。"""
+    before = sh(f'cat {FLAGS}'); made = []
+    def lose(removed): lose_ublock(removed); made.append(ublock_record())
+    d = relaunch(before, lambda: lose(True)); s = ublock_state(d)
+    check('手で消した印があれば、戻らない', made[0] == (False, True, True) and s is None, (made[0], s))
+    d = relaunch(before, lambda: lose(False)); s = ublock_state(d)
+    check('消えて印だけが残った状態から、次の起動で入り直す', made[1] == (False, True, False) and s and s['state'] == 'ENABLED' and s['incognito'], (made[1], s))
+    if not s: return
+    d = relaunch(before); s = ublock_state(d); check('その次の起動でも残る', s and s['state'] == 'ENABLED', s); test_setup(d)
+    view(f'{BASE}/t.html?name=lost'); r = marks(page('lost', 60)); check('入り直したuBlockが、ページで効く', r == 'ooooo', r)
+
+
 def test_upgrade(d):
     """前の版から上書きで入れたとき、uBlockの設定、オフ、削除が、それぞれどうなるか。"""
     read = """const s = await ask({what: 'userSettings'}), f = await ask({what: 'readUserFilters'});
       return {color: s.colorBlindFriendly, mine: f.content.includes('upgrade-mark.test'), version: chrome.runtime.getManifest().version, incognito: await new Promise(r => chrome.extension.isAllowedIncognitoAccess(r))};"""
-    state = lambda d: d.eval(manage_tab(d), f"chrome.developerPrivate.getExtensionsInfo({{includeDisabled: true}}).then(l => {{ const e = l.find(e => e.id === '{UBO}'); return e ? {{why: e.safetyCheckWarningReason, keep: e.mustRemainInstalled, state: e.state, incognito: e.incognitoAccess.isActive}} : null; }})")
     # 1. 設定を変えて使っていた場合
     time.sleep(15); ubo(d, "await ask({what: 'userSettings', name: 'colorBlindFriendly', value: true}); await ask({what: 'writeUserFilters', content: '||upgrade-mark.test^', enabled: true, trusted: true}); return 1;"); time.sleep(5)
-    a, sa = ubo(d, read), state(d); print('更新の前:', a, sa, flush=True); kept = bool(sa and sa.get('keep')); print('前の版:', '削除できない版' if kept else '削除できる版', flush=True)
-    d = install('NEW_APK'); b, sb = ubo(d, read), state(d); print('更新の後:', b, sb, flush=True)
+    a, sa = ubo(d, read), ublock_state(d); print('更新の前:', a, sa, flush=True); kept = bool(sa and sa.get('keep')); print('前の版:', '削除できない版' if kept else '削除できる版', flush=True)
+    d = install('NEW_APK'); b, sb = ubo(d, read), ublock_state(d); print('更新の後:', b, sb, flush=True)
     check('更新しても、uBlockの設定と自分のフィルターとシークレットの許可が残る', a == b and b['color'] and b['mine'] and b['incognito'], b)
     check('更新の後は、警告がなく削除できない', sb and sb.get('why') in (None, 'NONE') and sb.get('keep') and sb['state'] == 'ENABLED', sb)
     # 2. オフにし、シークレットの許可も切っていた場合
     d = install('FROM_APK', True); t = manage_tab(d); d.eval(t, f"chrome.developerPrivate.updateExtensionConfiguration({{extensionId: '{UBO}', incognitoAccess: false}})"); time.sleep(6); act = manage(d); act('off'); time.sleep(4)
-    sa = state(d); d = install('NEW_APK'); sb = state(d); print('オフの場合:', sa, sb, flush=True)
+    sa = ublock_state(d); d = install('NEW_APK'); sb = ublock_state(d); print('オフの場合:', sa, sb, flush=True)
     check('オフとシークレットの拒否は、更新してもそのまま', sa and sb and sa['state'] == sb['state'] == 'DISABLED' and not sa['incognito'] and not sb['incognito'] and sb.get('keep'), (sa, sb))
     if kept: return      # 前の版で削除できないので、3はない
     # 3. 前の版で削除していた場合。今の作りでは戻らない。
     d = install('FROM_APK', True); d.call('Target.activateTarget', {'targetId': manage_tab(d)}); act = manage(d); time.sleep(3)
     job = threading.Thread(target=lambda: wait(lambda: act('remove'), 1), daemon=True); job.start(); r = wait(lambda: bounds(ui(), 'text="(?:Remove|REMOVE)"'), 15, 0)
     if r: sh(f'input tap {r[0]} {r[1]}')
-    job.join(15); time.sleep(5); sa = state(d); d = install('NEW_APK'); sb = state(d); print('削除していた場合:', r, sa, sb, flush=True)
+    job.join(15); time.sleep(5); sa = ublock_state(d); d = install('NEW_APK'); sb = ublock_state(d); print('削除していた場合:', r, sa, sb, flush=True)
     check('前の版で削除していた場合は、更新しても戻らない（今の作り）', sa is None and sb is None, (r, sa, sb))
 
 
