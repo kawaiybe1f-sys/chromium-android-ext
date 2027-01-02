@@ -1,0 +1,31 @@
+# 保存した途中経過がまだ残っているかだけを見る。中身は取らず、何も保存しない。枝 orderfile-trial の cache-look.txt を書き換えて送ると動く。
+name: cache look
+on:
+  push:
+    branches: [orderfile-trial]
+    paths: [cache-look.txt]
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        key:
+          - apk-dist-state-52577383999-1-r1-end
+          - apk-dist-results-162.0.8222.0-52577383999a1r1
+          - apk-dist-results-162.0.8222.0-
+          - apk-dist-state-53125240023-1-r1-end
+          - apk-one-state-53217777938-1
+          - apk-dist-state-
+          - apk-one-state-
+    steps:
+      - id: c
+        uses: actions/cache/restore@v5
+        with: { path: "${{ contains(matrix.key, 'results') && '/cr/results' || '/cr/pack' }}", key: "${{ matrix.key }}", restore-keys: "${{ matrix.key }}", lookup-only: true }
+      - run: echo "::notice::${{ matrix.key }} → ${{ steps.c.outputs.cache-matched-key || 'なし' }}"
