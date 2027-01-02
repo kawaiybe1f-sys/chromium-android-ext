@@ -16,7 +16,7 @@ on:
       target: { type: string, default: chrome_public_apk }
       servers: { type: string, default: '["s0","s1","s2"]' }
       workers: { type: string, default: '["w0","w1","w2","w3","w4","w5","w6","w7","w8"]' }
-      part_seconds: { type: string, default: "6000" }   # 途中経過を保存する間隔
+      part_seconds: { type: string, default: "12600" }   # 途中経過を保存する間隔（この枝では、キャッシュを押し出さないように長くした）
       stop_after: { type: string, default: "18600" }    # 開始からこの秒数で作るのを止める
       lose: { type: string, default: "" }               # 練習用。空でなければ、作業役の1台が仕事を始めて2分で急にいなくなる
       min_workers: { type: string, default: "3" }
@@ -75,7 +75,7 @@ jobs:
         uses: actions/cache/restore@v5
         with: { path: /cr/pack, key: "${{ inputs.restore_key }}", fail-on-cache-miss: true }
       - name: コンパイル結果の置き場を受け取る
-        if: steps.role.outputs.go == 'true'
+        if: false     # 残っているのは32ビット用だけで、arm64には使えない
         uses: actions/cache/restore@v5
         with: { path: /cr/results, key: "apk-dist-results-162.0.8222.0-none", restore-keys: "apk-dist-results-162.0.8222.0-" }
       - name: ソース、部品、道具、設定
@@ -143,18 +143,23 @@ jobs:
         uses: actions/upload-artifact@v7
         with: { name: "ChromePublic-dist-${{ contains(inputs.profile, '-x64') && 'x64' || contains(inputs.profile, '-arm') && 'arm' || 'arm64' }}", path: /cr/src/out/Stock/apks/ChromePublic.apk, retention-days: 3, if-no-files-found: error }
       - name: コンパイル結果だけを取り出す
-        if: always() && steps.c1.outputs.state != ''
+        if: false     # 下の途中経過に全部入っている
         run: bash scripts/apk-dist.sh results /cr/results
       - name: コンパイル結果を保存する
-        if: always() && steps.c1.outputs.state != ''
+        if: false
         uses: actions/cache/save@v5
         with: { path: /cr/results, key: "apk-dist-${{ inputs.target == 'chrome_public_apk' && 'results' || 'practice' }}-162.0.8222.0-${{ env.RID }}" }
       - name: 最後の途中経過を固める
         if: always() && steps.c1.outputs.state != ''
         run: rm -rf /cr/pack; scripts/stage.sh pack /cr/pack
+      # ほかのビルドの途中経過をキャッシュ（10GBまで）から押し出さないように、できあがった物は成果物に置く
+      - name: できあがりの途中経過を成果物に置く
+        if: always() && steps.end.outputs.state == 'done'
+        uses: actions/upload-artifact@v7
+        with: { name: state-end, path: /cr/pack, retention-days: 7, compression-level: 0, if-no-files-found: error }
       - name: 最後の途中経過を保存する
         id: last
-        if: always() && steps.c1.outputs.state != ''
+        if: always() && steps.c1.outputs.state != '' && steps.end.outputs.state != 'done'
         uses: actions/cache/save@v5
         with: { path: /cr/pack, key: "${{ env.STATE }}-end" }
       - name: 次の回への申し送り
