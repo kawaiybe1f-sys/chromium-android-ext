@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 04:31:55 +0000
+Subject: [PATCH] Keep the bundled uBlock Origin without the default apps
+
+--disable-default-apps, which automation tools pass, returned before the
+provider of the bundled uBlock Origin was created. Without a provider, the
+installed copy was uninstalled as an orphan along with its settings, and the
+"seen" pref kept it from ever being installed again.
+
+Create the provider ahead of that return, and install the bundled copy again
+where it is missing. It can still be turned off. It stays away where an earlier
+version of the app let the user remove it, and where the user has the one from
+the Chrome Web Store.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../bundled_ublock_origin_loader.cc           | 12 ++++++----
+ .../extensions/external_provider_impl.cc      | 23 +++++++++++--------
+ 2 files changed, 20 insertions(+), 15 deletions(-)
+
+diff --git a/chrome/browser/extensions/bundled_ublock_origin_loader.cc b/chrome/browser/extensions/bundled_ublock_origin_loader.cc
+index b92677ee15..a595f279cc 100644
+--- a/chrome/browser/extensions/bundled_ublock_origin_loader.cc
++++ b/chrome/browser/extensions/bundled_ublock_origin_loader.cc
+@@ -52,7 +52,8 @@ constexpr char kDirectoryName[] = "Bundled uBlock Origin";
+ constexpr char kPackageName[] = "ublock_origin.crx";
+ 
+ // Set once uBlock Origin has been installed in the profile, by this loader or
+-// by the user. From then on, its absence means that the user removed it.
++// by the user. Nothing reads it here, but older versions of the app take it to
++// mean that a missing uBlock Origin was removed by the user.
+ constexpr char kSeenPref[] = "extensions.bundled_ublock_origin.seen";
+ 
+ // The key in ExtensionPrefs for "Allow in Incognito". It is missing until
+@@ -113,10 +114,11 @@ bool BundledUblockOriginLoader::ShouldProvide(Profile* profile) {
+     return installed->extension_location ==
+            mojom::ManifestLocation::kExternalPref;
+   }
+-  // Two copies would do the same work twice, so leave the one from the store
+-  // alone.
+-  return !prefs->GetBoolean(kSeenPref) &&
+-         !extension_prefs->IsExternalExtensionUninstalled(
++  // The user can't remove the bundled copy, so if it is missing, it got lost,
++  // and is installed again. Where an earlier version of the app let the user
++  // remove it, that is on record, and it stays away. Two copies would do the
++  // same work twice, so leave the one from the store alone.
++  return !extension_prefs->IsExternalExtensionUninstalled(
+              BUILDFLAG(UBLOCK_ORIGIN_ID)) &&
+          !extension_prefs->GetInstalledExtensionInfo(kStoreId);
+ }
+diff --git a/chrome/browser/extensions/external_provider_impl.cc b/chrome/browser/extensions/external_provider_impl.cc
+index b2572fe60e..71f6b5b49e 100644
+--- a/chrome/browser/extensions/external_provider_impl.cc
++++ b/chrome/browser/extensions/external_provider_impl.cc
+@@ -849,6 +849,19 @@ void ExternalProviderImpl::CreateExternalProviders(
+     provider_list->push_back(std::move(recommended_provider));
+   }
+ 
++#if BUILDFLAG(ENABLE_BUNDLED_UBLOCK_ORIGIN)
++  // This comes ahead of the return for --disable-default-apps below. Without
++  // its provider, the installed copy would count as an orphan, and be
++  // uninstalled along with its settings.
++  auto ublock_origin_provider = std::make_unique<ExternalProviderImpl>(
++      service, base::MakeRefCounted<BundledUblockOriginLoader>(profile),
++      profile, ManifestLocation::kExternalPref,
++      ManifestLocation::kInvalidLocation, Extension::WAS_INSTALLED_BY_DEFAULT);
++  ublock_origin_provider->set_auto_acknowledge(true);
++  ublock_origin_provider->set_install_immediately(true);
++  provider_list->push_back(std::move(ublock_origin_provider));
++#endif
++
+   // In tests don't install pre-installed apps.
+   // It would only slowdown tests and make them flaky.
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+@@ -971,16 +984,6 @@ void ExternalProviderImpl::CreateExternalProviders(
+       ManifestLocation::kInvalidLocation, ManifestLocation::kExternalComponent,
+       Extension::FROM_WEBSTORE | Extension::WAS_INSTALLED_BY_DEFAULT));
+ 
+-#if BUILDFLAG(ENABLE_BUNDLED_UBLOCK_ORIGIN)
+-  auto ublock_origin_provider = std::make_unique<ExternalProviderImpl>(
+-      service, base::MakeRefCounted<BundledUblockOriginLoader>(profile),
+-      profile, ManifestLocation::kExternalPref,
+-      ManifestLocation::kInvalidLocation, Extension::WAS_INSTALLED_BY_DEFAULT);
+-  ublock_origin_provider->set_auto_acknowledge(true);
+-  ublock_origin_provider->set_install_immediately(true);
+-  provider_list->push_back(std::move(ublock_origin_provider));
+-#endif
+-
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+   if (base::FeatureList::IsEnabled(features::kInitialExternalExtensions)) {
+     auto initial_external_extensions_provider =
+-- 
+2.43.0
+
