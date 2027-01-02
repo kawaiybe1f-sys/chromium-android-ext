@@ -556,8 +556,9 @@ def lose_ublock(removed):
 
 def test_noapps(d):
     """--disable-default-apps を付けて起動しても、uBlockと設定が残るか（パッチ0037）。"""
-    before = sh(f'cat {FLAGS}'); ubo(d, "await ask({what: 'userSettings', name: 'colorBlindFriendly', value: true}); return 1;"); a = ublock_state(d)
-    check('比べる物: 付ける前は入っている', a and a['state'] == 'ENABLED', a)
+    before = sh(f'cat {FLAGS}'); ubo(d, "await ask({what: 'userSettings', name: 'colorBlindFriendly', value: true}); return 1;")
+    d = relaunch(before); a = ublock_state(d)      # 一度入れた印は、入れた後の2回目の起動で付く
+    check('比べる物: 付ける前は入っていて、一度入れた印がある', a and a['state'] == 'ENABLED' and ublock_record() == (True, True, False), (a, ublock_record()))
     try:
         d = relaunch(before + ' --disable-default-apps'); t = d.call('Target.createTarget', {'url': 'chrome://version'})['targetId']; time.sleep(4)
         check('起動オプションが付いている', '--disable-default-apps' in d.eval(t, DEEP)['text'])
