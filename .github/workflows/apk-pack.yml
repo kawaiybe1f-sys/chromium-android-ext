@@ -1,14 +1,15 @@
-# 完成した途中経過から、APKに詰める工程だけをやり直して設定を比べる。C/C++が作り直しになる設定なら始めずに止める。
+# 枝 orderfile-trial だけの中身（mainの apk pack とは別の仕事）。
+# 完成した途中経過（成果物 state-end）から、orderfileを足して libchrome.so をリンクし直し、もう1つのAPKを作る。
+# コンパイルし直しになるなら、始めずに止める。並び順が効いたかを、名前の表で調べる。
 name: apk pack
 on:
   workflow_dispatch:
     inputs:
-      state_key: { description: 完成したビルドの途中経過のキャッシュの名前, required: true }
-      variants: { description: "比べる設定。| で区切り、それぞれの中は ; で区切る", required: true }
-      keep: { description: "残すAPKの番号（1から。0なら残さない）", default: "0" }
+      run_id: { description: 完成したビルド（apk dist）の実行の番号, required: true }
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: apk-pack
@@ -16,39 +17,63 @@ concurrency:
 
 jobs:
   pack:
+    name: orderfileを足してリンクし直す
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    env: { CR_ROOT: /cr, CR_PATCHES: "${{ github.workspace }}/build-patches", VARIANTS: "${{ inputs.variants }}", KEEP: "${{ inputs.keep }}" }
+    timeout-minutes: 240
+    env: { CR_ROOT: /cr, CR_PROFILE: release, CR_PATCHES: /tmp/all-patches, ORDER: chrome/android/orderfiles/arm64/orderfile.arm64.out }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: scripts/stage.sh clean
-      - uses: actions/cache/restore@v5
-        with: { path: /cr/pack, key: "${{ inputs.state_key }}", fail-on-cache-miss: true }
+      - run: scripts/collect-patches.sh "$CR_PROFILE" /tmp/all-patches; ls /tmp/all-patches | tail -3; scripts/stage.sh clean
+      - uses: actions/download-artifact@v8
+        with: { name: state-end, path: /cr/pack, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
       - run: scripts/stage.sh restore /cr/pack; rm -rf /cr/pack
       - run: timeout 2400 scripts/stage.sh fetch
+      - name: そのままなら何も作り直さないことを確かめ、なしの版を取っておく
+        run: |
+          bash scripts/apk-dist.sh configure | tail -3; cd /cr/src; s=third_party/siso/cipd/siso; export PATH="$PATH:/cr/depot_tools"
+          gn gen out/Stock | tail -1; for a in chrome_orderfile_path enable_call_graph_profile_sort chrome_pgo_phase use_thin_lto thin_lto_enable_cache; do gn args out/Stock --list=$a --short; done
+          $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true; echo "変更なしで残る工程:"; python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json
+          ls -l $ORDER; wc -l $ORDER; sha256sum $ORDER; cat chrome/build/android-arm64.orderfile.txt; echo; grep -c '\.llvm\.' $ORDER || true
+          mkdir -p /cr/A; cp out/Stock/libchrome.so /cr/A/; cp out/Stock/lib.unstripped/libchrome.so /cr/A/u.so; cp out/Stock/apks/ChromePublic.apk /cr/A/a.apk; ls -l /cr/A; sha256sum /cr/A/*
+          ls out/Stock/thinlto-cache 2>/dev/null | wc -l; du -sh out/Stock/thinlto-cache || true; df -h /cr | tail -1
+      - name: orderfileを足してリンクする
+        run: |
+          CR_EXTRA_ARGS="chrome_orderfile_path = \"//$ORDER\"" bash scripts/apk-dist.sh configure | tail -3; cd /cr/src; s=third_party/siso/cipd/siso; export PATH="$PATH:/cr/depot_tools"
+          gn gen out/Stock | tail -1; gn args out/Stock --list=chrome_orderfile_path --short
+          $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true; python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | tee /tmp/c; c=$(sed -n 's/^C\/C++ //p' /tmp/c)
+          if (( c > 20 )); then echo "::error::C/C++が${c}個も作り直しになるので、作らない"; exit 1; fi
+          t=$(date +%s); rc=0; timeout --signal=INT --kill-after=300 9000 env --default-signal=INT $s ninja -C out/Stock -offline chrome_public_apk > /tmp/b.log 2>&1 || rc=$?
+          echo "$(( $(date +%s) - t ))秒、終了コード $rc"; if (( rc )); then tr '\r' '\n' < /tmp/b.log | grep -vE '^\[' | tail -60 | cut -c1-500; exit $rc; fi
+          python3 -I "$GITHUB_WORKSPACE/scripts/dist.py" stats out/Stock/siso_metrics.json | head -12 || true
+          echo "リンクの引数:"; third_party/ninja/ninja -C out/Stock -t commands libchrome.so | tail -1 | tr ' ' '\n' | grep -E 'order|graph|lto|icf|fatal' | sort -u
+          ls -l out/Stock/libchrome.so out/Stock/apks/ChromePublic.apk; mkdir -p /tmp/art; cp out/Stock/apks/ChromePublic.apk /tmp/art/ChromePublic-order.apk; sha256sum /tmp/art/*
+      - uses: actions/upload-artifact@v7
+        with: { name: ChromePublic-raw-arm64-order, path: /tmp/art/*.apk, retention-days: 7, if-no-files-found: error }
+      - name: 並び順が効いたかを調べる
+        if: always()
+        run: |
+          cd /cr/src; python3 -I "$GITHUB_WORKSPACE/scripts/order_check.py" /cr/A/u.so out/Stock/lib.unstripped/libchrome.so $ORDER
+          echo "== 2つのAPKの違い"; python3 -I "$GITHUB_WORKSPACE/scripts/apk_compare.py" /cr/A/a.apk /tmp/art/ChromePublic-order.apk
+      - name: Chromiumの道具でも調べる
+        if: always()
+        timeout-minutes: 20
+        run: cd /cr/src; third_party/llvm-build/Release+Asserts/bin/llvm-readelf --version | head -2; timeout 1000 python3 tools/cygprofile/check_orderfile.py -C out/Stock --orderfile-path $ORDER 2>&1 | cut -c1-160 | head -40 || echo "終了コード $?"
+
+  squeeze:
+    name: 圧縮する
+    needs: pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: ChromePublic-raw-arm64-order, path: apk }
+      - uses: actions/download-artifact@v8
+        with: { name: ChromePublic-unsigned-arm64, path: a, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
       - run: |
-          cd /cr/src; s=third_party/siso/cipd/siso; IFS='|' read -ra v <<<"$VARIANTS"; n=0; mkdir -p /tmp/keep; export PATH="$PATH:/cr/depot_tools"
-          b=$(ls -d third_party/android_sdk/public/build-tools/* | sort -V | tail -1)
-          for a in "${v[@]}"; do
-            n=$((n+1)); echo "== $n: $a"; ( cd "$GITHUB_WORKSPACE"; CR_EXTRA_ARGS="$a" bash scripts/apk-dist.sh configure ) > /tmp/c.log 2>&1 || { tail -30 /tmp/c.log; continue; }
-            $s ninja -C out/Stock -n -offline chrome_public_apk > /tmp/n.log 2>&1 || true
-            c=$(python3 -I "$GITHUB_WORKSPACE/scripts/count_steps.py" out/Stock/siso_metrics.json | tee /dev/stderr | sed -n 's/^C\/C++ //p')
-            if (( c > 200 )); then echo "C/C++が${c}個も作り直しになるので、作らない"; continue; fi
-            t=$(date +%s); $s ninja -C out/Stock -offline chrome_public_apk > /tmp/b.log 2>&1 || { tr '\r' '\n' < /tmp/b.log | grep -vE '^\[' | tail -40 | cut -c1-300; continue; }
-            f=out/Stock/apks/ChromePublic.apk; echo "$(( $(date +%s) - t ))秒、APK $(stat -c %s $f)"
-            "$b/aapt2" dump xmltree --file AndroidManifest.xml $f | grep -i extractNative || echo "extractNativeLibsの指定なし（展開して使う）"
-            python3 -I - "$f" <<'P'
-          import collections, sys, zipfile
-          c = collections.defaultdict(lambda: [0, 0, 0]); l = []
-          for i in zipfile.ZipFile(sys.argv[1]).infolist():
-              n = i.filename; k = "lib" if n.startswith("lib/") else "dex" if n.endswith(".dex") else "arsc" if n.endswith(".arsc") else "言語のpak" if "locale" in n and n.endswith(".pak") else "ほか"
-              c[k][0] += 1; c[k][1] += i.file_size; c[k][2] += i.compress_size
-              if k == "言語のpak": l.append(n.split("/")[-1])
-          print({k: (v[0], round(v[1] / 1e6, 2), round(v[2] / 1e6, 2)) for k, v in c.items()}); print(l[:12], len(l))
-          P
-            [ "$n" != "$KEEP" ] || cp $f /tmp/keep/
-          done
-      - if: inputs.keep != '0'
-        uses: actions/upload-artifact@v7
-        with: { name: apk-pack, path: /tmp/keep, retention-days: 2, compression-level: 0, if-no-files-found: ignore }
+          scripts/apk-squeeze.sh apk/ChromePublic-order.apk ChromePublic-unsigned-order.apk
+          for f in a/*.apk ChromePublic-unsigned-order.apk; do stat -c '%s %n' $f; unzip -v $f 'lib/arm64-v8a/libchrome*' | sed -n 4,5p; done; python3 -I scripts/apk_compare.py a/*.apk ChromePublic-unsigned-order.apk
+      - uses: actions/upload-artifact@v7
+        with: { name: ChromePublic-unsigned-arm64-order, path: ChromePublic-unsigned-order.apk, retention-days: 7, if-no-files-found: error }
